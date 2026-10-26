@@ -51,7 +51,7 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
     };
 
     return (
-        <section className="space-y-6">
+        <section className="space-y-6 pb-2">
             <button
                 type="button"
                 onClick={downloadCalibration}
@@ -68,7 +68,7 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
                     Henüz baskı plakası oluşturulmadı.
                 </p>
             ) : (
-                <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid gap-4 pb-2 md:grid-cols-2">
                     {plates.map((plate) => (
                         <article
                             key={plate.plateId}

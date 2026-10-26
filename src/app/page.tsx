@@ -106,7 +106,7 @@ export default function Home() {
                     )}
 
                     {activeTab === "PRINT_PLATES" && (
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                        <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
                             <div className="mb-6">
                                 <p className="text-sm font-semibold text-blue-600">
                                     Üretim merkezi
@@ -123,7 +123,7 @@ export default function Home() {
                     )}
 
                     {activeTab === "BOM_LIST" && (
-                        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
                             <div className="mb-6">
                                 <p className="text-sm font-semibold text-blue-600">
                                     Malzeme listesi
@@ -139,9 +139,9 @@ export default function Home() {
                             {bom.length === 0 ? (
                                 <EmptyState />
                             ) : (
-                                <div className="overflow-x-auto">
+                                <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-100">
                                     <table className="w-full min-w-[560px] text-left text-sm">
-                                        <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-400">
+                                        <thead className="sticky top-0 z-10 border-b border-slate-200 bg-white text-xs uppercase tracking-wide text-slate-400">
                                             <tr>
                                                 <th className="px-3 py-3">Renk</th>
                                                 <th className="px-3 py-3">Parça</th>

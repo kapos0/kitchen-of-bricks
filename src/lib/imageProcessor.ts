@@ -115,6 +115,76 @@ export function trimTransparentBounds(
     return new ImageData(trimmedData, trimmedWidth, trimmedHeight);
 }
 
+function getDominantOpaquePixel(
+    imageData: ImageData,
+    targetX: number,
+    targetY: number,
+    targetWidth: number,
+    targetHeight: number,
+): [number, number, number, number] {
+    const sourceWidth = imageData.width;
+    const sourceHeight = imageData.height;
+    const startX = Math.floor((targetX * sourceWidth) / targetWidth);
+    const endX = Math.max(
+        startX + 1,
+        Math.ceil(((targetX + 1) * sourceWidth) / targetWidth),
+    );
+    const startY = Math.floor((targetY * sourceHeight) / targetHeight);
+    const endY = Math.max(
+        startY + 1,
+        Math.ceil(((targetY + 1) * sourceHeight) / targetHeight),
+    );
+    const buckets = new Map<
+        string,
+        { weight: number; red: number; green: number; blue: number }
+    >();
+    let opaquePixels = 0;
+
+    for (let y = startY; y < Math.min(endY, sourceHeight); y += 1) {
+        for (let x = startX; x < Math.min(endX, sourceWidth); x += 1) {
+            const offset = (y * sourceWidth + x) * 4;
+            const pixelAlpha = imageData.data[offset + 3];
+            if (pixelAlpha < 128) {
+                continue;
+            }
+            const red = imageData.data[offset];
+            const green = imageData.data[offset + 1];
+            const blue = imageData.data[offset + 2];
+            const key = `${red >> 3}:${green >> 3}:${blue >> 3}`;
+            const weight = pixelAlpha;
+            const bucket = buckets.get(key);
+            if (bucket) {
+                bucket.weight += weight;
+                bucket.red += red * weight;
+                bucket.green += green * weight;
+                bucket.blue += blue * weight;
+            } else {
+                buckets.set(key, {
+                    weight,
+                    red: red * weight,
+                    green: green * weight,
+                    blue: blue * weight,
+                });
+            }
+            opaquePixels += 1;
+        }
+    }
+
+    if (opaquePixels === 0 || buckets.size === 0) {
+        return [0, 0, 0, 0];
+    }
+
+    const dominant = [...buckets.values()].reduce((current, candidate) =>
+        candidate.weight > current.weight ? candidate : current,
+    );
+    return [
+        Math.round(dominant.red / dominant.weight),
+        Math.round(dominant.green / dominant.weight),
+        Math.round(dominant.blue / dominant.weight),
+        255,
+    ];
+}
+
 function createCanvas(width: number, height: number): {
     canvas: Canvas;
     context: CanvasContext;
@@ -176,36 +246,12 @@ export async function processImageToStudGrid(
             sourceImageData,
             alphaThreshold,
         );
-        const trimmedCanvas = createCanvas(
-            trimmedImageData.width,
-            trimmedImageData.height,
-        );
-        trimmedCanvas.context.putImageData(trimmedImageData, 0, 0);
         const targetHeightStuds = Math.max(
             1,
             Math.round(
                 (targetWidthStuds * trimmedImageData.height) /
                     trimmedImageData.width,
             ),
-        );
-        const targetCanvas = createCanvas(targetWidthStuds, targetHeightStuds);
-        targetCanvas.context.imageSmoothingEnabled = false;
-        targetCanvas.context.drawImage(
-            trimmedCanvas.canvas,
-            0,
-            0,
-            trimmedImageData.width,
-            trimmedImageData.height,
-            0,
-            0,
-            targetWidthStuds,
-            targetHeightStuds,
-        );
-        const targetImageData = targetCanvas.context.getImageData(
-            0,
-            0,
-            targetWidthStuds,
-            targetHeightStuds,
         );
         const grid2D: (string | null)[][] = [];
 
@@ -214,17 +260,22 @@ export async function processImageToStudGrid(
             const row: (string | null)[] = [];
 
             for (let x = 0; x < targetWidthStuds; x += 1) {
-                const pixelOffset = (sourceY * targetWidthStuds + x) * 4;
-                const alpha = targetImageData.data[pixelOffset + 3];
+                const [red, green, blue, alpha] = getDominantOpaquePixel(
+                    trimmedImageData,
+                    x,
+                    sourceY,
+                    targetWidthStuds,
+                    targetHeightStuds,
+                );
                 if (alpha < alphaThreshold) {
                     row.push(null);
                     continue;
                 }
 
                 const nearestFilament = findNearestFilament(
-                    targetImageData.data[pixelOffset],
-                    targetImageData.data[pixelOffset + 1],
-                    targetImageData.data[pixelOffset + 2],
+                    red,
+                    green,
+                    blue,
                     palette,
                 );
                 row.push(nearestFilament.id);
