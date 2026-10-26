@@ -2,15 +2,19 @@ import type { Metadata } from "next";
 import "@/globals.css";
 
 export const metadata: Metadata = {
-    title: "Kitchen of Bricks",
+    title: "Lego'nun Mutfağı",
     description:
-        "With an online brick application, you can create your own bricks based on the designs you choose, and then build models either digitally online or physically using a 3D printer.",
+        "Görsellerini katmanlı, basılabilir brick modellerine dönüştür.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
     return (
-        <html lang="en">
-            <body className="min-h-full flex flex-col">{children}</body>
+        <html
+            lang="tr"
+            className="h-full overflow-hidden"
+            suppressHydrationWarning
+        >
+            <body className="h-full overflow-hidden">{children}</body>
         </html>
     );
 }
