@@ -31,7 +31,7 @@ export default function Home() {
                                 Online brick studio
                             </p>
                             <h1 className="text-2xl font-black tracking-tight sm:text-3xl">
-                                Lego&apos;nun Mutfağı
+                                Brick&apos;kitchen
                             </h1>
                         </div>
                     </div>
@@ -58,9 +58,9 @@ export default function Home() {
                                 Karakterini brick modele dönüştür
                             </h2>
                             <p className="mt-2 max-w-2xl text-sm text-slate-500">
-                                Şeffaf arka planlı bir PNG yükle. Sistem renkleri,
-                                katmanları ve basılabilir parçaları otomatik
-                                olarak hesaplasın.
+                                Şeffaf arka planlı bir PNG yükle. Sistem
+                                renkleri, katmanları ve basılabilir parçaları
+                                otomatik olarak hesaplasın.
                             </p>
                         </div>
                         <div className="flex gap-2 text-xs">
@@ -68,7 +68,10 @@ export default function Home() {
                                 {layers.length} katman
                             </span>
                             <span className="rounded-full bg-white px-3 py-1.5 font-medium text-slate-600 shadow-sm">
-                                {bom.reduce((total, item) => total + item.count, 0)}{" "}
+                                {bom.reduce(
+                                    (total, item) => total + item.count,
+                                    0,
+                                )}{" "}
                                 parça
                             </span>
                         </div>
@@ -140,12 +143,18 @@ export default function Home() {
                                 <EmptyState />
                             ) : (
                                 <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-100">
-                                    <table className="w-full min-w-[560px] text-left text-sm">
+                                    <table className="w-full min-w-140 text-left text-sm">
                                         <thead className="sticky top-0 z-10 border-b border-slate-200 bg-white text-xs uppercase tracking-wide text-slate-400">
                                             <tr>
-                                                <th className="px-3 py-3">Renk</th>
-                                                <th className="px-3 py-3">Parça</th>
-                                                <th className="px-3 py-3">Ölçü</th>
+                                                <th className="px-3 py-3">
+                                                    Renk
+                                                </th>
+                                                <th className="px-3 py-3">
+                                                    Parça
+                                                </th>
+                                                <th className="px-3 py-3">
+                                                    Ölçü
+                                                </th>
                                                 <th className="px-3 py-3 text-right">
                                                     Adet
                                                 </th>
@@ -153,7 +162,9 @@ export default function Home() {
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
                                             {bom.map((item) => (
-                                                <tr key={`${item.partId}_${item.colorId}`}>
+                                                <tr
+                                                    key={`${item.partId}_${item.colorId}`}
+                                                >
                                                     <td className="px-3 py-4">
                                                         <span className="flex items-center gap-2 font-medium text-slate-700">
                                                             <span

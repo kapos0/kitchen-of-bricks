@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "@/globals.css";
 
 export const metadata: Metadata = {
-    title: "Lego'nun Mutfağı",
+    title: "Brickify",
     description:
         "Görsellerini katmanlı, basılabilir brick modellerine dönüştür.",
 };
