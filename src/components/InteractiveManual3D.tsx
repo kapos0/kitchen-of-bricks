@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Canvas } from "@react-three/fiber";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
+import * as THREE from "three";
 import {
     Bounds,
     Edges,
@@ -18,13 +19,18 @@ interface BrickMeshProps {
     brick: PlacedBrick;
     highlighted: boolean;
     studToleranceMm: number;
+    isNewlyPlaced: boolean;
 }
+
+const EMPTY_BRICK_SET = new Set<string>();
 
 function BrickMesh({
     brick,
     highlighted,
     studToleranceMm,
+    isNewlyPlaced,
 }: BrickMeshProps) {
+    const meshRef = useRef<THREE.Mesh>(null);
     const color = DEFAULT_FILAMENT_PALETTE.find(
         (filament) => filament.id === brick.colorId,
     )?.hex;
@@ -38,13 +44,26 @@ function BrickMesh({
         [brick.widthStuds, brick.depthStuds, studToleranceMm],
     );
 
+    useFrame((_, delta) => {
+        if (!meshRef.current || !isNewlyPlaced) return;
+        const targetY = brick.y * PHYSICAL_SPECS.BRICK_HEIGHT_MM;
+        meshRef.current.position.y = THREE.MathUtils.damp(
+            meshRef.current.position.y,
+            targetY,
+            7,
+            delta,
+        );
+    });
+
     return (
         <mesh
+            ref={meshRef}
             geometry={geometry}
             position={[
                 (brick.x + brick.widthStuds / 2) *
                     PHYSICAL_SPECS.STUD_PITCH_MM,
-                brick.y * PHYSICAL_SPECS.BRICK_HEIGHT_MM,
+                (brick.y + (isNewlyPlaced ? 5 : 0)) *
+                    PHYSICAL_SPECS.BRICK_HEIGHT_MM,
                 (brick.z + brick.depthStuds / 2) *
                     PHYSICAL_SPECS.STUD_PITCH_MM,
             ]}
@@ -59,14 +78,25 @@ function BuildScene({
     layers,
     currentStepLayer,
     studToleranceMm,
+    placedBrickIds,
 }: {
     layers: BuildLayer[];
     currentStepLayer: number;
     studToleranceMm: number;
+    placedBrickIds: Set<string>;
 }) {
-    const visibleLayers = layers.filter(
-        (layer) => layer.layerIndex <= currentStepLayer,
-    );
+    const visibleLayers = layers
+        .filter((layer) => layer.layerIndex <= currentStepLayer)
+        .map((layer) =>
+            layer.layerIndex === currentStepLayer
+                ? {
+                      ...layer,
+                      bricks: layer.bricks.filter((brick) =>
+                          placedBrickIds.has(brick.uid),
+                      ),
+                  }
+                : layer,
+        );
     const maxWidth = Math.max(
         1,
         ...layers.flatMap((layer) =>
@@ -109,6 +139,9 @@ function BuildScene({
                                     layer.layerIndex === currentStepLayer
                                 }
                                 studToleranceMm={studToleranceMm}
+                                isNewlyPlaced={
+                                    layer.layerIndex === currentStepLayer
+                                }
                             />
                         )),
                     )}
@@ -226,6 +259,9 @@ export function InteractiveManual3D() {
     );
     const [isPlaying, setIsPlaying] = useState(false);
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
+    const [placedBricksByLayer, setPlacedBricksByLayer] = useState<
+        Record<number, Set<string>>
+    >({});
     const totalLayers = layers.length;
     const currentLayer = layers[currentStepLayer];
     const layerParts = useMemo(
@@ -236,6 +272,64 @@ export function InteractiveManual3D() {
         () => getModelColorSummary(layers),
         [layers],
     );
+
+    const placedBrickIds = useMemo(
+        () => placedBricksByLayer[currentStepLayer] ?? EMPTY_BRICK_SET,
+        [currentStepLayer, placedBricksByLayer],
+    );
+
+    const remainingParts = useMemo(() => {
+        const parts = new Map<string, { partId: string; colorId: string; colorName: string; colorHex: string; count: number }>();
+        for (const brick of currentLayer?.bricks ?? []) {
+            if (placedBrickIds.has(brick.uid)) continue;
+            const filament = DEFAULT_FILAMENT_PALETTE.find(
+                (color) => color.id === brick.colorId,
+            );
+            const shortSide = Math.min(brick.widthStuds, brick.depthStuds);
+            const longSide = Math.max(brick.widthStuds, brick.depthStuds);
+            const partId = `${shortSide}x${longSide}`;
+            const key = `${partId}_${brick.colorId}`;
+            const existing = parts.get(key);
+            if (existing) existing.count += 1;
+            else {
+                parts.set(key, {
+                    partId,
+                    colorId: brick.colorId,
+                    colorName: filament?.name ?? brick.colorId,
+                    colorHex: filament?.hex ?? "#808080",
+                    count: 1,
+                });
+            }
+        }
+        return [...parts.values()];
+    }, [currentLayer, placedBrickIds]);
+
+    const placePart = (partId: string, colorId: string) => {
+        const brick = currentLayer?.bricks.find((candidate) => {
+            const shortSide = Math.min(candidate.widthStuds, candidate.depthStuds);
+            const longSide = Math.max(candidate.widthStuds, candidate.depthStuds);
+            return (
+                !placedBrickIds.has(candidate.uid) &&
+                `${shortSide}x${longSide}` === partId &&
+                candidate.colorId === colorId
+            );
+        });
+        if (!brick) return;
+        setPlacedBricksByLayer((current) => ({
+            ...current,
+            [currentStepLayer]: new Set(
+                current[currentStepLayer] ?? new Set<string>(),
+            ).add(brick.uid),
+        }));
+    };
+
+    const handleDrop = (event: DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        const [partId, colorId] = event.dataTransfer
+            .getData("text/plain")
+            .split("|");
+        if (partId && colorId) placePart(partId, colorId);
+    };
 
     useEffect(() => {
         if (!isPlaying || totalLayers < 2) {
@@ -301,43 +395,89 @@ export function InteractiveManual3D() {
                     layers={layers}
                     currentStepLayer={currentStepLayer}
                     studToleranceMm={studToleranceMm}
+                    placedBrickIds={placedBrickIds}
                 />
             </Canvas>
         );
 
     return (
-        <section className="relative h-full min-h-0 overflow-hidden rounded-xl bg-slate-100 shadow-inner">
+        <section
+            className="relative h-full min-h-0 overflow-hidden rounded-xl bg-slate-100 shadow-inner"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleDrop}
+        >
             {sceneContent}
 
             <div className="absolute right-4 top-4 max-h-[calc(100%-7rem)] w-72 overflow-y-auto rounded-lg bg-white/95 p-4 shadow-lg backdrop-blur">
-                <h2 className="font-semibold text-slate-900">
-                    Bu Adımda Gereken Parçalar
-                </h2>
-                {layerParts.length === 0 ? (
+                <div className="flex items-start justify-between gap-3">
+                    <div>
+                        <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-600">
+                            Montaj modu
+                        </p>
+                        <h2 className="mt-1 font-semibold text-slate-900">
+                            Parçaları yerine tak
+                        </h2>
+                    </div>
+                    <span className="rounded-full bg-blue-50 px-2 py-1 text-xs font-bold text-blue-700">
+                        {currentLayer?.bricks.filter((brick) =>
+                            placedBrickIds.has(brick.uid),
+                        ).length ?? 0}
+                        /{currentLayer?.bricks.length ?? 0}
+                    </span>
+                </div>
+                {currentLayer && remainingParts.length === 0 ? (
+                    <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                        <strong>Katman tamamlandı!</strong>
+                        <span className="mt-1 block text-xs">
+                            Sonraki adıma geçmeye hazırsın.
+                        </span>
+                    </div>
+                ) : layerParts.length === 0 ? (
                     <p className="mt-2 text-sm text-slate-500">
                         Henüz oluşturulmuş bir katman yok.
                     </p>
                 ) : (
                     <ul className="mt-3 space-y-2">
-                        {layerParts.map((part) => (
+                        {remainingParts.map((part) => (
                             <li
                                 key={`${part.partId}_${part.colorId}`}
-                                className="flex items-center justify-between text-sm"
+                                draggable
+                                onDragStart={(event) => {
+                                    event.dataTransfer.setData(
+                                        "text/plain",
+                                        `${part.partId}|${part.colorId}`,
+                                    );
+                                }}
+                                onClick={() => placePart(part.partId, part.colorId)}
+                                className="group flex cursor-grab items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm transition hover:border-blue-300 hover:bg-blue-50 active:cursor-grabbing"
                             >
                                 <span className="flex items-center gap-2 text-slate-700">
                                     <span
-                                        className="h-3 w-3 rounded-full border border-slate-300"
+                                        className="h-7 w-7 rounded-md border border-slate-300 shadow-sm"
                                         style={{ backgroundColor: part.colorHex }}
                                     />
-                                    {part.colorName} {part.partId}
+                                    <span>
+                                        <strong className="block text-xs text-slate-800">
+                                            {part.partId} brick
+                                        </strong>
+                                        <span className="text-[11px] text-slate-500">
+                                            {part.colorName}
+                                        </span>
+                                    </span>
                                 </span>
-                                <strong className="text-slate-900">
-                                    ×{part.count}
-                                </strong>
+                                <span className="flex items-center gap-2">
+                                    <strong className="text-slate-900">×{part.count}</strong>
+                                    <span className="text-[10px] font-semibold text-blue-600 opacity-0 transition group-hover:opacity-100">
+                                        Tak
+                                    </span>
+                                </span>
                             </li>
                         ))}
                     </ul>
                 )}
+                <p className="mt-3 text-[11px] leading-4 text-slate-400">
+                    Parçayı sürükleyip modele bırak veya kartına tıkla.
+                </p>
                 {modelColorSummary.length > 0 && (
                     <div className="mt-4 border-t border-slate-200 pt-3">
                         <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
