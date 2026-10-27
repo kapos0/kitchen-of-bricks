@@ -6,7 +6,6 @@ import * as THREE from "three";
 import {
     Bounds,
     Edges,
-    Environment,
     Grid,
     OrbitControls,
 } from "@react-three/drei";
@@ -125,9 +124,9 @@ function BuildScene({
     return (
         <>
             <color attach="background" args={["#e2e8f0"]} />
-            <ambientLight intensity={1.5} />
-            <directionalLight position={[120, 180, 100]} intensity={2} />
-            <Environment preset="studio" />
+            <ambientLight intensity={1.8} />
+            <directionalLight position={[120, 180, 100]} intensity={2.2} />
+            <directionalLight position={[-100, 80, -120]} intensity={0.8} />
             <Bounds fit clip observe margin={1.25}>
                 <group position={[-centerX, 0, -centerZ]}>
                     {visibleLayers.flatMap((layer) =>
@@ -266,6 +265,9 @@ export function InteractiveManual3D() {
     const [isPlaying, setIsPlaying] = useState(false);
     const [previewCompletedModel, setPreviewCompletedModel] = useState(false);
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
+    const [webglContextLost, setWebglContextLost] = useState(false);
+    const [rendererCanvas, setRendererCanvas] =
+        useState<HTMLCanvasElement | null>(null);
     const [placedBricksByLayer, setPlacedBricksByLayer] = useState<
         Record<number, Set<string>>
     >({});
@@ -370,8 +372,34 @@ export function InteractiveManual3D() {
         return () => window.cancelAnimationFrame(frame);
     }, []);
 
+    useEffect(() => {
+        if (!rendererCanvas) return;
+
+        const handleContextLost = (event: Event) => {
+            event.preventDefault();
+            setWebglContextLost(true);
+        };
+        const handleContextRestored = () => setWebglContextLost(false);
+
+        rendererCanvas.addEventListener("webglcontextlost", handleContextLost);
+        rendererCanvas.addEventListener(
+            "webglcontextrestored",
+            handleContextRestored,
+        );
+        return () => {
+            rendererCanvas.removeEventListener(
+                "webglcontextlost",
+                handleContextLost,
+            );
+            rendererCanvas.removeEventListener(
+                "webglcontextrestored",
+                handleContextRestored,
+            );
+        };
+    }, [rendererCanvas]);
+
     const sceneContent =
-        webglAvailable === false ? (
+        webglAvailable === false || webglContextLost ? (
             <div className="flex h-full min-h-0 items-center justify-center bg-slate-900 p-6 text-center">
                 <div className="max-w-md rounded-2xl border border-white/10 bg-white/10 p-8 text-white">
                     <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-amber-400 text-2xl text-slate-950">
@@ -381,7 +409,8 @@ export function InteractiveManual3D() {
                         3D görünüm başlatılamadı
                     </h2>
                     <p className="mt-2 text-sm leading-6 text-slate-300">
-                        Tarayıcınızda WebGL kapalı veya kullanılamıyor. Kılavuz
+                        Tarayıcınızda WebGL kapalı veya grafik belleği
+                        tükendi. Kılavuz
                         kontrolleri ve parça listesi çalışmaya devam eder;
                         3D görünümü görmek için donanım hızlandırmayı
                         etkinleştirip sayfayı yenileyin.
@@ -396,6 +425,7 @@ export function InteractiveManual3D() {
             <Canvas
                 camera={{ position: [0, 120, 420], fov: 38, near: 0.1, far: 5000 }}
                 className="h-full w-full"
+                onCreated={({ gl }) => setRendererCanvas(gl.domElement)}
             >
                 <BuildScene
                     layers={layers}
