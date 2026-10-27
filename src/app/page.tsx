@@ -3,6 +3,7 @@
 import { ControlSidebar } from "@/components/ControlSidebar";
 import { InteractiveManual3D } from "@/components/InteractiveManual3D";
 import { PrintPlatesView } from "@/components/PrintPlatesView";
+import { useState } from "react";
 import { useBrickStore } from "@/store/useBrickStore";
 
 const tabs = [
@@ -12,6 +13,7 @@ const tabs = [
 ];
 
 export default function Home() {
+    const [isSidebarOpen, setIsSidebarOpen] = useState(true);
     const activeTab = useBrickStore((state) => state.activeTab);
     const setActiveTab = useBrickStore((state) => state.setActiveTab);
     const layers = useBrickStore((state) => state.layers);
@@ -47,7 +49,10 @@ export default function Home() {
             </header>
 
             <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-slate-100 lg:flex-row">
-                <ControlSidebar />
+                <ControlSidebar
+                    isOpen={isSidebarOpen}
+                    onToggle={() => setIsSidebarOpen((open) => !open)}
+                />
                 <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4 sm:p-6 lg:p-8">
                     <div className="mb-4 flex shrink-0 flex-wrap items-end justify-between gap-4">
                         <div>

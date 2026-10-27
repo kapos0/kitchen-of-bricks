@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { packBOMIntoPlates, type PrintPlate } from "@/lib/platePacker";
 import {
     exportCalibrationPairSTL,
@@ -11,6 +11,8 @@ import { useBrickStore } from "@/store/useBrickStore";
 interface PrintPlatesViewProps {
     plates?: PrintPlate[];
 }
+
+const DOWNLOADED_PLATES_STORAGE_KEY = "kitchen-of-bricks.downloaded-plates";
 
 function downloadBlob(blob: Blob, filename: string): void {
     const url = URL.createObjectURL(blob);
@@ -24,6 +26,47 @@ function downloadBlob(blob: Blob, filename: string): void {
 export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps) {
     const bom = useBrickStore((state) => state.bom);
     const printerConfig = useBrickStore((state) => state.printerConfig);
+    const [downloadedPlateIds, setDownloadedPlateIds] = useState<Set<string>>(
+        () => new Set(),
+    );
+
+    useEffect(() => {
+        const frame = window.requestAnimationFrame(() => {
+            const stored = window.localStorage.getItem(
+                DOWNLOADED_PLATES_STORAGE_KEY,
+            );
+            if (!stored) return;
+
+            try {
+                const ids: unknown = JSON.parse(stored);
+                if (
+                    Array.isArray(ids) &&
+                    ids.every((id): id is string => typeof id === "string")
+                ) {
+                    setDownloadedPlateIds(new Set(ids));
+                }
+            } catch (error) {
+                console.error("Unable to read downloaded plate state.", error);
+            }
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, []);
+
+    const updateDownloadedPlateIds = (plateId: string, downloaded: boolean) => {
+        setDownloadedPlateIds((current) => {
+            const next = new Set(current);
+            if (downloaded) {
+                next.add(plateId);
+            } else {
+                next.delete(plateId);
+            }
+            window.localStorage.setItem(
+                DOWNLOADED_PLATES_STORAGE_KEY,
+                JSON.stringify([...next]),
+            );
+            return next;
+        });
+    };
 
     const plates = useMemo(
         () =>
@@ -48,6 +91,7 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
             blob,
             `kitchen-of-bricks-${plate.colorId}-plate-${plate.plateNumber}.stl`,
         );
+        updateDownloadedPlateIds(plate.plateId, true);
     };
 
     return (
@@ -92,6 +136,24 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
                             <p className="mt-4 text-sm text-slate-600">
                                 {plate.parts.length} parça
                             </p>
+                            <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-slate-600">
+                                <input
+                                    type="checkbox"
+                                    checked={downloadedPlateIds.has(plate.plateId)}
+                                    onChange={(event) =>
+                                        updateDownloadedPlateIds(
+                                            plate.plateId,
+                                            event.target.checked,
+                                        )
+                                    }
+                                    className="h-4 w-4 accent-emerald-600"
+                                />
+                                <span>
+                                    {downloadedPlateIds.has(plate.plateId)
+                                        ? "İndirildi"
+                                        : "İndirildi olarak işaretle"}
+                                </span>
+                            </label>
                             <button
                                 type="button"
                                 onClick={() => downloadPlate(plate)}

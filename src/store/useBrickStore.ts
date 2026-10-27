@@ -1,17 +1,28 @@
 "use client";
 
 import { create } from "zustand";
-import { DEFAULT_FILAMENT_PALETTE } from "@/constants/brickSpecs";
+import {
+    DEFAULT_FILAMENT_PALETTE,
+    STUD_GRID_LIMITS,
+} from "@/constants/brickSpecs";
 import { generateBOM, resolveFloatingBricks } from "@/lib/bomGenerator";
-import { processImageToStudGrid } from "@/lib/imageProcessor";
+import {
+    extractImagePalette,
+    getRecommendedTargetWidthStuds,
+    processImageToStudGrid,
+} from "@/lib/imageProcessor";
 import { voxelGridToBuildLayers } from "@/lib/greedyMesher";
 import { extrudeGridTo3DVoxels } from "@/lib/voxelizer";
-import type { BOMItem, BuildLayer, PrinterConfig } from "@/types/brick";
-
-const DEFAULT_BASEPLATE_COLOR_ID = "gray";
+import type {
+    BOMItem,
+    BuildLayer,
+    FilamentColor,
+    PrinterConfig,
+} from "@/types/brick";
 
 interface BrickStore {
     sourceFile: File | null;
+    palette: FilamentColor[];
     targetWidthStuds: number;
     depthStuds: number;
     addBaseplate: boolean;
@@ -40,6 +51,7 @@ const clamp = (value: number, minimum: number, maximum: number): number =>
 
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
+    palette: DEFAULT_FILAMENT_PALETTE,
     targetWidthStuds: 24,
     depthStuds: 4,
     addBaseplate: true,
@@ -56,11 +68,38 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     activeTab: "BUILDER_3D",
     isProcessing: false,
 
-    setSourceFile: (sourceFile) => set({ sourceFile }),
-    setTargetWidthStuds: (targetWidthStuds) =>
-        set({ targetWidthStuds: clamp(Math.round(targetWidthStuds), 12, 48) }),
+    setSourceFile: (sourceFile) => {
+        const previousWidth = get().targetWidthStuds;
+        set({ sourceFile });
+        if (!sourceFile) return;
+
+        void getRecommendedTargetWidthStuds(sourceFile)
+            .then((recommendedWidth) => {
+                const state = get();
+                if (
+                    state.sourceFile === sourceFile &&
+                    state.targetWidthStuds === previousWidth
+                ) {
+                    set({ targetWidthStuds: recommendedWidth });
+                }
+            })
+            .catch((error) => {
+                console.error("Unable to determine image resolution.", error);
+            });
+    },
+    setTargetWidthStuds: (targetWidthStuds) => {
+        if (Number.isSafeInteger(targetWidthStuds) && targetWidthStuds > 0) {
+            set({ targetWidthStuds });
+        }
+    },
     setDepthStuds: (depthStuds) =>
-        set({ depthStuds: clamp(Math.round(depthStuds), 2, 8) }),
+        set({
+            depthStuds: clamp(
+                Math.round(depthStuds),
+                STUD_GRID_LIMITS.MIN_DEPTH,
+                STUD_GRID_LIMITS.MAX_DEPTH,
+            ),
+        }),
     setAddBaseplate: (addBaseplate) => set({ addBaseplate }),
     setAutoSupportFloating: (autoSupportFloating) =>
         set({ autoSupportFloating }),
@@ -91,35 +130,43 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         } = get();
 
         if (!sourceFile) {
-            set({ layers: [], bom: [], currentStepLayer: 0 });
+            set({
+                layers: [],
+                bom: [],
+                palette: DEFAULT_FILAMENT_PALETTE,
+                currentStepLayer: 0,
+            });
             return;
         }
 
         set({ isProcessing: true });
         try {
+            const palette = await extractImagePalette(sourceFile);
+            const baseplateColorId = palette[0].id;
             const { grid2D } = await processImageToStudGrid(
                 sourceFile,
                 targetWidthStuds,
-                DEFAULT_FILAMENT_PALETTE,
+                palette,
             );
             const voxelGrid = extrudeGridTo3DVoxels(
                 grid2D,
                 depthStuds,
                 addBaseplate,
-                DEFAULT_BASEPLATE_COLOR_ID,
+                baseplateColorId,
             );
             let layers = voxelGridToBuildLayers(voxelGrid);
             if (autoSupportFloating) {
                 layers = resolveFloatingBricks(
                     layers,
-                    DEFAULT_BASEPLATE_COLOR_ID,
+                    baseplateColorId,
                 );
             }
-            const bom = generateBOM(layers, DEFAULT_FILAMENT_PALETTE);
+            const bom = generateBOM(layers, palette);
 
             set({
                 layers,
                 bom,
+                palette,
                 currentStepLayer: Math.min(
                     get().currentStepLayer,
                     Math.max(0, layers.length - 1),

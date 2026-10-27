@@ -40,6 +40,47 @@ export function rgbToLab(r: number, g: number, b: number): LabColor {
     ];
 }
 
+function describeRgb(r: number, g: number, b: number): string {
+    const maximum = Math.max(r, g, b);
+    const minimum = Math.min(r, g, b);
+    const lightness = (maximum + minimum) / 510;
+    const saturation =
+        maximum === minimum
+            ? 0
+            : (maximum - minimum) /
+              (255 - Math.abs(2 * lightness - 1) * 255);
+
+    if (saturation < 0.12) {
+        if (lightness < 0.2) return "Koyu gri";
+        if (lightness > 0.85) return "Beyaz";
+        return "Gri";
+    }
+    if (lightness < 0.2) return "Koyu";
+    if (lightness > 0.78) return "Açık";
+
+    const hue =
+        maximum === r
+            ? ((g - b) / (maximum - minimum) + (g < b ? 6 : 0)) * 60
+            : maximum === g
+              ? ((b - r) / (maximum - minimum) + 2) * 60
+              : ((r - g) / (maximum - minimum) + 4) * 60;
+    const colorName =
+        hue < 15 || hue >= 345
+            ? "Kırmızı"
+            : hue < 45
+              ? "Turuncu"
+              : hue < 75
+                ? "Sarı"
+                : hue < 165
+                  ? "Yeşil"
+                  : hue < 255
+                    ? "Mavi"
+                    : hue < 345
+                      ? "Mor"
+                      : "Kırmızı";
+    return `${lightness < 0.42 ? "Koyu " : ""}${colorName}`;
+}
+
 export function deltaE76(lab1: LabColor, lab2: LabColor): number {
     const deltaL = lab1[0] - lab2[0];
     const deltaA = lab1[1] - lab2[1];
@@ -113,6 +154,95 @@ export function trimTransparentBounds(
     }
 
     return new ImageData(trimmedData, trimmedWidth, trimmedHeight);
+}
+
+export async function getRecommendedTargetWidthStuds(
+    file: File,
+): Promise<number> {
+    const bitmap = await createImageBitmap(file);
+    try {
+        const source = createCanvas(bitmap.width, bitmap.height);
+        source.context.drawImage(bitmap, 0, 0);
+        const bounds = trimTransparentBounds(
+            source.context.getImageData(0, 0, bitmap.width, bitmap.height),
+        );
+        const pixelArea = bounds.width * bounds.height;
+        const recommended = Math.round(Math.sqrt(pixelArea) / 18);
+
+        return Math.max(1, recommended);
+    } finally {
+        bitmap.close();
+    }
+}
+
+export async function extractImagePalette(
+    file: File,
+    maxColors = 24,
+): Promise<FilamentColor[]> {
+    if (!Number.isInteger(maxColors) || maxColors < 1) {
+        throw new RangeError("maxColors must be a positive integer.");
+    }
+
+    const bitmap = await createImageBitmap(file);
+    try {
+        const source = createCanvas(bitmap.width, bitmap.height);
+        source.context.drawImage(bitmap, 0, 0);
+        const imageData = source.context.getImageData(
+            0,
+            0,
+            bitmap.width,
+            bitmap.height,
+        );
+        const buckets = new Map<string, { count: number; rgb: [number, number, number] }>();
+        for (let offset = 0; offset < imageData.data.length; offset += 4) {
+            const alpha = imageData.data[offset + 3];
+            if (alpha < 128) {
+                continue;
+            }
+            const rgb: [number, number, number] = [
+                imageData.data[offset],
+                imageData.data[offset + 1],
+                imageData.data[offset + 2],
+            ];
+            const key = `${rgb[0] >> 3}:${rgb[1] >> 3}:${rgb[2] >> 3}`;
+            const bucket = buckets.get(key);
+            if (bucket) {
+                bucket.count += alpha;
+                bucket.rgb = [
+                    Math.round((bucket.rgb[0] + rgb[0]) / 2),
+                    Math.round((bucket.rgb[1] + rgb[1]) / 2),
+                    Math.round((bucket.rgb[2] + rgb[2]) / 2),
+                ];
+            } else {
+                buckets.set(key, { count: alpha, rgb });
+            }
+        }
+
+        const colors = [...buckets.values()]
+            .sort((first, second) => second.count - first.count)
+            .slice(0, maxColors)
+            .map((bucket) => {
+                const [r, g, b] = bucket.rgb;
+                const hex = `#${[r, g, b]
+                    .map((channel) => channel.toString(16).padStart(2, "0"))
+                    .join("")
+                    .toUpperCase()}`;
+                return {
+                    id: `image-color-${hex.slice(1).toLowerCase()}`,
+                    name: `${describeRgb(r, g, b)} (${hex})`,
+                    hex,
+                    rgb: bucket.rgb,
+                    lab: rgbToLab(r, g, b),
+                };
+            });
+
+        if (colors.length === 0) {
+            throw new Error("The uploaded image contains no opaque pixels.");
+        }
+        return colors;
+    } finally {
+        bitmap.close();
+    }
 }
 
 function getDominantOpaquePixel(
@@ -218,8 +348,10 @@ export async function processImageToStudGrid(
     width: number;
     height: number;
 }> {
-    if (!Number.isInteger(targetWidthStuds) || targetWidthStuds < 1) {
-        throw new RangeError("targetWidthStuds must be a positive integer.");
+    if (!Number.isSafeInteger(targetWidthStuds) || targetWidthStuds < 1) {
+        throw new RangeError(
+            "targetWidthStuds must be a positive safe integer.",
+        );
     }
     if (
         !Number.isInteger(alphaThreshold) ||

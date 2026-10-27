@@ -10,10 +10,10 @@ import {
     Grid,
     OrbitControls,
 } from "@react-three/drei";
-import { DEFAULT_FILAMENT_PALETTE, PHYSICAL_SPECS } from "@/constants/brickSpecs";
+import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 import { createPrintableBrickGeometry } from "@/lib/brickGeometryFactory";
 import { useBrickStore } from "@/store/useBrickStore";
-import type { BuildLayer, PlacedBrick } from "@/types/brick";
+import type { BuildLayer, FilamentColor, PlacedBrick } from "@/types/brick";
 
 interface BrickMeshProps {
     brick: PlacedBrick;
@@ -31,7 +31,7 @@ function BrickMesh({
     isNewlyPlaced,
 }: BrickMeshProps) {
     const meshRef = useRef<THREE.Mesh>(null);
-    const color = DEFAULT_FILAMENT_PALETTE.find(
+    const color = useBrickStore((state) => state.palette).find(
         (filament) => filament.id === brick.colorId,
     )?.hex;
     const geometry = useMemo(
@@ -79,24 +79,28 @@ function BuildScene({
     currentStepLayer,
     studToleranceMm,
     placedBrickIds,
+    previewCompletedModel,
 }: {
     layers: BuildLayer[];
     currentStepLayer: number;
     studToleranceMm: number;
     placedBrickIds: Set<string>;
+    previewCompletedModel: boolean;
 }) {
-    const visibleLayers = layers
-        .filter((layer) => layer.layerIndex <= currentStepLayer)
-        .map((layer) =>
-            layer.layerIndex === currentStepLayer
-                ? {
-                      ...layer,
-                      bricks: layer.bricks.filter((brick) =>
-                          placedBrickIds.has(brick.uid),
-                      ),
-                  }
-                : layer,
-        );
+    const visibleLayers = previewCompletedModel
+        ? layers
+        : layers
+              .filter((layer) => layer.layerIndex <= currentStepLayer)
+              .map((layer) =>
+                  layer.layerIndex === currentStepLayer
+                      ? {
+                            ...layer,
+                            bricks: layer.bricks.filter((brick) =>
+                                placedBrickIds.has(brick.uid),
+                            ),
+                        }
+                      : layer,
+              );
     const maxWidth = Math.max(
         1,
         ...layers.flatMap((layer) =>
@@ -122,11 +126,7 @@ function BuildScene({
         <>
             <color attach="background" args={["#e2e8f0"]} />
             <ambientLight intensity={1.5} />
-            <directionalLight
-                castShadow
-                position={[120, 180, 100]}
-                intensity={2}
-            />
+            <directionalLight position={[120, 180, 100]} intensity={2} />
             <Environment preset="studio" />
             <Bounds fit clip observe margin={1.25}>
                 <group position={[-centerX, 0, -centerZ]}>
@@ -136,10 +136,12 @@ function BuildScene({
                                 key={brick.uid}
                                 brick={brick}
                                 highlighted={
+                                    !previewCompletedModel &&
                                     layer.layerIndex === currentStepLayer
                                 }
                                 studToleranceMm={studToleranceMm}
                                 isNewlyPlaced={
+                                    !previewCompletedModel &&
                                     layer.layerIndex === currentStepLayer
                                 }
                             />
@@ -181,14 +183,17 @@ function BuildScene({
     );
 }
 
-function getLayerParts(layer: BuildLayer | undefined) {
+function getLayerParts(
+    layer: BuildLayer | undefined,
+    palette: FilamentColor[],
+) {
     const groups = new Map<
         string,
         { colorId: string; colorName: string; colorHex: string; partId: string; count: number }
     >();
 
     for (const brick of layer?.bricks ?? []) {
-        const filament = DEFAULT_FILAMENT_PALETTE.find(
+        const filament = palette.find(
             (color) => color.id === brick.colorId,
         );
         const shortSide = Math.min(brick.widthStuds, brick.depthStuds);
@@ -216,7 +221,7 @@ function getLayerParts(layer: BuildLayer | undefined) {
     );
 }
 
-function getModelColorSummary(layers: BuildLayer[]) {
+function getModelColorSummary(layers: BuildLayer[], palette: FilamentColor[]) {
     const groups = new Map<
         string,
         { colorId: string; colorName: string; colorHex: string; count: number }
@@ -224,7 +229,7 @@ function getModelColorSummary(layers: BuildLayer[]) {
 
     for (const layer of layers) {
         for (const brick of layer.bricks) {
-            const filament = DEFAULT_FILAMENT_PALETTE.find(
+            const filament = palette.find(
                 (color) => color.id === brick.colorId,
             );
             const existing = groups.get(brick.colorId);
@@ -250,6 +255,7 @@ function getModelColorSummary(layers: BuildLayer[]) {
 
 export function InteractiveManual3D() {
     const layers = useBrickStore((state) => state.layers);
+    const palette = useBrickStore((state) => state.palette);
     const currentStepLayer = useBrickStore((state) => state.currentStepLayer);
     const studToleranceMm = useBrickStore(
         (state) => state.printerConfig.studToleranceMm,
@@ -258,6 +264,7 @@ export function InteractiveManual3D() {
         (state) => state.setCurrentStepLayer,
     );
     const [isPlaying, setIsPlaying] = useState(false);
+    const [previewCompletedModel, setPreviewCompletedModel] = useState(false);
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
     const [placedBricksByLayer, setPlacedBricksByLayer] = useState<
         Record<number, Set<string>>
@@ -265,12 +272,12 @@ export function InteractiveManual3D() {
     const totalLayers = layers.length;
     const currentLayer = layers[currentStepLayer];
     const layerParts = useMemo(
-        () => getLayerParts(currentLayer),
-        [currentLayer],
+        () => getLayerParts(currentLayer, palette),
+        [currentLayer, palette],
     );
     const modelColorSummary = useMemo(
-        () => getModelColorSummary(layers),
-        [layers],
+        () => getModelColorSummary(layers, palette),
+        [layers, palette],
     );
 
     const placedBrickIds = useMemo(
@@ -282,7 +289,7 @@ export function InteractiveManual3D() {
         const parts = new Map<string, { partId: string; colorId: string; colorName: string; colorHex: string; count: number }>();
         for (const brick of currentLayer?.bricks ?? []) {
             if (placedBrickIds.has(brick.uid)) continue;
-            const filament = DEFAULT_FILAMENT_PALETTE.find(
+            const filament = palette.find(
                 (color) => color.id === brick.colorId,
             );
             const shortSide = Math.min(brick.widthStuds, brick.depthStuds);
@@ -302,7 +309,7 @@ export function InteractiveManual3D() {
             }
         }
         return [...parts.values()];
-    }, [currentLayer, placedBrickIds]);
+    }, [currentLayer, palette, placedBrickIds]);
 
     const placePart = (partId: string, colorId: string) => {
         const brick = currentLayer?.bricks.find((candidate) => {
@@ -387,7 +394,6 @@ export function InteractiveManual3D() {
             </div>
         ) : (
             <Canvas
-                shadows
                 camera={{ position: [0, 120, 420], fov: 38, near: 0.1, far: 5000 }}
                 className="h-full w-full"
             >
@@ -395,7 +401,16 @@ export function InteractiveManual3D() {
                     layers={layers}
                     currentStepLayer={currentStepLayer}
                     studToleranceMm={studToleranceMm}
-                    placedBrickIds={placedBrickIds}
+                    placedBrickIds={
+                        previewCompletedModel
+                            ? new Set(
+                                  layers.flatMap((layer) =>
+                                      layer.bricks.map((brick) => brick.uid),
+                                  ),
+                              )
+                            : placedBrickIds
+                    }
+                    previewCompletedModel={previewCompletedModel}
                 />
             </Canvas>
         );
@@ -408,7 +423,16 @@ export function InteractiveManual3D() {
         >
             {sceneContent}
 
-            <div className="absolute right-4 top-4 max-h-[calc(100%-7rem)] w-72 overflow-y-auto rounded-lg bg-white/95 p-4 shadow-lg backdrop-blur">
+            {previewCompletedModel ? (
+                <button
+                    type="button"
+                    className="absolute right-4 top-4 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-sm font-semibold text-slate-700 shadow-lg backdrop-blur transition hover:bg-white"
+                    onClick={() => setPreviewCompletedModel(false)}
+                >
+                    Montaj moduna dön
+                </button>
+            ) : (
+                <div className="absolute right-4 top-4 max-h-[calc(100%-7rem)] w-72 overflow-y-auto rounded-lg bg-white/95 p-4 shadow-lg backdrop-blur">
                 <div className="flex items-start justify-between gap-3">
                     <div>
                         <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-600">
@@ -418,6 +442,21 @@ export function InteractiveManual3D() {
                             Parçaları yerine tak
                         </h2>
                     </div>
+                    <button
+                        type="button"
+                        className={`mt-3 w-full rounded-lg px-3 py-2 text-sm font-semibold transition ${
+                            previewCompletedModel
+                                ? "bg-blue-600 text-white"
+                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                        onClick={() =>
+                            setPreviewCompletedModel((previewing) => !previewing)
+                        }
+                    >
+                        {previewCompletedModel
+                            ? "Montaj moduna dön"
+                            : "Bitmiş modeli ön izle"}
+                    </button>
                     <span className="rounded-full bg-blue-50 px-2 py-1 text-xs font-bold text-blue-700">
                         {currentLayer?.bricks.filter((brick) =>
                             placedBrickIds.has(brick.uid),
@@ -504,9 +543,11 @@ export function InteractiveManual3D() {
                         </ul>
                     </div>
                 )}
-            </div>
+                </div>
+            )}
 
-            <div className="absolute bottom-4 left-1/2 flex w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-lg bg-white/95 p-3 shadow-lg backdrop-blur">
+            {!previewCompletedModel && (
+                <div className="absolute bottom-4 left-1/2 flex w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-lg bg-white/95 p-3 shadow-lg backdrop-blur">
                 <button
                     type="button"
                     className="rounded bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-40"
@@ -554,7 +595,8 @@ export function InteractiveManual3D() {
                 >
                     {isPlaying ? "Duraklat" : "Otomatik Oynat"}
                 </button>
-            </div>
+                </div>
+            )}
         </section>
     );
 }
