@@ -1,6 +1,10 @@
 {
     "name": "kitchen-of-bricks",
     "version": "0.1.0",
+    "author": {
+        "name": "kapos",
+        "email": "memetenesturhan@gmail.com"
+    },
     "private": true,
     "main": "electron/main.js",
     "scripts": {
