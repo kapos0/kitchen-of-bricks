@@ -65,7 +65,8 @@
             "target": [
                 "nsis",
                 "portable"
-            ]
+            ],
+		"signAndEditExecutable": false
         }
     },
     "packageManager": "pnpm@12.14.0"
