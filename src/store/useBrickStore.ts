@@ -33,6 +33,8 @@ interface BrickStore {
     currentStepLayer: number;
     activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST";
     isProcessing: boolean;
+    processingError: string | null;
+    modelRevision: number;
     setSourceFile: (sourceFile: File | null) => void;
     setTargetWidthStuds: (targetWidthStuds: number) => void;
     setDepthStuds: (depthStuds: number) => void;
@@ -48,6 +50,8 @@ interface BrickStore {
 
 const clamp = (value: number, minimum: number, maximum: number): number =>
     Math.min(maximum, Math.max(minimum, value));
+
+let latestPipelineRun = 0;
 
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
@@ -67,11 +71,25 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     currentStepLayer: 0,
     activeTab: "BUILDER_3D",
     isProcessing: false,
+    processingError: null,
+    modelRevision: 0,
 
     setSourceFile: (sourceFile) => {
         const previousWidth = get().targetWidthStuds;
         set({ sourceFile });
-        if (!sourceFile) return;
+        if (!sourceFile) {
+            latestPipelineRun += 1;
+            set({
+                layers: [],
+                bom: [],
+                palette: DEFAULT_FILAMENT_PALETTE,
+                currentStepLayer: 0,
+                isProcessing: false,
+                processingError: null,
+                modelRevision: get().modelRevision + 1,
+            });
+            return;
+        }
 
         void getRecommendedTargetWidthStuds(sourceFile)
             .then((recommendedWidth) => {
@@ -139,15 +157,18 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             return;
         }
 
-        set({ isProcessing: true });
+        const runId = ++latestPipelineRun;
+        set({ isProcessing: true, processingError: null });
         try {
             const palette = await extractImagePalette(sourceFile);
+            if (runId !== latestPipelineRun) return;
             const baseplateColorId = palette[0].id;
             const { grid2D } = await processImageToStudGrid(
                 sourceFile,
                 targetWidthStuds,
                 palette,
             );
+            if (runId !== latestPipelineRun) return;
             const voxelGrid = extrudeGridTo3DVoxels(
                 grid2D,
                 depthStuds,
@@ -162,6 +183,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 );
             }
             const bom = generateBOM(layers, palette);
+            if (runId !== latestPipelineRun) return;
 
             set({
                 layers,
@@ -172,10 +194,24 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                     Math.max(0, layers.length - 1),
                 ),
                 isProcessing: false,
+                processingError: null,
+                modelRevision: get().modelRevision + 1,
             });
         } catch (error) {
             console.error("Brick pipeline failed.", error);
-            set({ isProcessing: false });
+            if (runId !== latestPipelineRun) return;
+            set({
+                layers: [],
+                bom: [],
+                palette: DEFAULT_FILAMENT_PALETTE,
+                currentStepLayer: 0,
+                isProcessing: false,
+                processingError:
+                    error instanceof Error
+                        ? error.message
+                        : "Model oluşturulurken bilinmeyen bir hata oluştu.",
+                modelRevision: get().modelRevision + 1,
+            });
         }
     },
 }));

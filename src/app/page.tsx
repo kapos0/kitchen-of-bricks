@@ -19,29 +19,31 @@ export default function Home() {
     const layers = useBrickStore((state) => state.layers);
     const bom = useBrickStore((state) => state.bom);
     const isProcessing = useBrickStore((state) => state.isProcessing);
+    const processingError = useBrickStore((state) => state.processingError);
+    const modelRevision = useBrickStore((state) => state.modelRevision);
 
     return (
         <main className="flex h-screen w-full flex-col overflow-hidden bg-slate-950 text-slate-900">
-            <header className="shrink-0 border-b border-white/10 bg-slate-950 px-5 py-5 text-white sm:px-8">
-                <div className="flex w-full items-center justify-between gap-4 px-1">
+            <header className="shrink-0 border-b border-white/10 bg-slate-950 px-4 py-3 text-white sm:px-6">
+                <div className="flex w-full items-center justify-between gap-4">
                     <div className="flex items-center gap-3">
-                        <div className="grid h-11 w-11 place-items-center rounded-xl bg-amber-400 text-xl font-black text-slate-950 shadow-lg shadow-amber-400/20">
+                        <div className="grid h-9 w-9 place-items-center rounded-lg bg-amber-400 text-lg font-black text-slate-950 shadow-lg shadow-amber-400/20">
                             K
                         </div>
                         <div>
-                            <p className="text-xs font-semibold uppercase tracking-[0.24em] text-amber-300">
+                            <p className="hidden text-[10px] font-semibold uppercase tracking-[0.24em] text-amber-300 sm:block">
                                 Online brick studio
                             </p>
-                            <h1 className="text-2xl font-black tracking-tight sm:text-3xl">
+                            <h1 className="text-xl font-black tracking-tight sm:text-2xl">
                                 Brick&apos;kitchen
                             </h1>
                         </div>
                     </div>
                     <div className="hidden text-right sm:block">
-                        <p className="text-sm text-slate-300">
+                        <p className="text-xs text-slate-300">
                             Görselini yükle, kendi modelini üret.
                         </p>
-                        <p className="mt-1 text-xs text-slate-500">
+                        <p className="mt-0.5 text-[11px] text-slate-500">
                             3D yazıcıya hazır · katman katman kılavuz
                         </p>
                     </div>
@@ -53,26 +55,26 @@ export default function Home() {
                     isOpen={isSidebarOpen}
                     onToggle={() => setIsSidebarOpen((open) => !open)}
                 />
-                <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4 sm:p-6 lg:p-8">
-                    <div className="mb-4 flex shrink-0 flex-wrap items-end justify-between gap-4">
+                <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3 sm:p-4 lg:p-5">
+                    <div className="mb-3 flex shrink-0 flex-wrap items-end justify-between gap-3">
                         <div>
-                            <p className="text-sm font-semibold text-blue-600">
-                                Model çalışma alanı
+                            <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
+                                Çalışma alanı
                             </p>
-                            <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+                            <h2 className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
                                 Karakterini brick modele dönüştür
                             </h2>
-                            <p className="mt-2 max-w-2xl text-sm text-slate-500">
+                            <p className="mt-1 max-w-2xl text-xs text-slate-500 sm:text-sm">
                                 Şeffaf arka planlı bir PNG yükle. Sistem
                                 renkleri, katmanları ve basılabilir parçaları
                                 otomatik olarak hesaplasın.
                             </p>
                         </div>
                         <div className="flex gap-2 text-xs">
-                            <span className="rounded-full bg-white px-3 py-1.5 font-medium text-slate-600 shadow-sm">
+                            <span className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm">
                                 {layers.length} katman
                             </span>
-                            <span className="rounded-full bg-white px-3 py-1.5 font-medium text-slate-600 shadow-sm">
+                            <span className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm">
                                 {bom.reduce(
                                     (total, item) => total + item.count,
                                     0,
@@ -82,13 +84,13 @@ export default function Home() {
                         </div>
                     </div>
 
-                    <nav className="mb-4 flex shrink-0 gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
+                    <nav className="mb-3 flex shrink-0 gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
                         {tabs.map((tab) => (
                             <button
                                 key={tab.id}
                                 type="button"
                                 onClick={() => setActiveTab(tab.id)}
-                                className={`whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold transition ${
+                                className={`whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition sm:text-sm ${
                                     activeTab === tab.id
                                         ? "bg-slate-900 text-white shadow"
                                         : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
@@ -102,13 +104,21 @@ export default function Home() {
                     {activeTab === "BUILDER_3D" && (
                         <>
                             {isProcessing && (
-                                <div className="mb-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
+                                <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700 sm:text-sm">
                                     Model hazırlanıyor; görsel boyutuna göre bu
                                     işlem birkaç saniye sürebilir.
                                 </div>
                             )}
+                            {processingError && (
+                                <div
+                                    className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 sm:text-sm"
+                                    role="alert"
+                                >
+                                    Model oluşturulamadı: {processingError}
+                                </div>
+                            )}
                             <div className="min-h-0 flex-1">
-                                <InteractiveManual3D />
+                                <InteractiveManual3D key={modelRevision} />
                             </div>
                         </>
                     )}

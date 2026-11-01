@@ -84,27 +84,39 @@ export function resolveFloatingBricks(
         );
 
         for (const brick of floatingBricks) {
-            let supportY = y - 1;
+            for (
+                let supportX = brick.x;
+                supportX < brick.x + brick.widthStuds;
+                supportX += 1
+            ) {
+                for (
+                    let supportZ = brick.z;
+                    supportZ < brick.z + brick.depthStuds;
+                    supportZ += 1
+                ) {
+                    let supportY = y - 1;
 
-            while (supportY >= 0) {
-                const occupied = findBrickAt(
-                    resolvedLayers,
-                    supportY,
-                    brick.x,
-                    brick.z,
-                );
-                if (occupied) {
-                    break;
+                    while (supportY >= 0) {
+                        const occupied = findBrickAt(
+                            resolvedLayers,
+                            supportY,
+                            supportX,
+                            supportZ,
+                        );
+                        if (occupied) {
+                            break;
+                        }
+
+                        addSupportBrick(
+                            resolvedLayers[supportY],
+                            supportY,
+                            supportX,
+                            supportZ,
+                            supportColorId,
+                        );
+                        supportY -= 1;
+                    }
                 }
-
-                addSupportBrick(
-                    resolvedLayers[supportY],
-                    supportY,
-                    brick.x,
-                    brick.z,
-                    supportColorId,
-                );
-                supportY -= 1;
             }
 
             brick.isSupported = true;

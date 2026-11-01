@@ -51,7 +51,6 @@ export function ControlSidebar({
         depthStuds,
         addBaseplate,
         autoSupportFloating,
-        studToleranceMm,
         runPipeline,
     ]);
 
@@ -66,7 +65,7 @@ export function ControlSidebar({
 
     if (!isOpen) {
         return (
-            <aside className="flex shrink-0 items-start border-r border-slate-200 bg-white p-3">
+            <aside className="flex w-12 shrink-0 items-start justify-center border-r border-slate-200 bg-white p-2">
                 <button
                     type="button"
                     onClick={onToggle}
@@ -81,14 +80,14 @@ export function ControlSidebar({
     }
 
     return (
-        <aside className="flex max-h-full w-full max-w-sm shrink-0 flex-col gap-6 overflow-y-auto border-r border-slate-200 bg-white p-6">
+        <aside className="flex max-h-full w-full max-w-xs shrink-0 flex-col gap-4 overflow-y-auto border-r border-slate-200 bg-white p-4">
             <div>
                 <div className="flex items-start justify-between gap-3">
                     <div>
-                        <h2 className="text-xl font-semibold text-slate-900">
+                        <h2 className="text-lg font-semibold text-slate-900">
                             Model Ayarları
                         </h2>
-                        <p className="mt-1 text-sm text-slate-500">
+                        <p className="mt-1 text-xs text-slate-500">
                             PNG görselini brick modeline dönüştür.
                         </p>
                     </div>
@@ -105,7 +104,7 @@ export function ControlSidebar({
 
             <button
                 type="button"
-                className={`rounded-lg border-2 border-dashed p-6 text-center transition ${
+                className={`rounded-lg border-2 border-dashed p-4 text-center transition ${
                     isDragging
                         ? "border-blue-500 bg-blue-50"
                         : "border-slate-300 hover:border-blue-400"
@@ -139,7 +138,7 @@ export function ControlSidebar({
                 </span>
             </button>
 
-            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+            <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-700">
                 Genişlik: {targetWidthStuds} stud
                 <span className="text-xs font-normal text-slate-500">
                     Yeni görselde çözünürlük otomatik önerilir; istediğin değeri
@@ -157,7 +156,7 @@ export function ControlSidebar({
                 />
             </label>
 
-            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+            <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-700">
                 Derinlik: {depthStuds} stud
                 <input
                     type="range"
@@ -193,7 +192,7 @@ export function ControlSidebar({
                 />
             </label>
 
-            <label className="flex flex-col gap-2 text-sm font-medium text-slate-700">
+            <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-700">
                 Yazıcı toleransı: {studToleranceMm.toFixed(2)} mm
                 <input
                     type="range"

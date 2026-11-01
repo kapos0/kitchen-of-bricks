@@ -113,7 +113,7 @@ function findBestCandidate(
 
         let fits = true;
         const lowerUids = new Set<string>();
-        let supported = false;
+        let supported = true;
 
         for (let candidateZ = z; candidateZ < endZ && fits; candidateZ += 1) {
             for (let candidateX = x; candidateX < endX; candidateX += 1) {
@@ -130,8 +130,11 @@ function findBestCandidate(
                     if (lowerUid !== null) {
                         lowerUids.add(lowerUid);
                     }
-                    if (previousLayer?.[candidateZ][candidateX] !== null) {
-                        supported = true;
+                    if (
+                        y > 0 &&
+                        previousLayer?.[candidateZ][candidateX] === null
+                    ) {
+                        supported = false;
                     }
                 }
             }
