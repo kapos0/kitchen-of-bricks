@@ -10,6 +10,7 @@ const isPngFile = (file: File): boolean =>
 export function ControlSidebar() {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [isDragging, setIsDragging] = useState(false);
+    const [fileError, setFileError] = useState<string | null>(null);
     const sourceFile = useBrickStore((state) => state.sourceFile);
     const targetWidthStuds = useBrickStore((state) => state.targetWidthStuds);
     const depthStuds = useBrickStore((state) => state.depthStuds);
@@ -48,9 +49,15 @@ export function ControlSidebar() {
 
     const selectFile = useCallback(
         (file: File | undefined) => {
-            if (file && isPngFile(file)) {
-                setSourceFile(file);
+            if (!file) return;
+
+            if (!isPngFile(file)) {
+                setFileError("Bu görsel PNG formatında değil.");
+                return;
             }
+
+            setFileError(null);
+            setSourceFile(file);
         },
         [setSourceFile],
     );
@@ -92,7 +99,7 @@ export function ControlSidebar() {
                 <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,.png"
+                    accept="image/*"
                     className="hidden"
                     onChange={(event) => selectFile(event.target.files?.[0])}
                 />
@@ -105,6 +112,12 @@ export function ControlSidebar() {
                     Yalnızca şeffaf arka planlı PNG
                 </span>
             </button>
+            {fileError && (
+                <p className="-mt-2 text-xs font-medium text-red-600" role="alert">
+                    {fileError} PNG yüklemelisin; resmi PNG&apos;ye çevirip
+                    tekrar denemelisin.
+                </p>
+            )}
 
             <label className="flex flex-col gap-1.5 text-sm font-medium text-slate-700">
                 Genişlik: {targetWidthStuds} stud
