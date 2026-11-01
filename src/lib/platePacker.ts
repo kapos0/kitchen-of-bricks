@@ -1,7 +1,6 @@
 import type { BOMItem, PrinterConfig } from "@/types/brick";
+import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 
-const STUD_PITCH_MM = 8.0;
-const BRICK_CLEARANCE_MM = 0.2;
 const EDGE_MARGIN_MM = 5;
 
 export interface PackedPart {
@@ -37,7 +36,10 @@ interface ColorGroup {
 }
 
 function toMillimeters(studs: number): number {
-    return studs * STUD_PITCH_MM - BRICK_CLEARANCE_MM;
+    return (
+        studs * PHYSICAL_SPECS.STUD_PITCH_MM -
+        PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM
+    );
 }
 
 function expandAndSortParts(items: BOMItem[]): ExpandedPart[] {

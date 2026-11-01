@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { STLExporter } from "three-stdlib";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 import type { PackedPart, PrintPlate } from "@/lib/platePacker";
 import { createPrintableBrickGeometry } from "@/lib/brickGeometryFactory";
 
@@ -61,7 +62,9 @@ export function exportPlateToBinarySTL(
 }
 
 export function exportCalibrationPairSTL(studToleranceMm: number): Blob {
-    const testPartWidthMm = 2 * 8.0 - 0.2;
+    const testPartWidthMm =
+        2 * PHYSICAL_SPECS.STUD_PITCH_MM -
+        PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;
     const calibrationParts: PackedPart[] = [
         {
             partId: "2x2",

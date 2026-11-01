@@ -16,6 +16,7 @@ import type { BuildLayer, FilamentColor, PlacedBrick } from "@/types/brick";
 
 interface BrickMeshProps {
     brick: PlacedBrick;
+    color: string;
     highlighted: boolean;
     studToleranceMm: number;
     isNewlyPlaced: boolean;
@@ -25,14 +26,12 @@ const EMPTY_BRICK_SET = new Set<string>();
 
 function BrickMesh({
     brick,
+    color,
     highlighted,
     studToleranceMm,
     isNewlyPlaced,
 }: BrickMeshProps) {
     const meshRef = useRef<THREE.Mesh>(null);
-    const color = useBrickStore((state) => state.palette).find(
-        (filament) => filament.id === brick.colorId,
-    )?.hex;
     const geometry = useMemo(
         () =>
             createPrintableBrickGeometry(
@@ -75,17 +74,22 @@ function BrickMesh({
 
 function BuildScene({
     layers,
+    palette,
     currentStepLayer,
     studToleranceMm,
     placedBrickIds,
     previewCompletedModel,
 }: {
     layers: BuildLayer[];
+    palette: FilamentColor[];
     currentStepLayer: number;
     studToleranceMm: number;
     placedBrickIds: Set<string>;
     previewCompletedModel: boolean;
 }) {
+    const paletteById = new Map(
+        palette.map((filament) => [filament.id, filament.hex]),
+    );
     const visibleLayers = previewCompletedModel
         ? layers
         : layers
@@ -134,6 +138,7 @@ function BuildScene({
                             <BrickMesh
                                 key={brick.uid}
                                 brick={brick}
+                                color={paletteById.get(brick.colorId) ?? "#808080"}
                                 highlighted={
                                     !previewCompletedModel &&
                                     layer.layerIndex === currentStepLayer
@@ -179,44 +184,6 @@ function BuildScene({
                 maxDistance={cameraDistance * 4}
             />
         </>
-    );
-}
-
-function getLayerParts(
-    layer: BuildLayer | undefined,
-    palette: FilamentColor[],
-) {
-    const groups = new Map<
-        string,
-        { colorId: string; colorName: string; colorHex: string; partId: string; count: number }
-    >();
-
-    for (const brick of layer?.bricks ?? []) {
-        const filament = palette.find(
-            (color) => color.id === brick.colorId,
-        );
-        const shortSide = Math.min(brick.widthStuds, brick.depthStuds);
-        const longSide = Math.max(brick.widthStuds, brick.depthStuds);
-        const partId = `${shortSide}x${longSide}`;
-        const key = `${partId}_${brick.colorId}`;
-        const existing = groups.get(key);
-        if (existing) {
-            existing.count += 1;
-        } else {
-            groups.set(key, {
-                colorId: brick.colorId,
-                colorName: filament?.name ?? brick.colorId,
-                colorHex: filament?.hex ?? "#808080",
-                partId,
-                count: 1,
-            });
-        }
-    }
-
-    return [...groups.values()].sort(
-        (first, second) =>
-            first.colorName.localeCompare(second.colorName, "tr") ||
-            second.partId.localeCompare(first.partId, "en"),
     );
 }
 
@@ -273,10 +240,6 @@ export function InteractiveManual3D() {
     >({});
     const totalLayers = layers.length;
     const currentLayer = layers[currentStepLayer];
-    const layerParts = useMemo(
-        () => getLayerParts(currentLayer, palette),
-        [currentLayer, palette],
-    );
     const modelColorSummary = useMemo(
         () => getModelColorSummary(layers, palette),
         [layers, palette],
@@ -429,6 +392,7 @@ export function InteractiveManual3D() {
             >
                 <BuildScene
                     layers={layers}
+                    palette={palette}
                     currentStepLayer={currentStepLayer}
                     studToleranceMm={studToleranceMm}
                     placedBrickIds={
@@ -501,7 +465,7 @@ export function InteractiveManual3D() {
                             Sonraki adıma geçmeye hazırsın.
                         </span>
                     </div>
-                ) : layerParts.length === 0 ? (
+                ) : currentLayer?.bricks.length === 0 ? (
                     <p className="mt-2 text-sm text-slate-500">
                         Henüz oluşturulmuş bir katman yok.
                     </p>

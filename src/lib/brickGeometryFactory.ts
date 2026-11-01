@@ -1,11 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 
-const STUD_PITCH_MM = 8.0;
-const BRICK_HEIGHT_MM = 9.6;
-const STUD_DIAMETER_MM = 4.8;
-const STUD_HEIGHT_MM = 1.7;
-const WALL_THICKNESS_MM = 1.5;
 const TOP_PLATE_THICKNESS_MM = 1.6;
 const COUPLING_TUBE_DIAMETER_MM = 6.51;
 const HOLLOW_HEIGHT_MM = 8.0;
@@ -29,62 +25,90 @@ function createBrickGeometry(
     depthStuds: number,
     studToleranceMm: number,
 ): THREE.BufferGeometry {
-    const outerWidth = widthStuds * STUD_PITCH_MM - 0.2;
-    const outerDepth = depthStuds * STUD_PITCH_MM - 0.2;
-    const innerWidth = outerWidth - 2 * WALL_THICKNESS_MM;
-    const innerDepth = outerDepth - 2 * WALL_THICKNESS_MM;
+    const outerWidth =
+        widthStuds * PHYSICAL_SPECS.STUD_PITCH_MM -
+        PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;
+    const outerDepth =
+        depthStuds * PHYSICAL_SPECS.STUD_PITCH_MM -
+        PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;
+    const innerWidth =
+        outerWidth - 2 * PHYSICAL_SPECS.WALL_THICKNESS_MM;
+    const innerDepth =
+        outerDepth - 2 * PHYSICAL_SPECS.WALL_THICKNESS_MM;
     const geometries: THREE.BufferGeometry[] = [
         createBox(
-            WALL_THICKNESS_MM,
-            BRICK_HEIGHT_MM,
+            PHYSICAL_SPECS.WALL_THICKNESS_MM,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM,
             outerDepth,
-            BRICK_HEIGHT_MM / 2,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM / 2,
         ),
         createBox(
-            WALL_THICKNESS_MM,
-            BRICK_HEIGHT_MM,
+            PHYSICAL_SPECS.WALL_THICKNESS_MM,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM,
             outerDepth,
-            BRICK_HEIGHT_MM / 2,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM / 2,
         ),
         createBox(
             innerWidth,
-            BRICK_HEIGHT_MM,
-            WALL_THICKNESS_MM,
-            BRICK_HEIGHT_MM / 2,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM,
+            PHYSICAL_SPECS.WALL_THICKNESS_MM,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM / 2,
         ),
         createBox(
             innerWidth,
-            BRICK_HEIGHT_MM,
-            WALL_THICKNESS_MM,
-            BRICK_HEIGHT_MM / 2,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM,
+            PHYSICAL_SPECS.WALL_THICKNESS_MM,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM / 2,
         ),
         createBox(
             innerWidth,
             TOP_PLATE_THICKNESS_MM,
             innerDepth,
-            BRICK_HEIGHT_MM - TOP_PLATE_THICKNESS_MM / 2,
+            PHYSICAL_SPECS.BRICK_HEIGHT_MM - TOP_PLATE_THICKNESS_MM / 2,
         ),
     ];
 
-    geometries[0].translate(-outerWidth / 2 + WALL_THICKNESS_MM / 2, 0, 0);
-    geometries[1].translate(outerWidth / 2 - WALL_THICKNESS_MM / 2, 0, 0);
-    geometries[2].translate(0, 0, -outerDepth / 2 + WALL_THICKNESS_MM / 2);
-    geometries[3].translate(0, 0, outerDepth / 2 - WALL_THICKNESS_MM / 2);
+    geometries[0].translate(
+        -outerWidth / 2 + PHYSICAL_SPECS.WALL_THICKNESS_MM / 2,
+        0,
+        0,
+    );
+    geometries[1].translate(
+        outerWidth / 2 - PHYSICAL_SPECS.WALL_THICKNESS_MM / 2,
+        0,
+        0,
+    );
+    geometries[2].translate(
+        0,
+        0,
+        -outerDepth / 2 + PHYSICAL_SPECS.WALL_THICKNESS_MM / 2,
+    );
+    geometries[3].translate(
+        0,
+        0,
+        outerDepth / 2 - PHYSICAL_SPECS.WALL_THICKNESS_MM / 2,
+    );
 
-    const studRadius = (STUD_DIAMETER_MM - studToleranceMm) / 2;
-    const studY = BRICK_HEIGHT_MM + STUD_HEIGHT_MM / 2;
+    const studRadius =
+        (PHYSICAL_SPECS.STUD_DIAMETER_MM - studToleranceMm) / 2;
+    const studY =
+        PHYSICAL_SPECS.BRICK_HEIGHT_MM + PHYSICAL_SPECS.STUD_HEIGHT_MM / 2;
     for (let z = 0; z < depthStuds; z += 1) {
         for (let x = 0; x < widthStuds; x += 1) {
             const stud = new THREE.CylinderGeometry(
                 studRadius,
                 studRadius,
-                STUD_HEIGHT_MM,
+                PHYSICAL_SPECS.STUD_HEIGHT_MM,
                 CYLINDER_SEGMENTS,
             );
             stud.translate(
-                -outerWidth / 2 + STUD_PITCH_MM / 2 + x * STUD_PITCH_MM,
+                -outerWidth / 2 +
+                    PHYSICAL_SPECS.STUD_PITCH_MM / 2 +
+                    x * PHYSICAL_SPECS.STUD_PITCH_MM,
                 studY,
-                -outerDepth / 2 + STUD_PITCH_MM / 2 + z * STUD_PITCH_MM,
+                -outerDepth / 2 +
+                    PHYSICAL_SPECS.STUD_PITCH_MM / 2 +
+                    z * PHYSICAL_SPECS.STUD_PITCH_MM,
             );
             geometries.push(stud);
         }
@@ -102,9 +126,13 @@ function createBrickGeometry(
                     CYLINDER_SEGMENTS,
                 );
                 couplingTube.translate(
-                    -outerWidth / 2 + STUD_PITCH_MM + x * STUD_PITCH_MM,
+                    -outerWidth / 2 +
+                        PHYSICAL_SPECS.STUD_PITCH_MM +
+                        x * PHYSICAL_SPECS.STUD_PITCH_MM,
                     HOLLOW_HEIGHT_MM / 2,
-                    -outerDepth / 2 + STUD_PITCH_MM + z * STUD_PITCH_MM,
+                    -outerDepth / 2 +
+                        PHYSICAL_SPECS.STUD_PITCH_MM +
+                        z * PHYSICAL_SPECS.STUD_PITCH_MM,
                 );
                 geometries.push(couplingTube);
             }
@@ -139,7 +167,7 @@ export function createPrintableBrickGeometry(
     if (
         !Number.isFinite(studToleranceMm) ||
         studToleranceMm < 0 ||
-        studToleranceMm >= STUD_DIAMETER_MM ||
+        studToleranceMm >= PHYSICAL_SPECS.STUD_DIAMETER_MM ||
         studToleranceMm >= COUPLING_TUBE_DIAMETER_MM
     ) {
         throw new RangeError(
