@@ -462,7 +462,7 @@ export function InteractiveManual3D() {
                     Montaj moduna dön
                 </button>
             ) : (
-                <div className="absolute right-4 top-4 max-h-[calc(100%-7rem)] w-72 overflow-y-auto rounded-lg bg-white/95 p-4 shadow-lg backdrop-blur">
+                <div className="absolute right-4 top-4 max-h-[calc(100%-7rem)] w-80 overflow-y-auto rounded-lg bg-white/95 p-4 shadow-lg backdrop-blur sm:w-96">
                 <div className="flex items-start justify-between gap-3">
                     <div>
                         <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-600">

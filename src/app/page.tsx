@@ -13,7 +13,7 @@ const tabs = [
 ];
 
 export default function Home() {
-    const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+    const [isFullscreen, setIsFullscreen] = useState(false);
     const activeTab = useBrickStore((state) => state.activeTab);
     const setActiveTab = useBrickStore((state) => state.setActiveTab);
     const layers = useBrickStore((state) => state.layers);
@@ -23,8 +23,12 @@ export default function Home() {
     const modelRevision = useBrickStore((state) => state.modelRevision);
 
     return (
-        <main className="flex h-screen w-full flex-col overflow-hidden bg-slate-950 text-slate-900">
-            <header className="shrink-0 border-b border-white/10 bg-slate-950 px-4 py-3 text-white sm:px-6">
+        <main
+            className={`flex h-screen w-full flex-col overflow-hidden text-slate-900 ${
+                isFullscreen ? "fixed inset-0 z-50 bg-slate-100" : "bg-slate-950"
+            }`}
+        >
+            {!isFullscreen && <header className="shrink-0 border-b border-white/10 bg-slate-950 px-4 py-3 text-white sm:px-6">
                 <div className="flex w-full items-center justify-between gap-4">
                     <div className="flex items-center gap-3">
                         <div className="grid h-9 w-9 place-items-center rounded-lg bg-amber-400 text-lg font-black text-slate-950 shadow-lg shadow-amber-400/20">
@@ -48,15 +52,14 @@ export default function Home() {
                         </p>
                     </div>
                 </div>
-            </header>
+            </header>}
 
             <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-slate-100 lg:flex-row">
-                <ControlSidebar
-                    isOpen={isSidebarOpen}
-                    onToggle={() => setIsSidebarOpen((open) => !open)}
-                />
-                <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3 sm:p-4 lg:p-5">
-                    <div className="mb-3 flex shrink-0 flex-wrap items-end justify-between gap-3">
+                {!isFullscreen && <ControlSidebar />}
+                <section className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
+                    isFullscreen ? "p-2 sm:p-3" : "p-3 sm:p-4 lg:p-5"
+                }`}>
+                    {!isFullscreen && <div className="mb-3 flex shrink-0 flex-wrap items-end justify-between gap-3">
                         <div>
                             <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
                                 Çalışma alanı
@@ -82,23 +85,33 @@ export default function Home() {
                                 parça
                             </span>
                         </div>
-                    </div>
+                    </div>}
 
-                    <nav className="mb-3 flex shrink-0 gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
-                        {tabs.map((tab) => (
-                            <button
-                                key={tab.id}
-                                type="button"
-                                onClick={() => setActiveTab(tab.id)}
-                                className={`whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition sm:text-sm ${
-                                    activeTab === tab.id
-                                        ? "bg-slate-900 text-white shadow"
-                                        : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                                }`}
-                            >
-                                {tab.label}
-                            </button>
-                        ))}
+                    <nav className="mb-3 flex shrink-0 items-center justify-between gap-2 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
+                        <div className="flex gap-1">
+                            {tabs.map((tab) => (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    onClick={() => setActiveTab(tab.id)}
+                                    className={`whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+                                        activeTab === tab.id
+                                            ? "bg-slate-900 text-white shadow"
+                                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                                    }`}
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setIsFullscreen((fullscreen) => !fullscreen)}
+                            className="shrink-0 rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                            aria-label={isFullscreen ? "Tam ekrandan çık" : "Tam ekranı aç"}
+                        >
+                            {isFullscreen ? "Tam ekrandan çık" : "⛶ Tam ekran"}
+                        </button>
                     </nav>
 
                     {activeTab === "BUILDER_3D" && (
@@ -124,7 +137,7 @@ export default function Home() {
                     )}
 
                     {activeTab === "PRINT_PLATES" && (
-                        <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                        <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
                             <div className="mb-6">
                                 <p className="text-sm font-semibold text-blue-600">
                                     Üretim merkezi
@@ -141,7 +154,7 @@ export default function Home() {
                     )}
 
                     {activeTab === "BOM_LIST" && (
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
                             <div className="mb-6">
                                 <p className="text-sm font-semibold text-blue-600">
                                     Malzeme listesi
