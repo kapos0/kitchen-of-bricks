@@ -1,5 +1,1 @@
-import { contextBridge, ipcRenderer } from "electron";
-
-contextBridge.exposeInMainWorld("electronAPI", {
-    send: (channel, data) => ipcRenderer.send(channel, data),
-});
+// Keep the isolated renderer free of Node and Electron APIs.

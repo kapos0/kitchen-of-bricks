@@ -178,7 +178,7 @@ export function createPrintableBrickGeometry(
     const cacheKey = `${widthStuds}x${depthStuds}:${studToleranceMm}`;
     const cachedGeometry = geometryCache.get(cacheKey);
     if (cachedGeometry) {
-        return cachedGeometry;
+        return cachedGeometry.clone();
     }
 
     const geometry = createBrickGeometry(
@@ -187,5 +187,5 @@ export function createPrintableBrickGeometry(
         studToleranceMm,
     );
     geometryCache.set(cacheKey, geometry);
-    return geometry;
+    return geometry.clone();
 }

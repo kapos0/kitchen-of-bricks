@@ -12,7 +12,15 @@ export const PHYSICAL_SPECS = {
 export const STUD_GRID_LIMITS = {
     MIN_DEPTH: 2,
     MAX_DEPTH: 8,
+    MAX_WIDTH: 128,
 } as const;
+
+export const IMAGE_LIMITS = {
+    MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024,
+    MAX_DIMENSION_PX: 8192,
+} as const;
+
+export const SUPPORT_COLOR_ID = "white";
 
 export const BRICK_CATALOG: BrickDimension[] = [
     { id: "2x4", label: "2x4", widthStuds: 4, depthStuds: 2 },

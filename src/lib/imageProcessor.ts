@@ -1,4 +1,5 @@
 import type { FilamentColor } from "@/types/brick";
+import { IMAGE_LIMITS, STUD_GRID_LIMITS } from "@/constants/brickSpecs";
 
 type LabColor = [number, number, number];
 type Canvas = OffscreenCanvas | HTMLCanvasElement;
@@ -159,8 +160,10 @@ export function trimTransparentBounds(
 export async function getRecommendedTargetWidthStuds(
     file: File,
 ): Promise<number> {
+    validateImageFile(file);
     const bitmap = await createImageBitmap(file);
     try {
+        validateImageDimensions(bitmap.width, bitmap.height);
         const source = createCanvas(bitmap.width, bitmap.height);
         source.context.drawImage(bitmap, 0, 0);
         const bounds = trimTransparentBounds(
@@ -169,7 +172,7 @@ export async function getRecommendedTargetWidthStuds(
         const pixelArea = bounds.width * bounds.height;
         const recommended = Math.round(Math.sqrt(pixelArea) / 18);
 
-        return Math.max(1, recommended);
+        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(1, recommended));
     } finally {
         bitmap.close();
     }
@@ -183,8 +186,10 @@ export async function extractImagePalette(
         throw new RangeError("maxColors must be a positive integer.");
     }
 
+    validateImageFile(file);
     const bitmap = await createImageBitmap(file);
     try {
+        validateImageDimensions(bitmap.width, bitmap.height);
         const source = createCanvas(bitmap.width, bitmap.height);
         source.context.drawImage(bitmap, 0, 0);
         const imageData = source.context.getImageData(
@@ -338,6 +343,25 @@ function createCanvas(width: number, height: number): {
     return { canvas, context };
 }
 
+function validateImageFile(file: File): void {
+    if (file.size > IMAGE_LIMITS.MAX_FILE_SIZE_BYTES) {
+        throw new RangeError("PNG file must not exceed 10 MB.");
+    }
+}
+
+function validateImageDimensions(width: number, height: number): void {
+    if (
+        width < 1 ||
+        height < 1 ||
+        width > IMAGE_LIMITS.MAX_DIMENSION_PX ||
+        height > IMAGE_LIMITS.MAX_DIMENSION_PX
+    ) {
+        throw new RangeError(
+            `Image dimensions must not exceed ${IMAGE_LIMITS.MAX_DIMENSION_PX}x${IMAGE_LIMITS.MAX_DIMENSION_PX} pixels.`,
+        );
+    }
+}
+
 export async function processImageToStudGrid(
     file: File,
     targetWidthStuds: number,
@@ -353,6 +377,11 @@ export async function processImageToStudGrid(
             "targetWidthStuds must be a positive safe integer.",
         );
     }
+    if (targetWidthStuds > STUD_GRID_LIMITS.MAX_WIDTH) {
+        throw new RangeError(
+            `targetWidthStuds must not exceed ${STUD_GRID_LIMITS.MAX_WIDTH}.`,
+        );
+    }
     if (
         !Number.isInteger(alphaThreshold) ||
         alphaThreshold < 0 ||
@@ -364,8 +393,10 @@ export async function processImageToStudGrid(
         throw new Error("Cannot process an image with an empty palette.");
     }
 
+    validateImageFile(file);
     const sourceBitmap = await createImageBitmap(file);
     try {
+        validateImageDimensions(sourceBitmap.width, sourceBitmap.height);
         const sourceCanvas = createCanvas(sourceBitmap.width, sourceBitmap.height);
         sourceCanvas.context.drawImage(sourceBitmap, 0, 0);
         const sourceImageData = sourceCanvas.context.getImageData(
@@ -378,6 +409,9 @@ export async function processImageToStudGrid(
             sourceImageData,
             alphaThreshold,
         );
+        if (trimmedImageData.width < 1 || trimmedImageData.height < 1) {
+            throw new Error("The uploaded image contains no opaque pixels.");
+        }
         const targetHeightStuds = Math.max(
             1,
             Math.round(

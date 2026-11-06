@@ -1,6 +1,8 @@
 {
     "name": "kitchen-of-bricks",
     "version": "0.1.0",
+    "description": "PNG görsellerinden basılabilir brick modelleri ve STL dosyaları üretir.",
+    "type": "module",
     "author": {
         "name": "kapos",
         "email": "memetenesturhan@gmail.com"
@@ -13,7 +15,9 @@
         "start": "next start",
         "lint": "eslint",
         "electron:dev": "concurrently -k \"pnpm dev\" \"wait-on tcp:3000 && electron .\"",
-        "electron:build": "pnpm build && electron-builder"
+        "electron:build": "pnpm build && electron-builder",
+        "electron:build:linux": "pnpm build && electron-builder --linux",
+        "electron:build:win": "pnpm build && electron-builder --win"
     },
     "dependencies": {
         "@react-three/drei": "^10.7.9",

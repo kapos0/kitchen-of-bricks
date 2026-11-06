@@ -19,7 +19,17 @@ function mergePlateParts(
             part.depthStuds,
             studToleranceMm,
         ).clone();
-        geometry.translate(part.posXMm, 0, part.posZMm);
+        const widthMm =
+            part.widthStuds * PHYSICAL_SPECS.STUD_PITCH_MM -
+            PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;
+        const depthMm =
+            part.depthStuds * PHYSICAL_SPECS.STUD_PITCH_MM -
+            PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;
+        geometry.translate(
+            part.posXMm + widthMm / 2,
+            0,
+            part.posZMm + depthMm / 2,
+        );
         return geometry;
     });
     const mergedGeometry = mergeGeometries(geometries, false);

@@ -4,6 +4,7 @@ import { create } from "zustand";
 import {
     DEFAULT_FILAMENT_PALETTE,
     STUD_GRID_LIMITS,
+    SUPPORT_COLOR_ID,
 } from "@/constants/brickSpecs";
 import { generateBOM, resolveFloatingBricks } from "@/lib/bomGenerator";
 import {
@@ -76,9 +77,9 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
 
     setSourceFile: (sourceFile) => {
         const previousWidth = get().targetWidthStuds;
+        latestPipelineRun += 1;
         set({ sourceFile });
         if (!sourceFile) {
-            latestPipelineRun += 1;
             set({
                 layers: [],
                 bom: [],
@@ -106,7 +107,11 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             });
     },
     setTargetWidthStuds: (targetWidthStuds) => {
-        if (Number.isSafeInteger(targetWidthStuds) && targetWidthStuds > 0) {
+        if (
+            Number.isSafeInteger(targetWidthStuds) &&
+            targetWidthStuds > 0 &&
+            targetWidthStuds <= STUD_GRID_LIMITS.MAX_WIDTH
+        ) {
             set({ targetWidthStuds });
         }
     },
@@ -160,7 +165,20 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         const runId = ++latestPipelineRun;
         set({ isProcessing: true, processingError: null });
         try {
-            const palette = await extractImagePalette(sourceFile);
+            const imagePalette = await extractImagePalette(sourceFile);
+            const supportColor = DEFAULT_FILAMENT_PALETTE.find(
+                (color) => color.id === SUPPORT_COLOR_ID,
+            );
+            if (!supportColor) {
+                throw new Error(
+                    `Support color "${SUPPORT_COLOR_ID}" is not configured.`,
+                );
+            }
+            const palette = imagePalette.some(
+                (color) => color.id === SUPPORT_COLOR_ID,
+            )
+                ? imagePalette
+                : [...imagePalette, supportColor];
             if (runId !== latestPipelineRun) return;
             const baseplateColorId = palette[0].id;
             const { grid2D } = await processImageToStudGrid(
@@ -177,10 +195,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             );
             let layers = voxelGridToBuildLayers(voxelGrid);
             if (autoSupportFloating) {
-                layers = resolveFloatingBricks(
-                    layers,
-                    baseplateColorId,
-                );
+                layers = resolveFloatingBricks(layers, SUPPORT_COLOR_ID);
             }
             const bom = generateBOM(layers, palette);
             if (runId !== latestPipelineRun) return;

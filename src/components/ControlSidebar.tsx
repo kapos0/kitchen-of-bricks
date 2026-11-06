@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { STUD_GRID_LIMITS } from "@/constants/brickSpecs";
+import { IMAGE_LIMITS, STUD_GRID_LIMITS } from "@/constants/brickSpecs";
 import { useBrickStore } from "@/store/useBrickStore";
 
 const isPngFile = (file: File): boolean =>
@@ -55,6 +55,10 @@ export function ControlSidebar() {
                 setFileError("Bu görsel PNG formatında değil.");
                 return;
             }
+            if (file.size > IMAGE_LIMITS.MAX_FILE_SIZE_BYTES) {
+                setFileError("PNG dosyası en fazla 10 MB olabilir.");
+                return;
+            }
 
             setFileError(null);
             setSourceFile(file);
@@ -99,7 +103,7 @@ export function ControlSidebar() {
                 <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/png,.png"
                     className="hidden"
                     onChange={(event) => selectFile(event.target.files?.[0])}
                 />
@@ -128,6 +132,7 @@ export function ControlSidebar() {
                 <input
                     type="number"
                     min="1"
+                    max={STUD_GRID_LIMITS.MAX_WIDTH}
                     step="1"
                     value={targetWidthStuds}
                     className="rounded border border-slate-300 px-2 py-1"
