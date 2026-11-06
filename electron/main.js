@@ -12,6 +12,7 @@ const isLinux = process.platform === "linux";
 if (isDevelopment && isLinux) {
     app.commandLine.appendSwitch("no-sandbox");
     app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch("enable-unsafe-swiftshader");
 }
 
 const loadURL = app.isPackaged ? serve({ directory: "out" }) : null;

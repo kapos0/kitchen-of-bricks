@@ -6,6 +6,7 @@ import {
     exportCalibrationPairSTL,
     exportPlateToBinarySTL,
 } from "@/lib/stlExporter";
+import { SUPPORT_COLOR_ID } from "@/constants/brickSpecs";
 import { useBrickStore } from "@/store/useBrickStore";
 
 interface PrintPlatesViewProps {
@@ -25,6 +26,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 
 export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps) {
     const bom = useBrickStore((state) => state.bom);
+    const layers = useBrickStore((state) => state.layers);
     const printerConfig = useBrickStore((state) => state.printerConfig);
     const [downloadedPlateIds, setDownloadedPlateIds] = useState<Set<string>>(
         () => new Set(),
@@ -74,6 +76,20 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
             packBOMIntoPlates(bom, printerConfig),
         [bom, printerConfig, providedPlates],
     );
+    const supportPartCount = useMemo(
+        () =>
+            layers.reduce(
+                (total, layer) =>
+                    total +
+                    layer.bricks.filter(
+                        (brick) =>
+                            brick.colorId === SUPPORT_COLOR_ID &&
+                            brick.uid.startsWith("support_"),
+                    ).length,
+                0,
+            ),
+        [layers],
+    );
 
     const downloadCalibration = () => {
         const blob = exportCalibrationPairSTL(
@@ -112,58 +128,69 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
                     Henüz baskı plakası oluşturulmadı.
                 </p>
             ) : (
-                <div className="grid gap-4 pb-2 md:grid-cols-2">
-                    {plates.map((plate) => (
-                        <article
-                            key={plate.plateId}
-                            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-                        >
-                            <div className="flex items-start justify-between gap-4">
-                                <div>
-                                    <h2 className="font-semibold text-slate-900">
-                                        {plate.colorName}
-                                    </h2>
-                                    <p className="text-sm text-slate-500">
-                                        Plaka {plate.plateNumber}
-                                    </p>
-                                </div>
-                                <span
-                                    className="h-6 w-6 rounded-full border border-slate-300"
-                                    style={{ backgroundColor: plate.colorHex }}
-                                    aria-label={plate.colorName}
-                                />
-                            </div>
-                            <p className="mt-4 text-sm text-slate-600">
-                                {plate.parts.length} parça
-                            </p>
-                            <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-slate-600">
-                                <input
-                                    type="checkbox"
-                                    checked={downloadedPlateIds.has(plate.plateId)}
-                                    onChange={(event) =>
-                                        updateDownloadedPlateIds(
-                                            plate.plateId,
-                                            event.target.checked,
-                                        )
-                                    }
-                                    className="h-4 w-4 accent-emerald-600"
-                                />
-                                <span>
-                                    {downloadedPlateIds.has(plate.plateId)
-                                        ? "İndirildi"
-                                        : "İndirildi olarak işaretle"}
-                                </span>
-                            </label>
-                            <button
-                                type="button"
-                                onClick={() => downloadPlate(plate)}
-                                className="mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-500"
+                <>
+                    {supportPartCount > 0 && (
+                        <p className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+                            Beyaz plakaların bir bölümü, havada kalan parçaları
+                            taşımak için otomatik oluşturulan{" "}
+                            <strong>{supportPartCount}</strong> adet 1x1 destek
+                            parçasını içerir. Bu nedenle çok sayıda beyaz
+                            plaka oluşması beklenen bir durumdur.
+                        </p>
+                    )}
+                    <div className="grid gap-4 pb-2 md:grid-cols-2">
+                        {plates.map((plate) => (
+                            <article
+                                key={plate.plateId}
+                                className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
                             >
-                                Bu Plakayı İndir (.STL)
-                            </button>
-                        </article>
-                    ))}
-                </div>
+                                <div className="flex items-start justify-between gap-4">
+                                    <div>
+                                        <h2 className="font-semibold text-slate-900">
+                                            {plate.colorName}
+                                        </h2>
+                                        <p className="text-sm text-slate-500">
+                                            Plaka {plate.plateNumber}
+                                        </p>
+                                    </div>
+                                    <span
+                                        className="h-6 w-6 rounded-full border border-slate-300"
+                                        style={{ backgroundColor: plate.colorHex }}
+                                        aria-label={plate.colorName}
+                                    />
+                                </div>
+                                <p className="mt-4 text-sm text-slate-600">
+                                    {plate.parts.length} parça
+                                </p>
+                                <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-slate-600">
+                                    <input
+                                        type="checkbox"
+                                        checked={downloadedPlateIds.has(plate.plateId)}
+                                        onChange={(event) =>
+                                            updateDownloadedPlateIds(
+                                                plate.plateId,
+                                                event.target.checked,
+                                            )
+                                        }
+                                        className="h-4 w-4 accent-emerald-600"
+                                    />
+                                    <span>
+                                        {downloadedPlateIds.has(plate.plateId)
+                                            ? "İndirildi"
+                                            : "İndirildi olarak işaretle"}
+                                    </span>
+                                </label>
+                                <button
+                                    type="button"
+                                    onClick={() => downloadPlate(plate)}
+                                    className="mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-500"
+                                >
+                                    Bu Plakayı İndir (.STL)
+                                </button>
+                            </article>
+                        ))}
+                    </div>
+                </>
             )}
         </section>
     );
