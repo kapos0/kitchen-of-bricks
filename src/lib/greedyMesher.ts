@@ -113,7 +113,7 @@ function findBestCandidate(
 
         let fits = true;
         const lowerUids = new Set<string>();
-        let supported = true;
+        let supportedStudCount = 0;
 
         for (let candidateZ = z; candidateZ < endZ && fits; candidateZ += 1) {
             for (let candidateX = x; candidateX < endX; candidateX += 1) {
@@ -130,11 +130,8 @@ function findBestCandidate(
                     if (lowerUid !== null) {
                         lowerUids.add(lowerUid);
                     }
-                    if (
-                        y > 0 &&
-                        previousLayer?.[candidateZ][candidateX] === null
-                    ) {
-                        supported = false;
+                    if (previousLayer?.[candidateZ][candidateX] !== null) {
+                        supportedStudCount += 1;
                     }
                 }
             }
@@ -152,13 +149,14 @@ function findBestCandidate(
             prefersHorizontal === variant.widthStuds > variant.depthStuds
                 ? 1
                 : 0;
+        const supported = y === 0 || supportedStudCount > 0;
         const candidate: Candidate = {
             ...variant,
             score: area + bridgeBonus,
             orientationPriority,
             area,
             bridgedBricksCount,
-            supported: y === 0 || supported,
+            supported,
         };
 
         if (

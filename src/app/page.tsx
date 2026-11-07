@@ -65,12 +65,12 @@ export default function Home() {
                                 Çalışma alanı
                             </p>
                             <h2 className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-                                Karakterini brick modele dönüştür
+                                Görselini gerçek 3B brick modele dönüştür
                             </h2>
                             <p className="mt-1 max-w-2xl text-xs text-slate-500 sm:text-sm">
-                                Şeffaf arka planlı bir PNG yükle. Sistem
-                                renkleri, katmanları ve basılabilir parçaları
-                                otomatik olarak hesaplasın.
+                                Görselini yükle veya hazır 3B kupa/ördek modellerini seç.
+                                Sistem silindirik, yuvarlak veya kabartma 3B hacimli modeli,
+                                renkleri ve basılabilir parçaları otomatik hesaplar.
                             </p>
                         </div>
                         <div className="flex gap-2 text-xs">

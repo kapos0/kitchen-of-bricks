@@ -52,12 +52,12 @@ function describeRgb(r: number, g: number, b: number): string {
               (255 - Math.abs(2 * lightness - 1) * 255);
 
     if (saturation < 0.12) {
-        if (lightness < 0.2) return "Koyu gri";
-        if (lightness > 0.85) return "Beyaz";
-        return "Gri";
+        if (lightness < 0.15) return "Siyah";
+        if (lightness > 0.88) return "Beyaz";
+        return lightness < 0.5 ? "Koyu Gri" : "Açık Gri";
     }
-    if (lightness < 0.2) return "Koyu";
-    if (lightness > 0.78) return "Açık";
+    if (lightness < 0.2) return "Koyu Ton";
+    if (lightness > 0.82) return "Açık Pastel";
 
     const hue =
         maximum === r
@@ -70,16 +70,18 @@ function describeRgb(r: number, g: number, b: number): string {
             ? "Kırmızı"
             : hue < 45
               ? "Turuncu"
-              : hue < 75
+              : hue < 70
                 ? "Sarı"
                 : hue < 165
                   ? "Yeşil"
-                  : hue < 255
-                    ? "Mavi"
-                    : hue < 345
-                      ? "Mor"
-                      : "Kırmızı";
-    return `${lightness < 0.42 ? "Koyu " : ""}${colorName}`;
+                  : hue < 195
+                    ? "Turkuaz"
+                    : hue < 255
+                      ? "Mavi"
+                      : hue < 315
+                        ? "Mor"
+                        : "Pembe";
+    return `${lightness < 0.38 ? "Koyu " : lightness > 0.7 ? "Açık " : ""}${colorName}`;
 }
 
 export function deltaE76(lab1: LabColor, lab2: LabColor): number {
@@ -88,6 +90,86 @@ export function deltaE76(lab1: LabColor, lab2: LabColor): number {
     const deltaB = lab1[2] - lab2[2];
 
     return Math.sqrt(deltaL ** 2 + deltaA ** 2 + deltaB ** 2);
+}
+
+export function deltaE2000(lab1: LabColor, lab2: LabColor): number {
+    const [L1, a1, b1] = lab1;
+    const [L2, a2, b2] = lab2;
+
+    const c1 = Math.sqrt(a1 * a1 + b1 * b1);
+    const c2 = Math.sqrt(a2 * a2 + b2 * b2);
+    const avgC = (c1 + c2) / 2;
+
+    const G = 0.5 * (1 - Math.sqrt(avgC ** 7 / (avgC ** 7 + 25 ** 7)));
+    const a1Prime = (1 + G) * a1;
+    const a2Prime = (1 + G) * a2;
+
+    const c1Prime = Math.sqrt(a1Prime * a1Prime + b1 * b1);
+    const c2Prime = Math.sqrt(a2Prime * a2Prime + b2 * b2);
+
+    let h1Prime = (Math.atan2(b1, a1Prime) * 180) / Math.PI;
+    if (h1Prime < 0) h1Prime += 360;
+    let h2Prime = (Math.atan2(b2, a2Prime) * 180) / Math.PI;
+    if (h2Prime < 0) h2Prime += 360;
+
+    const deltaLPrime = L2 - L1;
+    const deltaCPrime = c2Prime - c1Prime;
+
+    let deltahPrime = 0;
+    if (c1Prime * c2Prime !== 0) {
+        const diff = h2Prime - h1Prime;
+        if (Math.abs(diff) <= 180) {
+            deltahPrime = diff;
+        } else if (diff > 180) {
+            deltahPrime = diff - 360;
+        } else {
+            deltahPrime = diff + 360;
+        }
+    }
+    const deltaHPrime =
+        2 *
+        Math.sqrt(c1Prime * c2Prime) *
+        Math.sin(((deltahPrime / 2) * Math.PI) / 180);
+
+    const avgLPrime = (L1 + L2) / 2;
+    const avgCPrime = (c1Prime + c2Prime) / 2;
+
+    let avgHPrime = h1Prime + h2Prime;
+    if (c1Prime * c2Prime !== 0) {
+        if (Math.abs(h1Prime - h2Prime) <= 180) {
+            avgHPrime = (h1Prime + h2Prime) / 2;
+        } else if (h1Prime + h2Prime < 360) {
+            avgHPrime = (h1Prime + h2Prime + 360) / 2;
+        } else {
+            avgHPrime = (h1Prime + h2Prime - 360) / 2;
+        }
+    }
+
+    const T =
+        1 -
+        0.17 * Math.cos(((avgHPrime - 30) * Math.PI) / 180) +
+        0.24 * Math.cos(((2 * avgHPrime) * Math.PI) / 180) +
+        0.32 * Math.cos(((3 * avgHPrime + 6) * Math.PI) / 180) -
+        0.2 * Math.cos(((4 * avgHPrime - 63) * Math.PI) / 180);
+
+    const deltaTheta =
+        30 * Math.exp(-(((avgHPrime - 275) / 25) ** 2));
+    const RC = 2 * Math.sqrt(avgCPrime ** 7 / (avgCPrime ** 7 + 25 ** 7));
+    const SL =
+        1 +
+        (0.015 * (avgLPrime - 50) ** 2) /
+            Math.sqrt(20 + (avgLPrime - 50) ** 2);
+    const SC = 1 + 0.045 * avgCPrime;
+    const SH = 1 + 0.015 * avgCPrime * T;
+    const RT = -Math.sin(((2 * deltaTheta) * Math.PI) / 180) * RC;
+
+    const termL = deltaLPrime / SL;
+    const termC = deltaCPrime / SC;
+    const termH = deltaHPrime / SH;
+
+    return Math.sqrt(
+        termL ** 2 + termC ** 2 + termH ** 2 + RT * termC * termH,
+    );
 }
 
 export function findNearestFilament(
@@ -102,10 +184,10 @@ export function findNearestFilament(
 
     const sourceLab = rgbToLab(r, g, b);
     let nearest = palette[0];
-    let nearestDistance = deltaE76(sourceLab, nearest.lab);
+    let nearestDistance = deltaE2000(sourceLab, nearest.lab);
 
     for (const filament of palette.slice(1)) {
-        const distance = deltaE76(sourceLab, filament.lab);
+        const distance = deltaE2000(sourceLab, filament.lab);
         if (distance < nearestDistance) {
             nearest = filament;
             nearestDistance = distance;
@@ -113,6 +195,114 @@ export function findNearestFilament(
     }
 
     return nearest;
+}
+
+export function removeSolidBackground(
+    imageData: ImageData,
+    tolerance = 28,
+): ImageData {
+    const { width, height, data } = imageData;
+    if (width < 2 || height < 2) return imageData;
+
+    const cornerOffsets = [
+        0,
+        (width - 1) * 4,
+        (height - 1) * width * 4,
+        ((height - 1) * width + (width - 1)) * 4,
+    ];
+
+    let transparentCorners = 0;
+    for (const offset of cornerOffsets) {
+        if (data[offset + 3] < 128) transparentCorners += 1;
+    }
+    if (transparentCorners >= 2) {
+        return imageData;
+    }
+
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let cornerCount = 0;
+    for (const offset of cornerOffsets) {
+        if (data[offset + 3] >= 128) {
+            rSum += data[offset];
+            gSum += data[offset + 1];
+            bSum += data[offset + 2];
+            cornerCount += 1;
+        }
+    }
+    if (cornerCount === 0) return imageData;
+
+    const bgR = rSum / cornerCount;
+    const bgG = gSum / cornerCount;
+    const bgB = bSum / cornerCount;
+
+    const visited = new Uint8Array(width * height);
+    const queue: number[] = [];
+
+    const isBgMatch = (idx: number): boolean => {
+        const offset = idx * 4;
+        if (data[offset + 3] < 128) return true;
+        const dr = data[offset] - bgR;
+        const dg = data[offset + 1] - bgG;
+        const db = data[offset + 2] - bgB;
+        return Math.sqrt(dr * dr + dg * dg + db * db) <= tolerance;
+    };
+
+    for (let x = 0; x < width; x += 1) {
+        const topIdx = x;
+        const botIdx = (height - 1) * width + x;
+        if (isBgMatch(topIdx)) {
+            visited[topIdx] = 1;
+            queue.push(topIdx);
+        }
+        if (isBgMatch(botIdx)) {
+            visited[botIdx] = 1;
+            queue.push(botIdx);
+        }
+    }
+    for (let y = 0; y < height; y += 1) {
+        const leftIdx = y * width;
+        const rightIdx = y * width + (width - 1);
+        if (isBgMatch(leftIdx)) {
+            visited[leftIdx] = 1;
+            queue.push(leftIdx);
+        }
+        if (isBgMatch(rightIdx)) {
+            visited[rightIdx] = 1;
+            queue.push(rightIdx);
+        }
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+        const curr = queue[head++];
+        const cx = curr % width;
+        const cy = Math.floor(curr / width);
+
+        const neighbors = [
+            cy > 0 ? (cy - 1) * width + cx : -1,
+            cy < height - 1 ? (cy + 1) * width + cx : -1,
+            cx > 0 ? cy * width + (cx - 1) : -1,
+            cx < width - 1 ? cy * width + (cx + 1) : -1,
+        ];
+
+        for (const n of neighbors) {
+            if (n !== -1 && !visited[n] && isBgMatch(n)) {
+                visited[n] = 1;
+                queue.push(n);
+            }
+        }
+    }
+
+    const outData = new Uint8ClampedArray(data);
+    for (let i = 0; i < visited.length; i += 1) {
+        if (visited[i]) {
+            outData[i * 4 + 3] = 0;
+        }
+    }
+
+    return new ImageData(outData, width, height);
 }
 
 export function trimTransparentBounds(
@@ -158,7 +348,8 @@ export function trimTransparentBounds(
 }
 
 export async function getRecommendedTargetWidthStuds(
-    file: File,
+    file: File | Blob,
+    autoRemoveBg = false,
 ): Promise<number> {
     validateImageFile(file);
     const bitmap = await createImageBitmap(file);
@@ -166,21 +357,24 @@ export async function getRecommendedTargetWidthStuds(
         validateImageDimensions(bitmap.width, bitmap.height);
         const source = createCanvas(bitmap.width, bitmap.height);
         source.context.drawImage(bitmap, 0, 0);
-        const bounds = trimTransparentBounds(
-            source.context.getImageData(0, 0, bitmap.width, bitmap.height),
-        );
+        let rawData = source.context.getImageData(0, 0, bitmap.width, bitmap.height);
+        if (autoRemoveBg) {
+            rawData = removeSolidBackground(rawData);
+        }
+        const bounds = trimTransparentBounds(rawData);
         const pixelArea = bounds.width * bounds.height;
         const recommended = Math.round(Math.sqrt(pixelArea) / 18);
 
-        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(1, recommended));
+        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(16, recommended));
     } finally {
         bitmap.close();
     }
 }
 
 export async function extractImagePalette(
-    file: File,
+    file: File | Blob,
     maxColors = 24,
+    autoRemoveBg = false,
 ): Promise<FilamentColor[]> {
     if (!Number.isInteger(maxColors) || maxColors < 1) {
         throw new RangeError("maxColors must be a positive integer.");
@@ -192,57 +386,70 @@ export async function extractImagePalette(
         validateImageDimensions(bitmap.width, bitmap.height);
         const source = createCanvas(bitmap.width, bitmap.height);
         source.context.drawImage(bitmap, 0, 0);
-        const imageData = source.context.getImageData(
+        let rawData = source.context.getImageData(
             0,
             0,
             bitmap.width,
             bitmap.height,
         );
-        const buckets = new Map<string, { count: number; rgb: [number, number, number] }>();
-        for (let offset = 0; offset < imageData.data.length; offset += 4) {
-            const alpha = imageData.data[offset + 3];
+        if (autoRemoveBg) {
+            rawData = removeSolidBackground(rawData);
+        }
+
+        const buckets = new Map<
+            string,
+            { totalWeight: number; rSum: number; gSum: number; bSum: number }
+        >();
+
+        for (let offset = 0; offset < rawData.data.length; offset += 4) {
+            const alpha = rawData.data[offset + 3];
             if (alpha < 128) {
                 continue;
             }
-            const rgb: [number, number, number] = [
-                imageData.data[offset],
-                imageData.data[offset + 1],
-                imageData.data[offset + 2],
-            ];
-            const key = `${rgb[0] >> 3}:${rgb[1] >> 3}:${rgb[2] >> 3}`;
+            const r = rawData.data[offset];
+            const g = rawData.data[offset + 1];
+            const b = rawData.data[offset + 2];
+
+            const key = `${r >> 3}:${g >> 3}:${b >> 3}`;
+            const weight = alpha / 255;
             const bucket = buckets.get(key);
             if (bucket) {
-                bucket.count += alpha;
-                bucket.rgb = [
-                    Math.round((bucket.rgb[0] + rgb[0]) / 2),
-                    Math.round((bucket.rgb[1] + rgb[1]) / 2),
-                    Math.round((bucket.rgb[2] + rgb[2]) / 2),
-                ];
+                bucket.totalWeight += weight;
+                bucket.rSum += r * weight;
+                bucket.gSum += g * weight;
+                bucket.bSum += b * weight;
             } else {
-                buckets.set(key, { count: alpha, rgb });
+                buckets.set(key, {
+                    totalWeight: weight,
+                    rSum: r * weight,
+                    gSum: g * weight,
+                    bSum: b * weight,
+                });
             }
         }
 
         const colors = [...buckets.values()]
-            .sort((first, second) => second.count - first.count)
+            .sort((a, b) => b.totalWeight - a.totalWeight)
             .slice(0, maxColors)
             .map((bucket) => {
-                const [r, g, b] = bucket.rgb;
+                const r = Math.round(bucket.rSum / bucket.totalWeight);
+                const g = Math.round(bucket.gSum / bucket.totalWeight);
+                const b = Math.round(bucket.bSum / bucket.totalWeight);
                 const hex = `#${[r, g, b]
-                    .map((channel) => channel.toString(16).padStart(2, "0"))
+                    .map((c) => c.toString(16).padStart(2, "0"))
                     .join("")
                     .toUpperCase()}`;
                 return {
                     id: `image-color-${hex.slice(1).toLowerCase()}`,
                     name: `${describeRgb(r, g, b)} (${hex})`,
                     hex,
-                    rgb: bucket.rgb,
+                    rgb: [r, g, b] as [number, number, number],
                     lab: rgbToLab(r, g, b),
                 };
             });
 
         if (colors.length === 0) {
-            throw new Error("The uploaded image contains no opaque pixels.");
+            throw new Error("Görselde opak piksel bulunamadı.");
         }
         return colors;
     } finally {
@@ -343,9 +550,9 @@ function createCanvas(width: number, height: number): {
     return { canvas, context };
 }
 
-function validateImageFile(file: File): void {
+function validateImageFile(file: File | Blob): void {
     if (file.size > IMAGE_LIMITS.MAX_FILE_SIZE_BYTES) {
-        throw new RangeError("PNG file must not exceed 10 MB.");
+        throw new RangeError("Görsel dosyası 10 MB sınırını aşamaz.");
     }
 }
 
@@ -357,16 +564,17 @@ function validateImageDimensions(width: number, height: number): void {
         height > IMAGE_LIMITS.MAX_DIMENSION_PX
     ) {
         throw new RangeError(
-            `Image dimensions must not exceed ${IMAGE_LIMITS.MAX_DIMENSION_PX}x${IMAGE_LIMITS.MAX_DIMENSION_PX} pixels.`,
+            `Görsel boyutları ${IMAGE_LIMITS.MAX_DIMENSION_PX}x${IMAGE_LIMITS.MAX_DIMENSION_PX} pikseli aşamaz.`,
         );
     }
 }
 
 export async function processImageToStudGrid(
-    file: File,
+    file: File | Blob,
     targetWidthStuds: number,
     palette: FilamentColor[],
     alphaThreshold = 128,
+    autoRemoveBg = false,
 ): Promise<{
     grid2D: (string | null)[][];
     width: number;
@@ -399,18 +607,21 @@ export async function processImageToStudGrid(
         validateImageDimensions(sourceBitmap.width, sourceBitmap.height);
         const sourceCanvas = createCanvas(sourceBitmap.width, sourceBitmap.height);
         sourceCanvas.context.drawImage(sourceBitmap, 0, 0);
-        const sourceImageData = sourceCanvas.context.getImageData(
+        let sourceImageData = sourceCanvas.context.getImageData(
             0,
             0,
             sourceBitmap.width,
             sourceBitmap.height,
         );
+        if (autoRemoveBg) {
+            sourceImageData = removeSolidBackground(sourceImageData);
+        }
         const trimmedImageData = trimTransparentBounds(
             sourceImageData,
             alphaThreshold,
         );
         if (trimmedImageData.width < 1 || trimmedImageData.height < 1) {
-            throw new Error("The uploaded image contains no opaque pixels.");
+            throw new Error("Görselde geçerli bir nesne veya opak piksel bulunamadı.");
         }
         const targetHeightStuds = Math.max(
             1,

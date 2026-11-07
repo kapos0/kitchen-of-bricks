@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { extrudeGridTo3DVoxels } from "./voxelizer";
+import { deltaE2000, rgbToLab, findNearestFilament } from "./imageProcessor";
+import { DEFAULT_FILAMENT_PALETTE } from "@/constants/brickSpecs";
+
+test("CUP_REVOLVE mode creates a true 3D hollow cup with a handle", () => {
+    // 10 layers high, 12 studs wide
+    // Body is in x: 2..8, handle is in x: 10..11
+    const height = 10;
+    const width = 12;
+    const grid2D: (string | null)[][] = Array.from({ length: height }, (_, y) => {
+        const row = Array<string | null>(width).fill(null);
+        // Cup body
+        for (let x = 2; x <= 8; x++) {
+            row[x] = "blue";
+        }
+        // Handle in mid-height
+        if (y >= 3 && y <= 7) {
+            row[10] = "blue";
+            row[11] = "blue";
+        }
+        return row;
+    });
+
+    const depth = 12;
+    const voxelGrid = extrudeGridTo3DVoxels(grid2D, depth, false, "white", {
+        mode: "CUP_REVOLVE",
+        isHollow: true,
+        wallThicknessStuds: 1,
+    });
+
+    assert.equal(voxelGrid.length, height);
+    assert.equal(voxelGrid[0].length, depth);
+    assert.equal(voxelGrid[0][0].length, width);
+
+    // Mid-depth in Z is ~5-6
+    const midZ = Math.round((depth - 1) / 2);
+    const bodyCenterX = Math.round((2 + 8) / 2); // 5
+
+    // Base layer (y = 0): should be solid at center (not hollow)
+    assert.equal(
+        voxelGrid[0][midZ][bodyCenterX],
+        "blue",
+        "Base layer center must be solid",
+    );
+
+    // Top layer (y = 9): center should be HOLLOW (null)
+    assert.equal(
+        voxelGrid[9][midZ][bodyCenterX],
+        null,
+        "Top layer center must be hollow",
+    );
+
+    // Top layer wall (x = 2 or x = 8 at midZ): should be solid rim
+    assert.equal(
+        voxelGrid[9][midZ][2],
+        "blue",
+        "Top layer outer wall must be solid",
+    );
+
+    // Handle (x = 10, y = 5):
+    // Should exist at mid-depth Z
+    assert.equal(
+        voxelGrid[5][midZ][10],
+        "blue",
+        "Handle should exist at mid-depth Z",
+    );
+    // Should NOT extend to extreme front/back Z (handle is not a solid wall across entire Z)
+    assert.equal(
+        voxelGrid[5][0][10],
+        null,
+        "Handle should not be an extruded flat slab across full depth",
+    );
+});
+
+test("SCULPTED_ROUND mode creates curved 3D volume where center is deeper than edges", () => {
+    const height = 6;
+    const width = 10;
+    // Row with width 8 (x: 1..8)
+    const grid2D: (string | null)[][] = Array.from({ length: height }, () => {
+        const row = Array<string | null>(width).fill(null);
+        for (let x = 1; x <= 8; x++) {
+            row[x] = "red";
+        }
+        return row;
+    });
+
+    const depth = 10;
+    const voxelGrid = extrudeGridTo3DVoxels(grid2D, depth, false, "white", {
+        mode: "SCULPTED_ROUND",
+    });
+
+    const midZ = Math.round((depth - 1) / 2);
+    const centerX = 4; // near center of 1..8
+    const edgeX = 1; // edge of 1..8
+
+    // Center x=4 at y=3 should have depth spanning multiple Z levels
+    assert.equal(voxelGrid[3][midZ][centerX], "red");
+    assert.equal(voxelGrid[3][midZ - 2][centerX], "red");
+    assert.equal(voxelGrid[3][midZ + 2][centerX], "red");
+
+    // Edge x=1 at y=3 should be thinner in Z
+    assert.equal(voxelGrid[3][midZ][edgeX], "red");
+    assert.equal(
+        voxelGrid[3][0][edgeX],
+        null,
+        "Edge should not reach extreme Z",
+    );
+});
+
+test("deltaE2000 accurately calculates perceptual distance", () => {
+    const labRed = rgbToLab(220, 20, 60);
+    const labRedSimilar = rgbToLab(215, 25, 55);
+    const labBlue = rgbToLab(30, 90, 200);
+
+    const distRed = deltaE2000(labRed, labRedSimilar);
+    const distBlue = deltaE2000(labRed, labBlue);
+
+    assert.ok(distRed < 5, "Similar reds should have low DeltaE2000");
+    assert.ok(distBlue > 40, "Red and blue should have high DeltaE2000");
+
+    const match = findNearestFilament(215, 25, 55, DEFAULT_FILAMENT_PALETTE);
+    assert.equal(match.id, "red", "Should accurately match red filament");
+});

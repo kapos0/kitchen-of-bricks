@@ -55,3 +55,14 @@ export interface PrinterConfig {
     studToleranceMm: number;
     partSpacingMm: number;
 }
+
+export type VolumeGenerationMode =
+    | "CUP_REVOLVE"     // Kupa / Bardak (Silindirik 3B, kulplu & içi boşluklu)
+    | "SCULPTED_ROUND"  // Yuvarlak / Organik Heykel (Hacimli 3B)
+    | "BAS_RELIEF"      // 3B Rölyef / Kabartma
+    | "FLAT_EXTRUDE";   // Düz Ekstrüzyon (Klasik)
+
+export type PaletteType =
+    | "ADAPTIVE"        // Görselden Akıllı Renkler
+    | "LEGO_OFFICIAL"   // Resmi LEGO Paleti
+    | "FILAMENT_PLA";   // 3D Yazıcı Filamentleri

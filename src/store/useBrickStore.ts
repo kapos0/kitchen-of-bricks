@@ -2,7 +2,9 @@
 
 import { create } from "zustand";
 import {
+    BAMBU_PLA_PALETTE,
     DEFAULT_FILAMENT_PALETTE,
+    LEGO_OFFICIAL_PALETTE,
     STUD_GRID_LIMITS,
     SUPPORT_COLOR_ID,
 } from "@/constants/brickSpecs";
@@ -12,18 +14,27 @@ import {
     getRecommendedTargetWidthStuds,
     processImageToStudGrid,
 } from "@/lib/imageProcessor";
+import { SAMPLE_MODELS } from "@/lib/sampleModels";
 import { voxelGridToBuildLayers } from "@/lib/greedyMesher";
 import { extrudeGridTo3DVoxels } from "@/lib/voxelizer";
 import type {
     BOMItem,
     BuildLayer,
     FilamentColor,
+    PaletteType,
     PrinterConfig,
+    VolumeGenerationMode,
 } from "@/types/brick";
 
 interface BrickStore {
     sourceFile: File | null;
+    selectedSampleId: string | null;
     palette: FilamentColor[];
+    paletteType: PaletteType;
+    maxColors: number;
+    volumeMode: VolumeGenerationMode;
+    isHollow: boolean;
+    autoRemoveBg: boolean;
     targetWidthStuds: number;
     depthStuds: number;
     addBaseplate: boolean;
@@ -36,7 +47,14 @@ interface BrickStore {
     isProcessing: boolean;
     processingError: string | null;
     modelRevision: number;
+
     setSourceFile: (sourceFile: File | null) => void;
+    loadSampleModel: (sampleId: string) => Promise<void>;
+    setVolumeMode: (volumeMode: VolumeGenerationMode) => void;
+    setIsHollow: (isHollow: boolean) => void;
+    setPaletteType: (paletteType: PaletteType) => void;
+    setMaxColors: (maxColors: number) => void;
+    setAutoRemoveBg: (autoRemoveBg: boolean) => void;
     setTargetWidthStuds: (targetWidthStuds: number) => void;
     setDepthStuds: (depthStuds: number) => void;
     setAddBaseplate: (addBaseplate: boolean) => void;
@@ -56,11 +74,17 @@ let latestPipelineRun = 0;
 
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
+    selectedSampleId: null,
     palette: DEFAULT_FILAMENT_PALETTE,
-    targetWidthStuds: 24,
-    depthStuds: 4,
+    paletteType: "ADAPTIVE",
+    maxColors: 12,
+    volumeMode: "CUP_REVOLVE",
+    isHollow: true,
+    autoRemoveBg: true,
+    targetWidthStuds: 20,
+    depthStuds: 16,
     addBaseplate: true,
-    autoSupportFloating: true,
+    autoSupportFloating: false,
     printerConfig: {
         bedWidthMm: 220,
         bedDepthMm: 220,
@@ -78,7 +102,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     setSourceFile: (sourceFile) => {
         const previousWidth = get().targetWidthStuds;
         latestPipelineRun += 1;
-        set({ sourceFile });
+        set({ sourceFile, selectedSampleId: null });
         if (!sourceFile) {
             set({
                 layers: [],
@@ -92,7 +116,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             return;
         }
 
-        void getRecommendedTargetWidthStuds(sourceFile)
+        void getRecommendedTargetWidthStuds(sourceFile, get().autoRemoveBg)
             .then((recommendedWidth) => {
                 const state = get();
                 if (
@@ -103,9 +127,36 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 }
             })
             .catch((error) => {
-                console.error("Unable to determine image resolution.", error);
+                console.error("Görsel çözünürlüğü tespit edilemedi.", error);
             });
     },
+
+    loadSampleModel: async (sampleId: string) => {
+        const sample = SAMPLE_MODELS.find((s) => s.id === sampleId);
+        if (!sample) return;
+
+        try {
+            set({ isProcessing: true, selectedSampleId: sampleId });
+            const file = await sample.createFile();
+            set({
+                sourceFile: file,
+                volumeMode: sample.mode,
+                depthStuds: sample.defaultDepth,
+                targetWidthStuds: sample.defaultWidth,
+                isHollow: sample.mode === "CUP_REVOLVE",
+            });
+        } catch (err) {
+            console.error("Örnek model yüklenemedi:", err);
+            set({ isProcessing: false });
+        }
+    },
+
+    setVolumeMode: (volumeMode) => set({ volumeMode }),
+    setIsHollow: (isHollow) => set({ isHollow }),
+    setPaletteType: (paletteType) => set({ paletteType }),
+    setMaxColors: (maxColors) => set({ maxColors: clamp(maxColors, 2, 32) }),
+    setAutoRemoveBg: (autoRemoveBg) => set({ autoRemoveBg }),
+
     setTargetWidthStuds: (targetWidthStuds) => {
         if (
             Number.isSafeInteger(targetWidthStuds) &&
@@ -150,6 +201,11 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             depthStuds,
             addBaseplate,
             autoSupportFloating,
+            volumeMode,
+            isHollow,
+            paletteType,
+            maxColors,
+            autoRemoveBg,
         } = get();
 
         if (!sourceFile) {
@@ -165,37 +221,57 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         const runId = ++latestPipelineRun;
         set({ isProcessing: true, processingError: null });
         try {
-            const imagePalette = await extractImagePalette(sourceFile);
-            const supportColor = DEFAULT_FILAMENT_PALETTE.find(
-                (color) => color.id === SUPPORT_COLOR_ID,
-            );
-            if (!supportColor) {
-                throw new Error(
-                    `Support color "${SUPPORT_COLOR_ID}" is not configured.`,
+            let activePalette: FilamentColor[];
+            if (paletteType === "LEGO_OFFICIAL") {
+                activePalette = LEGO_OFFICIAL_PALETTE;
+            } else if (paletteType === "FILAMENT_PLA") {
+                activePalette = BAMBU_PLA_PALETTE;
+            } else {
+                activePalette = await extractImagePalette(
+                    sourceFile,
+                    maxColors,
+                    autoRemoveBg,
                 );
             }
-            const palette = imagePalette.some(
-                (color) => color.id === SUPPORT_COLOR_ID,
+
+            const supportColor =
+                DEFAULT_FILAMENT_PALETTE.find(
+                    (color) => color.id === SUPPORT_COLOR_ID,
+                ) ?? activePalette[0];
+
+            const palette = activePalette.some(
+                (color) => color.id === supportColor.id,
             )
-                ? imagePalette
-                : [...imagePalette, supportColor];
+                ? activePalette
+                : [...activePalette, supportColor];
+
             if (runId !== latestPipelineRun) return;
+
             const baseplateColorId = palette[0].id;
             const { grid2D } = await processImageToStudGrid(
                 sourceFile,
                 targetWidthStuds,
                 palette,
+                128,
+                autoRemoveBg,
             );
             if (runId !== latestPipelineRun) return;
+
             const voxelGrid = extrudeGridTo3DVoxels(
                 grid2D,
                 depthStuds,
                 addBaseplate,
                 baseplateColorId,
+                {
+                    mode: volumeMode,
+                    isHollow,
+                    wallThicknessStuds: 1,
+                },
             );
+
             let layers = voxelGridToBuildLayers(voxelGrid);
             if (autoSupportFloating) {
-                layers = resolveFloatingBricks(layers, SUPPORT_COLOR_ID);
+                layers = resolveFloatingBricks(layers, supportColor.id);
             }
             const bom = generateBOM(layers, palette);
             if (runId !== latestPipelineRun) return;
