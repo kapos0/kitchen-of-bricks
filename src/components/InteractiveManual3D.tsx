@@ -12,6 +12,14 @@ import {
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 import { createPrintableBrickGeometry } from "@/lib/brickGeometryFactory";
+import {
+    analyzeLayerIntegrity,
+    type LayerIntegrityReport,
+} from "@/lib/structuralIntegrity";
+import {
+    LayerIntegrityBar,
+    type LayerViewMode,
+} from "@/components/LayerIntegrityBar";
 import { useBrickStore } from "@/store/useBrickStore";
 import type { BuildLayer, FilamentColor, PlacedBrick } from "@/types/brick";
 
@@ -21,6 +29,9 @@ interface BrickMeshProps {
     highlighted: boolean;
     studToleranceMm: number;
     isNewlyPlaced: boolean;
+    isGhost?: boolean;
+    integrityStatus?: "SOLID" | "OVERHANG" | "FLOATING";
+    showIntegrityColors?: boolean;
 }
 
 type CameraPreset = "ISO" | "TOP" | "FRONT" | "SIDE";
@@ -33,6 +44,9 @@ function BrickMesh({
     highlighted,
     studToleranceMm,
     isNewlyPlaced,
+    isGhost = false,
+    integrityStatus = "SOLID",
+    showIntegrityColors = false,
 }: BrickMeshProps) {
     const meshRef = useRef<THREE.Mesh>(null);
     const geometry = useMemo(
@@ -46,7 +60,7 @@ function BrickMesh({
     );
 
     useFrame((_, delta) => {
-        if (!meshRef.current || !isNewlyPlaced) return;
+        if (!meshRef.current || !isNewlyPlaced || isGhost) return;
         const targetY = brick.y * PHYSICAL_SPECS.BRICK_HEIGHT_MM;
         meshRef.current.position.y = THREE.MathUtils.damp(
             meshRef.current.position.y,
@@ -56,6 +70,16 @@ function BrickMesh({
         );
     });
 
+    const meshColor = showIntegrityColors && !isGhost
+        ? integrityStatus === "FLOATING"
+            ? "#ef4444"
+            : integrityStatus === "OVERHANG"
+              ? "#f59e0b"
+              : "#10b981"
+        : isGhost
+          ? "#94a3b8"
+          : color ?? "#808080";
+
     return (
         <mesh
             ref={meshRef}
@@ -63,18 +87,26 @@ function BrickMesh({
             position={[
                 (brick.x + brick.widthStuds / 2) *
                     PHYSICAL_SPECS.STUD_PITCH_MM,
-                (brick.y + (isNewlyPlaced ? 5 : 0)) *
+                (brick.y + (isNewlyPlaced && !isGhost ? 5 : 0)) *
                     PHYSICAL_SPECS.BRICK_HEIGHT_MM,
                 (brick.z + brick.depthStuds / 2) *
                     PHYSICAL_SPECS.STUD_PITCH_MM,
             ]}
         >
             <meshStandardMaterial
-                color={color ?? "#808080"}
-                roughness={0.35}
+                color={meshColor}
+                roughness={isGhost ? 0.8 : 0.35}
                 metalness={0.08}
+                transparent={isGhost}
+                opacity={isGhost ? 0.28 : 1.0}
+                depthWrite={!isGhost}
             />
-            {highlighted && <Edges color="#ffffff" threshold={15} />}
+            {highlighted && !isGhost && (
+                <Edges color="#ffffff" threshold={15} />
+            )}
+            {isGhost && (
+                <Edges color="#475569" threshold={20} />
+            )}
         </mesh>
     );
 }
@@ -124,6 +156,9 @@ function BuildScene({
     placedBrickIds,
     previewCompletedModel,
     cameraPreset,
+    layerViewMode,
+    showIntegrityColors,
+    integrityReport,
 }: {
     layers: BuildLayer[];
     palette: FilamentColor[];
@@ -132,26 +167,14 @@ function BuildScene({
     placedBrickIds: Set<string>;
     previewCompletedModel: boolean;
     cameraPreset: CameraPreset;
+    layerViewMode: LayerViewMode;
+    showIntegrityColors: boolean;
+    integrityReport: LayerIntegrityReport;
 }) {
     const controlsRef = useRef<OrbitControlsImpl>(null);
     const paletteById = new Map(
         palette.map((filament) => [filament.id, filament.hex]),
     );
-
-    const visibleLayers = previewCompletedModel
-        ? layers
-        : layers
-              .filter((layer) => layer.layerIndex <= currentStepLayer)
-              .map((layer) =>
-                  layer.layerIndex === currentStepLayer
-                      ? {
-                            ...layer,
-                            bricks: layer.bricks.filter((brick) =>
-                                placedBrickIds.has(brick.uid),
-                            ),
-                        }
-                      : layer,
-              );
 
     const maxWidth = Math.max(
         1,
@@ -175,6 +198,96 @@ function BuildScene({
         ((currentStepLayer + 1) * PHYSICAL_SPECS.BRICK_HEIGHT_MM) / 2,
     );
 
+    const renderedBricks = useMemo(() => {
+        if (previewCompletedModel) {
+            return layers.flatMap((layer) =>
+                layer.bricks.map((brick) => ({
+                    brick,
+                    isGhost: false,
+                    highlighted: false,
+                    isNewlyPlaced: false,
+                    integrityStatus: "SOLID" as const,
+                })),
+            );
+        }
+
+        const items: {
+            brick: PlacedBrick;
+            isGhost: boolean;
+            highlighted: boolean;
+            isNewlyPlaced: boolean;
+            integrityStatus: "SOLID" | "OVERHANG" | "FLOATING";
+        }[] = [];
+
+        const currentL = layers[currentStepLayer];
+
+        // 1. Ghost lower layer if WITH_GHOST mode
+        if (
+            layerViewMode === "WITH_GHOST" &&
+            currentStepLayer > 0 &&
+            layers[currentStepLayer - 1]
+        ) {
+            for (const brick of layers[currentStepLayer - 1].bricks) {
+                items.push({
+                    brick,
+                    isGhost: true,
+                    highlighted: false,
+                    isNewlyPlaced: false,
+                    integrityStatus: "SOLID",
+                });
+            }
+        }
+
+        // 2. Cumulative lower layers if CUMULATIVE mode
+        if (layerViewMode === "CUMULATIVE") {
+            for (let i = 0; i < currentStepLayer; i += 1) {
+                const layer = layers[i];
+                if (!layer) continue;
+                for (const brick of layer.bricks) {
+                    items.push({
+                        brick,
+                        isGhost: false,
+                        highlighted: false,
+                        isNewlyPlaced: false,
+                        integrityStatus: "SOLID",
+                    });
+                }
+            }
+        }
+
+        // 3. Current active layer
+        if (currentL) {
+            for (const brick of currentL.bricks) {
+                if (placedBrickIds.size > 0 && !placedBrickIds.has(brick.uid)) {
+                    continue;
+                }
+                const details = integrityReport.brickDetails.get(brick.uid);
+                const status = details?.isFloating
+                    ? ("FLOATING" as const)
+                    : details?.isOverhang
+                      ? ("OVERHANG" as const)
+                      : ("SOLID" as const);
+
+                items.push({
+                    brick,
+                    isGhost: false,
+                    highlighted: true,
+                    isNewlyPlaced: true,
+                    integrityStatus: status,
+                });
+            }
+        }
+
+        return items;
+    }, [
+        layers,
+        previewCompletedModel,
+        layerViewMode,
+        currentStepLayer,
+        placedBrickIds,
+        integrityReport,
+    ]);
+
     return (
         <>
             <color attach="background" args={["#e2e8f0"]} />
@@ -196,26 +309,21 @@ function BuildScene({
 
             <Bounds fit clip observe margin={1.25}>
                 <group position={[-centerX, 0, -centerZ]}>
-                    {visibleLayers.flatMap((layer) =>
-                        layer.bricks.map((brick) => (
-                            <BrickMesh
-                                key={brick.uid}
-                                brick={brick}
-                                color={
-                                    paletteById.get(brick.colorId) ?? "#808080"
-                                }
-                                highlighted={
-                                    !previewCompletedModel &&
-                                    layer.layerIndex === currentStepLayer
-                                }
-                                studToleranceMm={studToleranceMm}
-                                isNewlyPlaced={
-                                    !previewCompletedModel &&
-                                    layer.layerIndex === currentStepLayer
-                                }
-                            />
-                        )),
-                    )}
+                    {renderedBricks.map((item) => (
+                        <BrickMesh
+                            key={`${item.brick.uid}_${item.isGhost ? "ghost" : "solid"}`}
+                            brick={item.brick}
+                            color={
+                                paletteById.get(item.brick.colorId) ?? "#808080"
+                            }
+                            highlighted={item.highlighted}
+                            studToleranceMm={studToleranceMm}
+                            isNewlyPlaced={item.isNewlyPlaced}
+                            isGhost={item.isGhost}
+                            integrityStatus={item.integrityStatus}
+                            showIntegrityColors={showIntegrityColors}
+                        />
+                    ))}
                 </group>
             </Bounds>
 
@@ -283,12 +391,11 @@ export function InteractiveManual3D() {
     const studToleranceMm = useBrickStore(
         (state) => state.printerConfig.studToleranceMm,
     );
-    const setCurrentStepLayer = useBrickStore(
-        (state) => state.setCurrentStepLayer,
-    );
-    const [isPlaying, setIsPlaying] = useState(false);
     const [previewCompletedModel, setPreviewCompletedModel] = useState(false);
     const [cameraPreset, setCameraPreset] = useState<CameraPreset>("ISO");
+    const [layerViewMode, setLayerViewMode] = useState<LayerViewMode>("CUMULATIVE");
+    const [showIntegrityColors, setShowIntegrityColors] = useState(false);
+
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
     const [webglContextLost, setWebglContextLost] = useState(false);
     const [rendererCanvas, setRendererCanvas] =
@@ -297,8 +404,17 @@ export function InteractiveManual3D() {
         Record<number, Set<string>>
     >({});
 
-    const totalLayers = layers.length;
     const currentLayer = layers[currentStepLayer];
+
+    const integrityReport = useMemo(
+        () =>
+            analyzeLayerIntegrity(
+                currentLayer,
+                currentStepLayer > 0 ? layers[currentStepLayer - 1] : undefined,
+            ),
+        [currentLayer, layers, currentStepLayer],
+    );
+
     const modelColorSummary = useMemo(
         () => getModelColorSummary(layers, palette),
         [layers, palette],
@@ -387,28 +503,6 @@ export function InteractiveManual3D() {
     };
 
     useEffect(() => {
-        if (!isPlaying || totalLayers < 2) {
-            return;
-        }
-
-        const timer = window.setInterval(() => {
-            const nextLayer = useBrickStore.getState().currentStepLayer + 1;
-            if (nextLayer >= useBrickStore.getState().layers.length) {
-                setIsPlaying(false);
-            } else {
-                setCurrentStepLayer(nextLayer);
-            }
-        }, 1400);
-
-        return () => window.clearInterval(timer);
-    }, [isPlaying, setCurrentStepLayer, totalLayers]);
-
-    const previousStep = () =>
-        setCurrentStepLayer(Math.max(0, currentStepLayer - 1));
-    const nextStep = () =>
-        setCurrentStepLayer(Math.min(totalLayers - 1, currentStepLayer + 1));
-
-    useEffect(() => {
         const canvas = document.createElement("canvas");
         const context =
             canvas.getContext("webgl2") ?? canvas.getContext("webgl");
@@ -490,17 +584,21 @@ export function InteractiveManual3D() {
                     }
                     previewCompletedModel={previewCompletedModel}
                     cameraPreset={cameraPreset}
+                    layerViewMode={layerViewMode}
+                    showIntegrityColors={showIntegrityColors}
+                    integrityReport={integrityReport}
                 />
             </Canvas>
         );
 
     return (
-        <section
-            className="relative h-full min-h-0 overflow-hidden rounded-xl bg-slate-100 shadow-inner"
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={handleDrop}
-        >
-            {sceneContent}
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <section
+                className="relative flex-1 min-h-0 w-full overflow-hidden bg-slate-100"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={handleDrop}
+            >
+                {sceneContent}
 
             {/* Camera View Presets on Top Left */}
             <div className="absolute left-4 top-4 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 p-1.5 shadow-md backdrop-blur">
@@ -713,65 +811,18 @@ export function InteractiveManual3D() {
                 )}
             </div>
 
-            {/* Bottom Layer Controls */}
-            {!previewCompletedModel && (
-                <div className="absolute bottom-4 left-1/2 flex w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-lg bg-white/95 p-2.5 shadow-lg backdrop-blur">
-                    <button
-                        type="button"
-                        className="rounded bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:opacity-40"
-                        onClick={() => setCurrentStepLayer(0)}
-                        disabled={totalLayers === 0 || currentStepLayer === 0}
-                    >
-                        « İlk
-                    </button>
-                    <button
-                        type="button"
-                        className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
-                        onClick={previousStep}
-                        disabled={totalLayers === 0 || currentStepLayer === 0}
-                    >
-                        ‹ Önceki
-                    </button>
-                    <span className="min-w-28 text-center text-xs font-bold text-slate-700">
-                        Katman {totalLayers === 0 ? 0 : currentStepLayer + 1} /{" "}
-                        {totalLayers}
-                    </span>
-                    <input
-                        type="range"
-                        min="0"
-                        max={Math.max(0, totalLayers - 1)}
-                        value={Math.min(
-                            currentStepLayer,
-                            Math.max(0, totalLayers - 1),
-                        )}
-                        onChange={(event) =>
-                            setCurrentStepLayer(Number(event.target.value))
-                        }
-                        disabled={totalLayers === 0}
-                        aria-label="Katman seçici"
-                        className="w-36"
-                    />
-                    <button
-                        type="button"
-                        className="rounded border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
-                        onClick={nextStep}
-                        disabled={
-                            totalLayers === 0 ||
-                            currentStepLayer >= totalLayers - 1
-                        }
-                    >
-                        Sonraki ›
-                    </button>
-                    <button
-                        type="button"
-                        className="rounded bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-40"
-                        onClick={() => setIsPlaying((playing) => !playing)}
-                        disabled={totalLayers < 2}
-                    >
-                        {isPlaying ? "Duraklat" : "Otomatik Oynat"}
-                    </button>
-                </div>
-            )}
-        </section>
+            </section>
+
+            {/* Layer-by-Layer Visual Slider & Structural Integrity Verification Bar */}
+            <LayerIntegrityBar
+                layerViewMode={layerViewMode}
+                setLayerViewMode={setLayerViewMode}
+                showIntegrityColors={showIntegrityColors}
+                setShowIntegrityColors={setShowIntegrityColors}
+                onLayerChanged={() => {
+                    if (previewCompletedModel) setPreviewCompletedModel(false);
+                }}
+            />
+        </div>
     );
 }
