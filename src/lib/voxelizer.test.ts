@@ -123,3 +123,42 @@ test("deltaE2000 accurately calculates perceptual distance", () => {
     const match = findNearestFilament(215, 25, 55, DEFAULT_FILAMENT_PALETTE);
     assert.equal(match.id, "red", "Should accurately match red filament");
 });
+
+test("CUP_REVOLVE maintains circular body radius even on merged handle rows", () => {
+    const height = 8;
+    const width = 14;
+    const grid2D: (string | null)[][] = Array.from({ length: height }, (_, y) => {
+        const row = Array<string | null>(width).fill(null);
+        // Body is in x: 2..8
+        for (let x = 2; x <= 8; x++) {
+            row[x] = "blue";
+        }
+        // At y=3, handle has a gap: x: 11..12
+        if (y === 3) {
+            row[11] = "blue";
+            row[12] = "blue";
+        }
+        // At y=6, handle connects directly to body without gap: x: 2..12
+        if (y === 6) {
+            for (let x = 9; x <= 12; x++) {
+                row[x] = "blue";
+            }
+        }
+        return row;
+    });
+
+    const depth = 12;
+    const voxelGrid = extrudeGridTo3DVoxels(grid2D, depth, false, "white", {
+        mode: "CUP_REVOLVE",
+        isHollow: true,
+    });
+
+    const midZ = Math.round((depth - 1) / 2);
+    // On the merged row (y=6), the body center x=5 should be hollow at the top
+    assert.equal(voxelGrid[6][midZ][5], null, "Center must remain hollow");
+    // Outer body wall at x=2 and x=8 should be present
+    assert.equal(voxelGrid[6][midZ][2], "blue");
+    assert.equal(voxelGrid[6][midZ][8], "blue");
+    // Handle should be present at x=12 at midZ
+    assert.equal(voxelGrid[6][midZ][12], "blue");
+});

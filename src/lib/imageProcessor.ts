@@ -469,7 +469,8 @@ export async function extractImagePalette(
 
         for (let offset = 0; offset < rawData.data.length; offset += 4) {
             const alpha = rawData.data[offset + 3];
-            if (alpha < 128) {
+            // Filter out edge transition/halo pixels with alpha < 160 for cleaner palette extraction
+            if (alpha < 160) {
                 continue;
             }
             let r = rawData.data[offset];
@@ -498,15 +499,47 @@ export async function extractImagePalette(
             }
         }
 
-        const colors = [...buckets.values()]
+        const rawCandidates = [...buckets.values()]
             .sort((a, b) => b.totalWeight - a.totalWeight)
-            .slice(0, maxColors)
             .map((bucket) => {
                 const r = Math.round(bucket.rSum / bucket.totalWeight);
                 const g = Math.round(bucket.gSum / bucket.totalWeight);
                 const b = Math.round(bucket.bSum / bucket.totalWeight);
+                return {
+                    rgb: [r, g, b] as [number, number, number],
+                    lab: rgbToLab(r, g, b),
+                    weight: bucket.totalWeight,
+                };
+            });
+
+        // Perceptually merge visually identical colors (DeltaE2000 < 7.5) to free up palette slots for true distinct colors
+        const mergedColors: Array<{ rgb: [number, number, number]; lab: LabColor; weight: number }> = [];
+        for (const candidate of rawCandidates) {
+            const existing = mergedColors.find(
+                (m) => deltaE2000(candidate.lab, m.lab) < 7.5,
+            );
+            if (existing) {
+                const totalW = existing.weight + candidate.weight;
+                existing.rgb = [
+                    Math.round((existing.rgb[0] * existing.weight + candidate.rgb[0] * candidate.weight) / totalW),
+                    Math.round((existing.rgb[1] * existing.weight + candidate.rgb[1] * candidate.weight) / totalW),
+                    Math.round((existing.rgb[2] * existing.weight + candidate.rgb[2] * candidate.weight) / totalW),
+                ];
+                existing.lab = rgbToLab(existing.rgb[0], existing.rgb[1], existing.rgb[2]);
+                existing.weight = totalW;
+            } else {
+                mergedColors.push({ ...candidate });
+                if (mergedColors.length >= maxColors * 2) break;
+            }
+        }
+
+        const colors = mergedColors
+            .sort((a, b) => b.weight - a.weight)
+            .slice(0, maxColors)
+            .map((c) => {
+                const [r, g, b] = c.rgb;
                 const hex = `#${[r, g, b]
-                    .map((c) => c.toString(16).padStart(2, "0"))
+                    .map((val) => val.toString(16).padStart(2, "0"))
                     .join("")
                     .toUpperCase()}`;
                 return {
@@ -514,7 +547,7 @@ export async function extractImagePalette(
                     name: `${describeRgb(r, g, b)} (${hex})`,
                     hex,
                     rgb: [r, g, b] as [number, number, number],
-                    lab: rgbToLab(r, g, b),
+                    lab: c.lab,
                 };
             });
 

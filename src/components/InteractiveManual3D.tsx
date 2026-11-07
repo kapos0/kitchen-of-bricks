@@ -1,15 +1,26 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import {
-    Bounds,
     Edges,
     Grid,
     OrbitControls,
 } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import {
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    Crosshair,
+    Hand,
+    Rotate3d,
+    RotateCcw,
+    ZoomIn,
+    ZoomOut,
+} from "lucide-react";
 import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
 import { createPrintableBrickGeometry } from "@/lib/brickGeometryFactory";
 import {
@@ -111,39 +122,110 @@ function BrickMesh({
     );
 }
 
+export interface CameraAction {
+    type:
+        | "PAN_UP"
+        | "PAN_DOWN"
+        | "PAN_LEFT"
+        | "PAN_RIGHT"
+        | "ZOOM_IN"
+        | "ZOOM_OUT"
+        | "RESET"
+        | "FOCUS_LAYER";
+    nonce: number;
+}
+
 function CameraController({
     cameraPreset,
     targetY,
     cameraDistance,
     controlsRef,
+    cameraAction,
 }: {
     cameraPreset: CameraPreset;
     targetY: number;
     cameraDistance: number;
     controlsRef: React.RefObject<OrbitControlsImpl | null>;
+    cameraAction: CameraAction | null;
 }) {
-    const { camera } = useThree();
+    const prevPresetRef = useRef<CameraPreset | null>(null);
 
+    // Initial positioning and user-triggered angle preset change
     useEffect(() => {
-        if (!controlsRef.current) return;
         const controls = controlsRef.current;
-        controls.target.set(0, targetY, 0);
+        if (!controls || !controls.object) return;
+        const cam = controls.object;
 
-        if (cameraPreset === "ISO") {
-            camera.position.set(
-                cameraDistance * 0.75,
-                cameraDistance * 0.85,
-                cameraDistance * 0.95,
-            );
-        } else if (cameraPreset === "TOP") {
-            camera.position.set(0, cameraDistance * 1.5, 0.1);
-        } else if (cameraPreset === "FRONT") {
-            camera.position.set(0, targetY, cameraDistance * 1.25);
-        } else if (cameraPreset === "SIDE") {
-            camera.position.set(cameraDistance * 1.25, targetY, 0);
+        if (prevPresetRef.current !== cameraPreset) {
+            prevPresetRef.current = cameraPreset;
+            controls.target.set(0, targetY, 0);
+
+            if (cameraPreset === "ISO") {
+                cam.position.set(
+                    cameraDistance * 0.75,
+                    cameraDistance * 0.85,
+                    cameraDistance * 0.95,
+                );
+            } else if (cameraPreset === "TOP") {
+                cam.position.set(0, cameraDistance * 1.5, 0.1);
+            } else if (cameraPreset === "FRONT") {
+                cam.position.set(0, targetY, cameraDistance * 1.25);
+            } else if (cameraPreset === "SIDE") {
+                cam.position.set(cameraDistance * 1.25, targetY, 0);
+            }
+            controls.update();
+        }
+    }, [cameraPreset, cameraDistance, targetY, controlsRef]);
+
+    // Handle interactive D-pad pan, zoom, layer focus, and reset
+    useEffect(() => {
+        const controls = controlsRef.current;
+        if (!cameraAction || !controls || !controls.object) return;
+        const cam = controls.object;
+        const panDelta = Math.max(10, cameraDistance * 0.08);
+
+        switch (cameraAction.type) {
+            case "PAN_UP":
+                controls.target.y += panDelta;
+                cam.position.y += panDelta;
+                break;
+            case "PAN_DOWN":
+                controls.target.y -= panDelta;
+                cam.position.y -= panDelta;
+                break;
+            case "PAN_LEFT":
+                controls.target.x -= panDelta;
+                cam.position.x -= panDelta;
+                break;
+            case "PAN_RIGHT":
+                controls.target.x += panDelta;
+                cam.position.x += panDelta;
+                break;
+            case "ZOOM_IN": {
+                const dir = new THREE.Vector3().subVectors(cam.position, controls.target);
+                cam.position.copy(controls.target).addScaledVector(dir, 0.8);
+                break;
+            }
+            case "ZOOM_OUT": {
+                const dir = new THREE.Vector3().subVectors(cam.position, controls.target);
+                cam.position.copy(controls.target).addScaledVector(dir, 1.25);
+                break;
+            }
+            case "FOCUS_LAYER":
+                controls.target.y = targetY;
+                cam.position.y = targetY + cameraDistance * 0.25;
+                break;
+            case "RESET":
+                controls.target.set(0, targetY, 0);
+                cam.position.set(
+                    cameraDistance * 0.75,
+                    cameraDistance * 0.85,
+                    cameraDistance * 0.95,
+                );
+                break;
         }
         controls.update();
-    }, [camera, cameraPreset, cameraDistance, targetY, controlsRef]);
+    }, [cameraAction, cameraDistance, targetY, controlsRef]);
 
     return null;
 }
@@ -159,6 +241,8 @@ function BuildScene({
     layerViewMode,
     showIntegrityColors,
     integrityReport,
+    navigationMode,
+    cameraAction,
 }: {
     layers: BuildLayer[];
     palette: FilamentColor[];
@@ -170,6 +254,8 @@ function BuildScene({
     layerViewMode: LayerViewMode;
     showIntegrityColors: boolean;
     integrityReport: LayerIntegrityReport;
+    navigationMode: "ROTATE" | "PAN";
+    cameraAction: CameraAction | null;
 }) {
     const controlsRef = useRef<OrbitControlsImpl>(null);
     const paletteById = new Map(
@@ -305,27 +391,26 @@ function BuildScene({
                 targetY={targetY}
                 cameraDistance={cameraDistance}
                 controlsRef={controlsRef}
+                cameraAction={cameraAction}
             />
 
-            <Bounds fit clip observe margin={1.25}>
-                <group position={[-centerX, 0, -centerZ]}>
-                    {renderedBricks.map((item) => (
-                        <BrickMesh
-                            key={`${item.brick.uid}_${item.isGhost ? "ghost" : "solid"}`}
-                            brick={item.brick}
-                            color={
-                                paletteById.get(item.brick.colorId) ?? "#808080"
-                            }
-                            highlighted={item.highlighted}
-                            studToleranceMm={studToleranceMm}
-                            isNewlyPlaced={item.isNewlyPlaced}
-                            isGhost={item.isGhost}
-                            integrityStatus={item.integrityStatus}
-                            showIntegrityColors={showIntegrityColors}
-                        />
-                    ))}
-                </group>
-            </Bounds>
+            <group position={[-centerX, 0, -centerZ]}>
+                {renderedBricks.map((item) => (
+                    <BrickMesh
+                        key={`${item.brick.uid}_${item.isGhost ? "ghost" : "solid"}`}
+                        brick={item.brick}
+                        color={
+                            paletteById.get(item.brick.colorId) ?? "#808080"
+                        }
+                        highlighted={item.highlighted}
+                        studToleranceMm={studToleranceMm}
+                        isNewlyPlaced={item.isNewlyPlaced}
+                        isGhost={item.isGhost}
+                        integrityStatus={item.integrityStatus}
+                        showIntegrityColors={showIntegrityColors}
+                    />
+                ))}
+            </group>
 
             <Grid
                 args={[
@@ -345,8 +430,19 @@ function BuildScene({
                 ref={controlsRef}
                 makeDefault
                 target={[0, targetY, 0]}
-                minDistance={Math.max(40, cameraDistance * 0.35)}
-                maxDistance={cameraDistance * 4}
+                minDistance={6}
+                maxDistance={cameraDistance * 8}
+                enablePan={true}
+                screenSpacePanning={true}
+                panSpeed={1.5}
+                mouseButtons={{
+                    LEFT:
+                        navigationMode === "PAN"
+                            ? THREE.MOUSE.PAN
+                            : THREE.MOUSE.ROTATE,
+                    MIDDLE: THREE.MOUSE.DOLLY,
+                    RIGHT: THREE.MOUSE.PAN,
+                }}
             />
         </>
     );
@@ -395,6 +491,12 @@ export function InteractiveManual3D() {
     const [cameraPreset, setCameraPreset] = useState<CameraPreset>("ISO");
     const [layerViewMode, setLayerViewMode] = useState<LayerViewMode>("CUMULATIVE");
     const [showIntegrityColors, setShowIntegrityColors] = useState(false);
+    const [navigationMode, setNavigationMode] = useState<"ROTATE" | "PAN">("ROTATE");
+    const [cameraAction, setCameraAction] = useState<CameraAction | null>(null);
+
+    const triggerCamera = (type: CameraAction["type"]) => {
+        setCameraAction({ type, nonce: Date.now() });
+    };
 
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
     const [webglContextLost, setWebglContextLost] = useState(false);
@@ -587,6 +689,8 @@ export function InteractiveManual3D() {
                     layerViewMode={layerViewMode}
                     showIntegrityColors={showIntegrityColors}
                     integrityReport={integrityReport}
+                    navigationMode={navigationMode}
+                    cameraAction={cameraAction}
                 />
             </Canvas>
         );
@@ -600,9 +704,9 @@ export function InteractiveManual3D() {
             >
                 {sceneContent}
 
-            {/* Camera View Presets on Top Left */}
-            <div className="absolute left-4 top-4 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 p-1.5 shadow-md backdrop-blur">
-                <span className="hidden px-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 sm:inline">
+            {/* Camera View Presets & Mode Toggle on Top Left */}
+            <div className="absolute left-4 top-4 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 p-1.5 shadow-md backdrop-blur z-10">
+                <span className="hidden px-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 sm:inline">
                     Açı:
                 </span>
                 <button
@@ -652,6 +756,128 @@ export function InteractiveManual3D() {
                     title="Yan Görünüm (Kulp ve derinlik)"
                 >
                     ➡️ Yan (Kulp)
+                </button>
+
+                <div className="h-4 w-px bg-slate-200 mx-0.5" />
+
+                {/* Left-Click Interaction Mode Switch (Rotate vs Pan) */}
+                <div className="flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
+                    <button
+                        type="button"
+                        onClick={() => setNavigationMode("ROTATE")}
+                        className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold transition ${
+                            navigationMode === "ROTATE"
+                                ? "bg-white text-slate-900 shadow-xs"
+                                : "text-slate-600 hover:text-slate-900"
+                        }`}
+                        title="Döndürme Modu (Sol tıkla döndür, sağ tıkla kaydır)"
+                    >
+                        <Rotate3d className="h-3 w-3" />
+                        <span className="hidden md:inline">Döndür</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setNavigationMode("PAN")}
+                        className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold transition ${
+                            navigationMode === "PAN"
+                                ? "bg-white text-blue-700 shadow-xs font-bold"
+                                : "text-slate-600 hover:text-slate-900"
+                        }`}
+                        title="Serbest Kaydırma Modu (Sol tıkla veya dokunarak yukarı/aşağı/sağa/sola rahatça kaydır)"
+                    >
+                        <Hand className="h-3 w-3" />
+                        <span className="hidden md:inline">Kaydır (Pan)</span>
+                    </button>
+                </div>
+            </div>
+
+            {/* Floating Camera D-Pad & Zoom Controls on Bottom Left */}
+            <div className="absolute left-4 bottom-4 z-10 flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-2 shadow-lg backdrop-blur select-none">
+                <div className="flex items-center justify-between pb-1 border-b border-slate-100 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    <span>Gezinti</span>
+                    <span className="text-[9px] lowercase text-slate-400 font-normal">
+                        {navigationMode === "PAN" ? "kaydırma" : "döndürme"}
+                    </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 w-24 mx-auto">
+                    <div />
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("PAN_UP")}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 active:scale-95 transition"
+                        title="Yukarı Kaydır (Pan Up)"
+                        aria-label="Yukarı Kaydır"
+                    >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <div />
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("PAN_LEFT")}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 active:scale-95 transition"
+                        title="Sola Kaydır (Pan Left)"
+                        aria-label="Sola Kaydır"
+                    >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("RESET")}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 active:scale-95 transition"
+                        title="Görünümü Sıfırla (Reset Camera)"
+                        aria-label="Görünümü Sıfırla"
+                    >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("PAN_RIGHT")}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 active:scale-95 transition"
+                        title="Sağa Kaydır (Pan Right)"
+                        aria-label="Sağa Kaydır"
+                    >
+                        <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                    <div />
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("PAN_DOWN")}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 active:scale-95 transition"
+                        title="Aşağı Kaydır (Pan Down)"
+                        aria-label="Aşağı Kaydır"
+                    >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <div />
+                </div>
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("ZOOM_IN")}
+                        className="flex-1 flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-slate-50 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 active:scale-95 transition"
+                        title="Yakınlaş (+)"
+                        aria-label="Yakınlaş"
+                    >
+                        <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => triggerCamera("ZOOM_OUT")}
+                        className="flex-1 flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-slate-50 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 active:scale-95 transition"
+                        title="Uzaklaş (-)"
+                        aria-label="Uzaklaş"
+                    >
+                        <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                </div>
+                <button
+                    type="button"
+                    onClick={() => triggerCamera("FOCUS_LAYER")}
+                    className="flex items-center justify-center gap-1 rounded-md bg-blue-50 border border-blue-200 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100 active:scale-95 transition"
+                    title="Mevcut Katman Seviyesine Odaklan"
+                >
+                    <Crosshair className="h-3 w-3" />
+                    <span>Katmana Odaklan</span>
                 </button>
             </div>
 
