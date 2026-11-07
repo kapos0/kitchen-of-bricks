@@ -84,3 +84,13 @@ export const BAMBU_PLA_PALETTE: FilamentColor[] = [
     { id: "pla-brown", name: "Bambu PLA Kahverengi", hex: "#703816", rgb: [112, 56, 22], lab: [29.8, 23.1, 29.5] },
     { id: "pla-gold", name: "Bambu PLA İpeksi Altın", hex: "#D4AF37", rgb: [212, 175, 55], lab: [72.8, 3.8, 64.2] },
 ];
+
+export const DEFAULT_CALIBRATION = {
+    brightness: 0,
+    contrast: 0,
+    saturation: 0,
+    temperature: 0,
+    dithering: false,
+    colorOverrides: {},
+} as const;
+

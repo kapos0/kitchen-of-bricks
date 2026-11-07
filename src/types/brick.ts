@@ -66,3 +66,12 @@ export type PaletteType =
     | "ADAPTIVE"        // Görselden Akıllı Renkler
     | "LEGO_OFFICIAL"   // Resmi LEGO Paleti
     | "FILAMENT_PLA";   // 3D Yazıcı Filamentleri
+
+export interface ColorCalibrationSettings {
+    brightness: number; // -50 to 50
+    contrast: number;   // -50 to 50
+    saturation: number; // -50 to 50
+    temperature: number; // -50 to 50 (warm/cool)
+    dithering: boolean;
+    colorOverrides: Record<string, string>; // originalColorId -> newColorId
+}

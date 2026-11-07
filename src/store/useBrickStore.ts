@@ -20,6 +20,7 @@ import { extrudeGridTo3DVoxels } from "@/lib/voxelizer";
 import type {
     BOMItem,
     BuildLayer,
+    ColorCalibrationSettings,
     FilamentColor,
     PaletteType,
     PrinterConfig,
@@ -40,6 +41,7 @@ interface BrickStore {
     addBaseplate: boolean;
     autoSupportFloating: boolean;
     printerConfig: PrinterConfig;
+    calibration: ColorCalibrationSettings;
     layers: BuildLayer[];
     bom: BOMItem[];
     currentStepLayer: number;
@@ -60,6 +62,9 @@ interface BrickStore {
     setAddBaseplate: (addBaseplate: boolean) => void;
     setAutoSupportFloating: (autoSupportFloating: boolean) => void;
     setPrinterTolerance: (studToleranceMm: number) => void;
+    setCalibration: (settings: Partial<ColorCalibrationSettings>) => void;
+    setColorOverride: (originalColorId: string, targetColorId: string) => void;
+    resetCalibration: () => void;
     setCurrentStepLayer: (currentStepLayer: number) => void;
     setActiveTab: (
         activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST",
@@ -90,6 +95,14 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         bedDepthMm: 220,
         studToleranceMm: 0.12,
         partSpacingMm: 2.0,
+    },
+    calibration: {
+        brightness: 0,
+        contrast: 0,
+        saturation: 0,
+        temperature: 0,
+        dithering: false,
+        colorOverrides: {},
     },
     layers: [],
     bom: [],
@@ -184,6 +197,39 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 studToleranceMm: clamp(studToleranceMm, 0, 0.25),
             },
         }),
+    setCalibration: (settings) =>
+        set((state) => ({
+            calibration: {
+                ...state.calibration,
+                ...settings,
+            },
+        })),
+    setColorOverride: (originalColorId, targetColorId) =>
+        set((state) => {
+            const nextOverrides = { ...state.calibration.colorOverrides };
+            if (originalColorId === targetColorId) {
+                delete nextOverrides[originalColorId];
+            } else {
+                nextOverrides[originalColorId] = targetColorId;
+            }
+            return {
+                calibration: {
+                    ...state.calibration,
+                    colorOverrides: nextOverrides,
+                },
+            };
+        }),
+    resetCalibration: () =>
+        set({
+            calibration: {
+                brightness: 0,
+                contrast: 0,
+                saturation: 0,
+                temperature: 0,
+                dithering: false,
+                colorOverrides: {},
+            },
+        }),
     setCurrentStepLayer: (currentStepLayer) =>
         set({
             currentStepLayer: clamp(
@@ -206,6 +252,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             paletteType,
             maxColors,
             autoRemoveBg,
+            calibration,
         } = get();
 
         if (!sourceFile) {
@@ -231,6 +278,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                     sourceFile,
                     maxColors,
                     autoRemoveBg,
+                    calibration,
                 );
             }
 
@@ -242,8 +290,24 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             const palette = activePalette.some(
                 (color) => color.id === supportColor.id,
             )
-                ? activePalette
+                ? [...activePalette]
                 : [...activePalette, supportColor];
+
+            // Ensure any color target in colorOverrides exists in palette for 3D/BOM rendering
+            const allKnownColors = [
+                ...DEFAULT_FILAMENT_PALETTE,
+                ...LEGO_OFFICIAL_PALETTE,
+                ...BAMBU_PLA_PALETTE,
+                ...activePalette,
+            ];
+            for (const targetId of Object.values(calibration.colorOverrides)) {
+                if (!palette.some((p) => p.id === targetId)) {
+                    const found = allKnownColors.find((c) => c.id === targetId);
+                    if (found) {
+                        palette.push(found);
+                    }
+                }
+            }
 
             if (runId !== latestPipelineRun) return;
 
@@ -254,6 +318,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 palette,
                 128,
                 autoRemoveBg,
+                calibration,
             );
             if (runId !== latestPipelineRun) return;
 

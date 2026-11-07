@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { IMAGE_LIMITS, STUD_GRID_LIMITS } from "@/constants/brickSpecs";
 import { SAMPLE_MODELS } from "@/lib/sampleModels";
 import { useBrickStore } from "@/store/useBrickStore";
+import { ColorCalibrationSection } from "@/components/ColorCalibrationSection";
 import type { PaletteType } from "@/types/brick";
 
 const isSupportedImage = (file: File): boolean =>
@@ -31,6 +32,7 @@ export function ControlSidebar() {
     const studToleranceMm = useBrickStore(
         (state) => state.printerConfig.studToleranceMm,
     );
+    const calibration = useBrickStore((state) => state.calibration);
     const isProcessing = useBrickStore((state) => state.isProcessing);
 
     const setSourceFile = useBrickStore((state) => state.setSourceFile);
@@ -75,6 +77,7 @@ export function ControlSidebar() {
         autoRemoveBg,
         addBaseplate,
         autoSupportFloating,
+        calibration,
         runPipeline,
     ]);
 
@@ -336,6 +339,9 @@ export function ControlSidebar() {
                     />
                 </label>
             </div>
+
+            {/* Color Calibration & Swatch Remapping */}
+            <ColorCalibrationSection />
 
             {/* Dimensions and Tolerances */}
             <div className="space-y-2.5 border-t border-slate-200 pt-3">

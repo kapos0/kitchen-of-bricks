@@ -1,4 +1,4 @@
-import type { FilamentColor } from "@/types/brick";
+import type { ColorCalibrationSettings, FilamentColor } from "@/types/brick";
 import { IMAGE_LIMITS, STUD_GRID_LIMITS } from "@/constants/brickSpecs";
 
 type LabColor = [number, number, number];
@@ -170,6 +170,71 @@ export function deltaE2000(lab1: LabColor, lab2: LabColor): number {
     return Math.sqrt(
         termL ** 2 + termC ** 2 + termH ** 2 + RT * termC * termH,
     );
+}
+
+export function applyColorCalibration(
+    r: number,
+    g: number,
+    b: number,
+    calibration?: Partial<ColorCalibrationSettings>,
+): [number, number, number] {
+    if (!calibration) return [r, g, b];
+    const {
+        brightness = 0,
+        contrast = 0,
+        saturation = 0,
+        temperature = 0,
+    } = calibration;
+
+    if (
+        brightness === 0 &&
+        contrast === 0 &&
+        saturation === 0 &&
+        temperature === 0
+    ) {
+        return [r, g, b];
+    }
+
+    let curR = r;
+    let curG = g;
+    let curB = b;
+
+    // 1. Brightness (-50 to +50 -> -127.5 to +127.5 offset)
+    if (brightness !== 0) {
+        const bOffset = brightness * 2.55;
+        curR += bOffset;
+        curG += bOffset;
+        curB += bOffset;
+    }
+
+    // 2. Contrast (-50 to +50)
+    if (contrast !== 0) {
+        const cFactor =
+            (259 * (contrast * 2 + 255)) / (255 * (259 - contrast * 2));
+        curR = cFactor * (curR - 128) + 128;
+        curG = cFactor * (curG - 128) + 128;
+        curB = cFactor * (curB - 128) + 128;
+    }
+
+    // 3. Saturation (-50 to +50: -50=monochrome/grayscale, 0=neutral, +50=2x saturated)
+    if (saturation !== 0) {
+        const gray = 0.2989 * curR + 0.5870 * curG + 0.1140 * curB;
+        const sFactor = 1 + saturation / 50;
+        curR = gray + sFactor * (curR - gray);
+        curG = gray + sFactor * (curG - gray);
+        curB = gray + sFactor * (curB - gray);
+    }
+
+    // 4. Color Temperature (-50=cool/blue, +50=warm/amber-red)
+    if (temperature !== 0) {
+        curR += temperature * 1.2;
+        curB -= temperature * 1.2;
+    }
+
+    const clampByte = (val: number): number =>
+        Math.min(255, Math.max(0, Math.round(val)));
+
+    return [clampByte(curR), clampByte(curG), clampByte(curB)];
 }
 
 export function findNearestFilament(
@@ -375,6 +440,7 @@ export async function extractImagePalette(
     file: File | Blob,
     maxColors = 24,
     autoRemoveBg = false,
+    calibration?: ColorCalibrationSettings,
 ): Promise<FilamentColor[]> {
     if (!Number.isInteger(maxColors) || maxColors < 1) {
         throw new RangeError("maxColors must be a positive integer.");
@@ -406,9 +472,13 @@ export async function extractImagePalette(
             if (alpha < 128) {
                 continue;
             }
-            const r = rawData.data[offset];
-            const g = rawData.data[offset + 1];
-            const b = rawData.data[offset + 2];
+            let r = rawData.data[offset];
+            let g = rawData.data[offset + 1];
+            let b = rawData.data[offset + 2];
+
+            if (calibration) {
+                [r, g, b] = applyColorCalibration(r, g, b, calibration);
+            }
 
             const key = `${r >> 3}:${g >> 3}:${b >> 3}`;
             const weight = alpha / 255;
@@ -575,6 +645,7 @@ export async function processImageToStudGrid(
     palette: FilamentColor[],
     alphaThreshold = 128,
     autoRemoveBg = false,
+    calibration?: ColorCalibrationSettings,
 ): Promise<{
     grid2D: (string | null)[][];
     width: number;
@@ -630,11 +701,19 @@ export async function processImageToStudGrid(
                     trimmedImageData.width,
             ),
         );
-        const grid2D: (string | null)[][] = [];
 
+        // Pre-sample calibrated cells into float buffer
+        interface SampledCell {
+            r: number;
+            g: number;
+            b: number;
+            isOpaque: boolean;
+        }
+
+        const cellGrid: SampledCell[][] = [];
         for (let gridY = 0; gridY < targetHeightStuds; gridY += 1) {
             const sourceY = targetHeightStuds - 1 - gridY;
-            const row: (string | null)[] = [];
+            const rowCells: SampledCell[] = [];
 
             for (let x = 0; x < targetWidthStuds; x += 1) {
                 const [red, green, blue, alpha] = getDominantOpaquePixel(
@@ -645,20 +724,98 @@ export async function processImageToStudGrid(
                     targetHeightStuds,
                 );
                 if (alpha < alphaThreshold) {
-                    row.push(null);
-                    continue;
+                    rowCells.push({ r: 0, g: 0, b: 0, isOpaque: false });
+                } else {
+                    const [calR, calG, calB] = applyColorCalibration(
+                        red,
+                        green,
+                        blue,
+                        calibration,
+                    );
+                    rowCells.push({ r: calR, g: calG, b: calB, isOpaque: true });
                 }
-
-                const nearestFilament = findNearestFilament(
-                    red,
-                    green,
-                    blue,
-                    palette,
-                );
-                row.push(nearestFilament.id);
             }
+            cellGrid.push(rowCells);
+        }
 
-            grid2D.push(row);
+        const grid2D: (string | null)[][] = [];
+        const overrides = calibration?.colorOverrides ?? {};
+
+        if (calibration?.dithering) {
+            for (let y = 0; y < targetHeightStuds; y += 1) {
+                const row: (string | null)[] = [];
+                for (let x = 0; x < targetWidthStuds; x += 1) {
+                    const cell = cellGrid[y][x];
+                    if (!cell.isOpaque) {
+                        row.push(null);
+                        continue;
+                    }
+
+                    const clampedR = Math.min(255, Math.max(0, Math.round(cell.r)));
+                    const clampedG = Math.min(255, Math.max(0, Math.round(cell.g)));
+                    const clampedB = Math.min(255, Math.max(0, Math.round(cell.b)));
+
+                    const nearestFilament = findNearestFilament(
+                        clampedR,
+                        clampedG,
+                        clampedB,
+                        palette,
+                    );
+                    const finalColorId =
+                        overrides[nearestFilament.id] ?? nearestFilament.id;
+                    row.push(finalColorId);
+
+                    // Diffuse quantization error to neighboring cells
+                    const errR = cell.r - nearestFilament.rgb[0];
+                    const errG = cell.g - nearestFilament.rgb[1];
+                    const errB = cell.b - nearestFilament.rgb[2];
+
+                    const distribute = (dx: number, dy: number, weight: number) => {
+                        const nx = x + dx;
+                        const ny = y + dy;
+                        if (
+                            ny >= 0 &&
+                            ny < targetHeightStuds &&
+                            nx >= 0 &&
+                            nx < targetWidthStuds
+                        ) {
+                            const neighbor = cellGrid[ny][nx];
+                            if (neighbor.isOpaque) {
+                                neighbor.r += errR * (weight / 16);
+                                neighbor.g += errG * (weight / 16);
+                                neighbor.b += errB * (weight / 16);
+                            }
+                        }
+                    };
+
+                    distribute(1, 0, 7);
+                    distribute(-1, 1, 3);
+                    distribute(0, 1, 5);
+                    distribute(1, 1, 1);
+                }
+                grid2D.push(row);
+            }
+        } else {
+            for (let y = 0; y < targetHeightStuds; y += 1) {
+                const row: (string | null)[] = [];
+                for (let x = 0; x < targetWidthStuds; x += 1) {
+                    const cell = cellGrid[y][x];
+                    if (!cell.isOpaque) {
+                        row.push(null);
+                        continue;
+                    }
+                    const nearestFilament = findNearestFilament(
+                        cell.r,
+                        cell.g,
+                        cell.b,
+                        palette,
+                    );
+                    const finalColorId =
+                        overrides[nearestFilament.id] ?? nearestFilament.id;
+                    row.push(finalColorId);
+                }
+                grid2D.push(row);
+            }
         }
 
         return {

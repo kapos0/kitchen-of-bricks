@@ -32,6 +32,61 @@ function findRowRuns(row: (string | null)[]): Run[] {
     return runs;
 }
 
+/**
+ * Computes exact 2D distance to closest boundary (null pixel or canvas edge).
+ * Provides smooth 2D distance transform for organic volumetric inflation.
+ */
+function compute2DDistanceTransform(
+    grid2D: (string | null)[][],
+): { dist: number[][]; maxDist: number } {
+    const height = grid2D.length;
+    const width = grid2D[0]?.length ?? 0;
+    const INF = 9999;
+    const dist: number[][] = Array.from({ length: height }, () =>
+        Array<number>(width).fill(INF),
+    );
+
+    for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+            if (grid2D[y][x] === null) {
+                dist[y][x] = 0;
+            }
+        }
+    }
+
+    // Forward pass
+    for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+            if (grid2D[y][x] === null) continue;
+            let d = dist[y][x];
+            if (x > 0) d = Math.min(d, dist[y][x - 1] + 1);
+            if (y > 0) d = Math.min(d, dist[y - 1][x] + 1);
+            if (x > 0 && y > 0) d = Math.min(d, dist[y - 1][x - 1] + 1.414);
+            if (x < width - 1 && y > 0) d = Math.min(d, dist[y - 1][x + 1] + 1.414);
+            if (x === 0 || y === 0) d = Math.min(d, 1);
+            dist[y][x] = d;
+        }
+    }
+
+    // Backward pass
+    let maxDist = 0;
+    for (let y = height - 1; y >= 0; y -= 1) {
+        for (let x = width - 1; x >= 0; x -= 1) {
+            if (grid2D[y][x] === null) continue;
+            let d = dist[y][x];
+            if (x < width - 1) d = Math.min(d, dist[y][x + 1] + 1);
+            if (y < height - 1) d = Math.min(d, dist[y + 1][x] + 1);
+            if (x < width - 1 && y < height - 1) d = Math.min(d, dist[y + 1][x + 1] + 1.414);
+            if (x > 0 && y < height - 1) d = Math.min(d, dist[y + 1][x - 1] + 1.414);
+            if (x === width - 1 || y === height - 1) d = Math.min(d, 1);
+            dist[y][x] = d;
+            if (d > maxDist) maxDist = d;
+        }
+    }
+
+    return { dist, maxDist: Math.max(1, maxDist) };
+}
+
 export function extrudeGridTo3DVoxels(
     grid2D: (string | null)[][],
     depthStuds: number,
@@ -103,6 +158,12 @@ export function extrudeGridTo3DVoxels(
 
     const midZ = (depthStuds - 1) / 2;
 
+    // Precompute 2D Distance Transform for organic sculpted inflation
+    const { dist: dist2D, maxDist } =
+        mode === "SCULPTED_ROUND" || mode === "BAS_RELIEF"
+            ? compute2DDistanceTransform(grid2D)
+            : { dist: [], maxDist: 1 };
+
     for (let y = 0; y < height; y += 1) {
         const row = grid2D[y];
         const runs = findRowRuns(row);
@@ -124,8 +185,8 @@ export function extrudeGridTo3DVoxels(
 
         if (mode === "CUP_REVOLVE") {
             // Revolve/Cup mode:
-            // The widest run is treated as the circular/elliptical cup body.
-            // Any other run (e.g. at the side) is treated as the handle.
+            // Widest run represents the cylindrical / conical cup body.
+            // Other runs represent the side handle.
             const bodyRun = [...runs].sort((a, b) => b.width - a.width)[0];
             const otherRuns = runs.filter((r) => r !== bodyRun);
 
@@ -133,11 +194,11 @@ export function extrudeGridTo3DVoxels(
             const bodyRadiusX = Math.max(1, bodyRun.width / 2);
             const bodyRadiusZ = Math.max(1, Math.min(bodyRadiusX, midZ));
 
-            // Bottom base layer(s) are solid to hold liquid
+            // Bottom base layers are solid to form the liquid basin
             const baseHeight = Math.max(1, Math.floor(height * 0.1));
             const isBaseLayer = y < baseHeight;
 
-            // Generate the circular/elliptical cup body
+            // Generate circular / elliptical cup body
             const minX = Math.floor(bodyCenterX - bodyRadiusX);
             const maxX = Math.ceil(bodyCenterX + bodyRadiusX);
 
@@ -145,7 +206,6 @@ export function extrudeGridTo3DVoxels(
                 const normX = (x - bodyCenterX) / bodyRadiusX;
                 if (Math.abs(normX) > 1.0) continue;
 
-                // Color from 2D row:
                 const sampleX = Math.min(
                     bodyRun.end,
                     Math.max(bodyRun.start, Math.round(x)),
@@ -177,21 +237,34 @@ export function extrudeGridTo3DVoxels(
                 }
             }
 
-            // Generate the handle(s) or accessory details at mid-depth
-            const handleThickness = Math.max(
-                1,
-                Math.min(3, Math.round(depthStuds * 0.35)),
+            // Generate handle with realistic arched/rounded 3D cross-section
+            const maxHandleHalf = Math.max(
+                0.5,
+                Math.min(2.5, depthStuds * 0.25),
             );
-            const halfHandle = (handleThickness - 1) / 2;
-            const zHandleMin = Math.max(0, Math.round(midZ - halfHandle));
-            const zHandleMax = Math.min(depthStuds - 1, Math.round(midZ + halfHandle));
 
             for (const handleRun of otherRuns) {
+                const handleCenterX = (handleRun.start + handleRun.end) / 2;
+                const handleRadiusX = Math.max(0.5, handleRun.width / 2);
+
                 for (let x = handleRun.start; x <= handleRun.end; x += 1) {
                     const color = row[x];
                     if (!color) continue;
 
-                    for (let z = zHandleMin; z <= zHandleMax; z += 1) {
+                    const u =
+                        handleRadiusX > 0
+                            ? Math.min(1, Math.abs((x - handleCenterX) / handleRadiusX))
+                            : 0;
+                    const zHalf = Math.max(
+                        0,
+                        Math.round(maxHandleHalf * Math.sqrt(Math.max(0, 1 - u * u))),
+                    );
+
+                    for (
+                        let z = Math.max(0, Math.round(midZ - zHalf));
+                        z <= Math.min(depthStuds - 1, Math.round(midZ + zHalf));
+                        z += 1
+                    ) {
                         setVoxel(x, y, z, color);
                     }
                 }
@@ -200,65 +273,45 @@ export function extrudeGridTo3DVoxels(
         }
 
         if (mode === "SCULPTED_ROUND") {
-            // Sculpted round volume:
-            // Each run is inflated with an elliptical profile in Z.
-            for (const run of runs) {
-                const runCenterX = (run.start + run.end) / 2;
-                const runRadiusX = Math.max(0.5, run.width / 2);
-                const maxZRadius = Math.max(
-                    0.5,
-                    Math.min(runRadiusX, midZ),
-                );
+            // Full 2D Distance-Transform inflation:
+            // Every pixel curves smoothly away from its closest boundary in BOTH X and Y!
+            for (let x = 0; x < width; x += 1) {
+                const color = row[x];
+                if (color === null) continue;
 
-                for (let x = run.start; x <= run.end; x += 1) {
-                    const color = row[x];
-                    if (!color) continue;
+                const d = dist2D[y][x];
+                // Smooth dome curve from boundary:
+                const normD = Math.min(1, d / (maxDist * 0.85));
+                const depthFactor = Math.sqrt(Math.max(0, 1 - (1 - normD) ** 2));
+                const zExtent = Math.max(0, Math.round(midZ * depthFactor));
 
-                    const normX =
-                        runRadiusX > 0
-                            ? Math.min(1, Math.abs((x - runCenterX) / runRadiusX))
-                            : 0;
-                    const zExtent = Math.max(
-                        0,
-                        Math.round(maxZRadius * Math.sqrt(Math.max(0, 1 - normX * normX))),
-                    );
+                const zMin = Math.max(0, Math.round(midZ - zExtent));
+                const zMax = Math.min(depthStuds - 1, Math.round(midZ + zExtent));
 
-                    const zMin = Math.max(0, Math.round(midZ - zExtent));
-                    const zMax = Math.min(depthStuds - 1, Math.round(midZ + zExtent));
-
-                    for (let z = zMin; z <= zMax; z += 1) {
-                        setVoxel(x, y, z, color);
-                    }
+                for (let z = zMin; z <= zMax; z += 1) {
+                    setVoxel(x, y, z, color);
                 }
             }
             continue;
         }
 
         if (mode === "BAS_RELIEF") {
-            // Bas-relief: flat back at z = 0, contoured front
-            for (const run of runs) {
-                const runCenterX = (run.start + run.end) / 2;
-                const runRadiusX = Math.max(0.5, run.width / 2);
+            // Bas-relief: flat back at z = 0, contoured front based on 2D edge distance
+            for (let x = 0; x < width; x += 1) {
+                const color = row[x];
+                if (color === null) continue;
 
-                for (let x = run.start; x <= run.end; x += 1) {
-                    const color = row[x];
-                    if (!color) continue;
+                const d = dist2D[y][x];
+                const normD = Math.min(1, d / (maxDist * 0.85));
+                const depthHeight = Math.max(
+                    0,
+                    Math.round(
+                        (depthStuds - 1) * Math.sqrt(Math.max(0, 1 - (1 - normD) ** 2)),
+                    ),
+                );
 
-                    const normX =
-                        runRadiusX > 0
-                            ? Math.min(1, Math.abs((x - runCenterX) / runRadiusX))
-                            : 0;
-                    const depthHeight = Math.max(
-                        0,
-                        Math.round(
-                            (depthStuds - 1) *
-                                Math.sqrt(Math.max(0, 1 - normX * normX)),
-                        ),
-                    );
-
-                    for (let z = 0; z <= depthHeight; z += 1) {
-                        setVoxel(x, y, z, color);
-                    }
+                for (let z = 0; z <= depthHeight; z += 1) {
+                    setVoxel(x, y, z, color);
                 }
             }
             continue;
