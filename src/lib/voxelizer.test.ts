@@ -244,9 +244,8 @@ test("CHARACTER_VOXEL mode generates solid, non-hollow anatomical character volu
     assert.equal(voxelGrid[0][midZ][0], null, "Background should be null");
 });
 
-test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoothing and robust Z-depth", () => {
+test("CHARACTER_VOXEL mode preserves crisp true silhouette and maintains solid 80-100% Z-depth", () => {
     // 20 high x 20 wide grid: Torso in center (x: 5..14, y: 5..14), Head at top (x: 7..12, y: 15..18)
-    // Left shoulder on row 14 extends out to x: 17, but on row 15 it was cut to x: 12
     const height = 20;
     const width = 20;
     const grid2D: (string | null)[][] = Array.from({ length: height }, () => Array<string | null>(width).fill(null));
@@ -257,11 +256,11 @@ test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoo
             grid2D[y][x] = "cyan";
         }
     }
-    // Shoulder row 14: extends on right side to x=17
+    // Arm/shoulder on row 14: extends to x=17
     for (let x = 5; x <= 17; x++) {
         grid2D[14][x] = "cyan";
     }
-    // Head / neck: rows 15..18, columns 7..12
+    // Head: rows 15..18, columns 7..12 (x: 13..17 should stay untouched/null to prevent melting)
     for (let y = 15; y <= 18; y++) {
         for (let x = 7; x <= 12; x++) {
             grid2D[y][x] = "tan";
@@ -275,13 +274,14 @@ test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoo
 
     const midZ = Math.round((depth - 1) / 2);
 
-    // Shoulder smoothing should ensure row 15 has smoothed collar/shoulder infill (e.g. x = 13..15)
-    assert.ok(
-        voxelGrid[15][midZ][13] !== null,
-        "Row 15 should have smoothed shoulder transition instead of abrupt cut",
+    // Outside pixels must remain untouched (no synthetic horizontal dilation or melting)
+    assert.equal(
+        voxelGrid[15][midZ][16],
+        null,
+        "Pixels outside silhouette must stay null, no synthetic infill melting",
     );
 
-    // Measure shoulder Z-depth at row 14, x = 16:
+    // Measure character Z-depth at row 14, x = 16:
     // Should have at least 80% depth (>= 8 studs out of 10)
     let shoulderZCount = 0;
     for (let z = 0; z < depth; z++) {
@@ -291,18 +291,56 @@ test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoo
     }
     assert.ok(
         shoulderZCount >= 8,
-        `Shoulder at x=16 must have solid Z-depth (got ${shoulderZCount} out of ${depth})`,
+        `Character at x=16 must have solid Z-depth (got ${shoulderZCount} out of ${depth})`,
     );
 });
 
-test("findNearestFilament with DeltaE 2:1:1 correctly maps shaded teal/cyan to Turkuaz instead of Green", () => {
-    // Shaded cyan shirt pixels from Steve (0, 112, 112)
-    const match = findNearestFilament(0, 112, 112, CLASSIC_BRICK_PALETTE);
+test("findNearestFilament correctly distinguishes achromatic neutrals from chromatic colors", () => {
+    // 1. Sword blade (155, 155, 156) must map to Klasik Açık Gri, NEVER Turkuaz/Cyan
+    const swordBlade = findNearestFilament(155, 155, 156, CLASSIC_BRICK_PALETTE);
     assert.equal(
-        match.id,
-        "brick-medium-azure",
-        "Shaded cyan must map to Klasik Turkuaz, never Klasik Yeşil",
+        swordBlade.id,
+        "brick-light-gray",
+        `Sword blade must map to brick-light-gray, got ${swordBlade.id}`,
     );
+
+    // 2. Eye white (238, 238, 239) must map to Klasik Beyaz, NEVER Turkuaz/Cyan
+    const eyeWhite = findNearestFilament(238, 238, 239, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        eyeWhite.id,
+        "brick-white",
+        `Eye white must map to brick-white, got ${eyeWhite.id}`,
+    );
+
+    // 3. Boot soles (114, 115, 116) must map to Klasik Koyu Gri or Açık Gri, NEVER Turkuaz
+    const boots = findNearestFilament(114, 115, 116, CLASSIC_BRICK_PALETTE);
+    assert.ok(
+        boots.id === "brick-dark-gray" || boots.id === "brick-light-gray",
+        `Boots must map to gray, got ${boots.id}`,
+    );
+
+    // 4. Dark outline / sword border (20, 20, 20) must map to Klasik Siyah
+    const border = findNearestFilament(20, 20, 20, CLASSIC_BRICK_PALETTE);
+    assert.equal(border.id, "brick-black");
+
+    // 5. Cyan shirt (0, 118, 117) and bright cyan (50, 195, 210) must map to Klasik Turkuaz
+    const cyanShirt1 = findNearestFilament(0, 118, 117, CLASSIC_BRICK_PALETTE);
+    assert.equal(cyanShirt1.id, "brick-medium-azure");
+
+    const cyanShirt2 = findNearestFilament(50, 195, 210, CLASSIC_BRICK_PALETTE);
+    assert.equal(cyanShirt2.id, "brick-medium-azure");
+
+    // 6. Navy pants (25, 45, 120) must map to Klasik Lacivert
+    const pants = findNearestFilament(25, 45, 120, CLASSIC_BRICK_PALETTE);
+    assert.equal(pants.id, "brick-dark-blue");
+
+    // 7. Face skin tone (170, 125, 85) must map to Klasik Orta Nuga
+    const skin = findNearestFilament(170, 125, 85, CLASSIC_BRICK_PALETTE);
+    assert.equal(skin.id, "brick-medium-nougat");
+
+    // 8. Hair / beard (80, 42, 20) must map to Klasik Kızıl Kahve
+    const hair = findNearestFilament(80, 42, 20, CLASSIC_BRICK_PALETTE);
+    assert.equal(hair.id, "brick-brown");
 });
 
 

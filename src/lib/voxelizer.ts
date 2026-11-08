@@ -158,54 +158,10 @@ export function extrudeGridTo3DVoxels(
 
     const midZ = (depthStuds - 1) / 2;
 
-    // For CHARACTER_VOXEL: apply anatomical shoulder slope smoothing so foreshortened/diagonal shoulders don't have sudden 2-3 stud notches
-    const workingGrid2D: (string | null)[][] =
-        mode === "CHARACTER_VOXEL"
-            ? grid2D.map((row) => [...row])
-            : grid2D;
-
-    if (mode === "CHARACTER_VOXEL") {
-        for (let y = 1; y < height - 1; y += 1) {
-            let leftRow = -1;
-            let rightRow = -1;
-            let leftBelow = -1;
-            let rightBelow = -1;
-            for (let x = 0; x < width; x += 1) {
-                if (workingGrid2D[y][x] !== null) {
-                    if (leftRow === -1) leftRow = x;
-                    rightRow = x;
-                }
-                if (workingGrid2D[y - 1][x] !== null) {
-                    if (leftBelow === -1) leftBelow = x;
-                    rightBelow = x;
-                }
-            }
-            // In the shoulder zone (50% to 85% of character height)
-            if (y >= Math.floor(height * 0.50) && y <= Math.floor(height * 0.85)) {
-                // Right shoulder smoothing (e.g. Steve's left shoulder on viewer's right)
-                if (rightBelow > rightRow + 1 && rightRow >= 0) {
-                    const fillTo = Math.min(rightBelow - 1, rightRow + 2);
-                    const fillCol = workingGrid2D[y - 1][fillTo] ?? workingGrid2D[y][rightRow];
-                    for (let x = rightRow + 1; x <= fillTo; x += 1) {
-                        workingGrid2D[y][x] = fillCol;
-                    }
-                }
-                // Left shoulder smoothing (e.g. Steve's right shoulder on viewer's left)
-                if (leftBelow < leftRow - 1 && leftRow >= 0 && leftBelow >= 0) {
-                    const fillTo = Math.max(leftBelow + 1, leftRow - 2);
-                    const fillCol = workingGrid2D[y - 1][fillTo] ?? workingGrid2D[y][leftRow];
-                    for (let x = fillTo; x < leftRow; x += 1) {
-                        workingGrid2D[y][x] = fillCol;
-                    }
-                }
-            }
-        }
-    }
-
     // Precompute 2D Distance Transform for organic and character sculpted inflation
     const { dist: dist2D, maxDist } =
         mode === "CHARACTER_VOXEL" || mode === "SCULPTED_ROUND" || mode === "BAS_RELIEF"
-            ? compute2DDistanceTransform(workingGrid2D)
+            ? compute2DDistanceTransform(grid2D)
             : { dist: [], maxDist: 1 };
 
     // Global body and handle detection across the entire model for CUP_REVOLVE
@@ -263,7 +219,7 @@ export function extrudeGridTo3DVoxels(
     }
 
     for (let y = 0; y < height; y += 1) {
-        const row = workingGrid2D[y];
+        const row = grid2D[y];
         const runs = findRowRuns(row);
 
         if (runs.length === 0) {

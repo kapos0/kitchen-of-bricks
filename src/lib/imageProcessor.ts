@@ -255,11 +255,60 @@ export function findNearestFilament(
 
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
-    const sat = max - min;
+    const chroma = max - min;
+    const sat = max > 0 ? chroma / max : 0;
 
-    // Rule 1: Saturated Cyan/Teal (e.g. Steve/Diamond/Turquoise shirt):
-    // Green and Blue are dominant, Red is low. In shadows, this must match Turquoise/Azure, never Black, Green, or Navy.
-    if (g > 45 && b > 45 && (g + b) > 1.9 * r) {
+    // 1. ACHROMATIC COLORS (White, Light Gray, Dark Gray, Black)
+    // Low saturation / low chroma pixels MUST NEVER match to chromatic colors like Cyan, Blue, Red, Green.
+    // Prevents sword blade (155, 155, 156), eye whites (238, 238, 239), and boot soles (114, 115, 116) from turning Cyan!
+    if (sat < 0.15 || chroma < 18) {
+        if (max >= 200) {
+            const white = palette.find(
+                (p) =>
+                    p.id === "brick-white" ||
+                    p.id === "pla-white" ||
+                    p.id === "white",
+            );
+            if (white) return white;
+        }
+        if (max >= 125) {
+            const lightGray = palette.find(
+                (p) =>
+                    p.id === "brick-light-gray" ||
+                    p.id === "pla-silver" ||
+                    p.id === "gray",
+            );
+            if (lightGray) return lightGray;
+        }
+        if (max >= 55) {
+            const darkGray = palette.find(
+                (p) => p.id === "brick-dark-gray" || p.id === "gray",
+            );
+            if (darkGray) return darkGray;
+        }
+        const black = palette.find(
+            (p) =>
+                p.id === "brick-black" ||
+                p.id === "pla-black" ||
+                p.id === "black",
+        );
+        if (black) return black;
+    }
+
+    // 2. CYAN / TURQUOISE HUE (155 - 205 deg) with genuine color saturation
+    // e.g. Turquoise shirt, diamond armor/tools
+    let hue = 0;
+    if (chroma > 0) {
+        if (max === r) {
+            hue = ((g - b) / chroma + (g < b ? 6 : 0)) * 60;
+        } else if (max === g) {
+            hue = ((b - r) / chroma + 2) * 60;
+        } else {
+            hue = ((r - g) / chroma + 4) * 60;
+        }
+    }
+
+    if (hue >= 155 && hue <= 205 && sat >= 0.20) {
         const azure = palette.find(
             (p) =>
                 p.id === "brick-medium-azure" ||
@@ -270,62 +319,16 @@ export function findNearestFilament(
         if (azure) return azure;
     }
 
-    // Rule 2: Pure Black must be truly dark AND achromatic (low saturation).
-    // Saturated shadow pixels should NOT be swallowed into pure black.
-    if (sat < 25 && max < 50) {
-        const black = palette.find(
-            (p) =>
-                p.id === "brick-black" ||
-                p.id === "pla-black" ||
-                p.id === "black",
-        );
-        if (black) return black;
-    }
-
-    // Rule 3: Skin/Tan Tones (warm hue where r > g > b):
-    // In shadows (under chin, neck, arm creases), do NOT allow warm skin to turn into dark brown hair!
-    if (r > g && g > b && r > 70 && (r - b) > 25) {
-        if (r > 175) {
-            const tan = palette.find(
-                (p) => p.id === "brick-tan" || p.id === "beige",
-            );
-            if (tan) return tan;
-        }
-        if (r > 120) {
-            const nougat = palette.find(
-                (p) => p.id === "brick-medium-nougat" || p.id === "brick-tan",
-            );
-            if (nougat) return nougat;
-        }
-        const darkTan = palette.find(
-            (p) =>
-                p.id === "brick-dark-tan" ||
-                p.id === "brick-medium-nougat",
-        );
-        if (darkTan) return darkTan;
-    }
-
-    // Rule 4: Saturated Blue (e.g. blue jeans/pants)
-    if (b > 45 && b > r * 1.3 && b > g * 1.2) {
-        const navy = palette.find(
-            (p) =>
-                p.id === "brick-dark-blue" ||
-                p.id === "brick-blue" ||
-                p.id === "pla-blue" ||
-                p.id === "navy",
-        );
-        if (navy) return navy;
-    }
-
-    // General CIE DeltaE 2:1:1 (kL=2.0) matching across the palette
+    // 3. CIE DeltaE 2:1:1 (kL=2.0) Perceptual Color Matching
+    // Accurately classifies skin tones (medium nougat, tan), pants (dark blue), hair (brown), etc.
     const sourceLab = rgbToLab(r, g, b);
     let nearest = palette[0];
     let nearestDistance = Infinity;
 
     for (const filament of palette) {
-        // If the source pixel has visible color saturation (sat > 35), do not match to achromatic black/white
+        // If the source pixel has visible color saturation (sat >= 0.20), avoid achromatic black/white
         if (
-            sat > 35 &&
+            sat >= 0.20 &&
             (filament.id === "brick-black" ||
                 filament.id === "brick-white" ||
                 filament.id === "pla-black" ||
