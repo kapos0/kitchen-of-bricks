@@ -3,8 +3,8 @@
 import { useMemo, useState } from "react";
 import {
     BAMBU_PLA_PALETTE,
+    CLASSIC_BRICK_PALETTE,
     DEFAULT_FILAMENT_PALETTE,
-    LEGO_OFFICIAL_PALETTE,
 } from "@/constants/brickSpecs";
 import { useBrickStore } from "@/store/useBrickStore";
 import type { FilamentColor } from "@/types/brick";
@@ -28,7 +28,7 @@ export function ColorCalibrationSection() {
             const filament =
                 palette.find((p) => p.id === item.colorId) ??
                 DEFAULT_FILAMENT_PALETTE.find((p) => p.id === item.colorId) ??
-                LEGO_OFFICIAL_PALETTE.find((p) => p.id === item.colorId) ??
+                CLASSIC_BRICK_PALETTE.find((p) => p.id === item.colorId) ??
                 BAMBU_PLA_PALETTE.find((p) => p.id === item.colorId) ?? {
                     id: item.colorId,
                     name: item.colorName,
@@ -55,7 +55,7 @@ export function ColorCalibrationSection() {
         const unique = new Map<string, FilamentColor>();
         for (const c of [
             ...DEFAULT_FILAMENT_PALETTE,
-            ...LEGO_OFFICIAL_PALETTE,
+            ...CLASSIC_BRICK_PALETTE,
             ...BAMBU_PLA_PALETTE,
             ...palette,
         ]) {
@@ -311,14 +311,14 @@ export function ColorCalibrationSection() {
                                                             {color.name} (Varsayılan)
                                                         </option>
                                                     </optgroup>
-                                                    <optgroup label="Resmi LEGO Paleti">
-                                                        {LEGO_OFFICIAL_PALETTE.map(
-                                                            (lego) => (
+                                                    <optgroup label="Klasik Tuğla Paleti">
+                                                        {CLASSIC_BRICK_PALETTE.map(
+                                                            (brick) => (
                                                                 <option
-                                                                    key={lego.id}
-                                                                    value={lego.id}
+                                                                    key={brick.id}
+                                                                    value={brick.id}
                                                                 >
-                                                                    {lego.name}
+                                                                    {brick.name}
                                                                 </option>
                                                             ),
                                                         )}

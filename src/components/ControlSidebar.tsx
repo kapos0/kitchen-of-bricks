@@ -204,6 +204,26 @@ export function ControlSidebar() {
                 <div className="grid grid-cols-1 gap-1.5 text-xs">
                     <button
                         type="button"
+                        onClick={() => setVolumeMode("CHARACTER_VOXEL")}
+                        className={`flex items-start gap-2 rounded-lg border p-2 text-left transition ${
+                            volumeMode === "CHARACTER_VOXEL"
+                                ? "border-blue-600 bg-blue-50 text-blue-900 shadow-sm"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                    >
+                        <span className="text-base">🧍</span>
+                        <div>
+                            <strong className="block text-xs font-bold">
+                                3B Karakter &amp; Figür (Önerilen)
+                            </strong>
+                            <span className="text-[11px] text-slate-500">
+                                Oyun karakterleri, figürler ve nesneler için dolu gövde, kafa ve uzuvlar.
+                            </span>
+                        </div>
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={() => setVolumeMode("CUP_REVOLVE")}
                         className={`flex items-start gap-2 rounded-lg border p-2 text-left transition ${
                             volumeMode === "CUP_REVOLVE"
@@ -310,7 +330,7 @@ export function ControlSidebar() {
                         className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
                     >
                         <option value="ADAPTIVE">Görselden Akıllı Renkler (Önerilen)</option>
-                        <option value="LEGO_OFFICIAL">Resmi LEGO Paleti</option>
+                        <option value="CLASSIC_BRICK">Klasik Tuğla Paleti</option>
                         <option value="FILAMENT_PLA">3D Yazıcı Filamentleri (PLA)</option>
                     </select>
                 </label>

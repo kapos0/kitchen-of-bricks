@@ -3,8 +3,8 @@
 import { create } from "zustand";
 import {
     BAMBU_PLA_PALETTE,
+    CLASSIC_BRICK_PALETTE,
     DEFAULT_FILAMENT_PALETTE,
-    LEGO_OFFICIAL_PALETTE,
     STUD_GRID_LIMITS,
     SUPPORT_COLOR_ID,
 } from "@/constants/brickSpecs";
@@ -83,8 +83,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     palette: DEFAULT_FILAMENT_PALETTE,
     paletteType: "ADAPTIVE",
     maxColors: 12,
-    volumeMode: "CUP_REVOLVE",
-    isHollow: true,
+    volumeMode: "CHARACTER_VOXEL",
+    isHollow: false,
     autoRemoveBg: true,
     targetWidthStuds: 20,
     depthStuds: 16,
@@ -114,8 +114,16 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
 
     setSourceFile: (sourceFile) => {
         const previousWidth = get().targetWidthStuds;
+        const currentMode = get().volumeMode;
+        // User uploads custom image: if previous was coffee cup, default to CHARACTER_VOXEL
+        const nextMode = currentMode === "CUP_REVOLVE" ? "CHARACTER_VOXEL" : currentMode;
         latestPipelineRun += 1;
-        set({ sourceFile, selectedSampleId: null });
+        set({
+            sourceFile,
+            selectedSampleId: null,
+            volumeMode: nextMode,
+            isHollow: false,
+        });
         if (!sourceFile) {
             set({
                 layers: [],
@@ -269,8 +277,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         set({ isProcessing: true, processingError: null });
         try {
             let activePalette: FilamentColor[];
-            if (paletteType === "LEGO_OFFICIAL") {
-                activePalette = LEGO_OFFICIAL_PALETTE;
+            if (paletteType === "CLASSIC_BRICK") {
+                activePalette = CLASSIC_BRICK_PALETTE;
             } else if (paletteType === "FILAMENT_PLA") {
                 activePalette = BAMBU_PLA_PALETTE;
             } else {
@@ -296,7 +304,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             // Ensure any color target in colorOverrides exists in palette for 3D/BOM rendering
             const allKnownColors = [
                 ...DEFAULT_FILAMENT_PALETTE,
-                ...LEGO_OFFICIAL_PALETTE,
+                ...CLASSIC_BRICK_PALETTE,
                 ...BAMBU_PLA_PALETTE,
                 ...activePalette,
             ];

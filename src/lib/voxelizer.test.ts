@@ -162,3 +162,85 @@ test("CUP_REVOLVE maintains circular body radius even on merged handle rows", ()
     // Handle should be present at x=12 at midZ
     assert.equal(voxelGrid[6][midZ][12], "blue");
 });
+
+test("CHARACTER_VOXEL mode generates solid, non-hollow anatomical character volume with weapon support", () => {
+    // Model of Steve: Head (top), Torso (middle), Legs (bottom), and Sword extending to the left
+    const height = 14;
+    const width = 16;
+    const grid2D: (string | null)[][] = Array.from({ length: height }, () => Array<string | null>(width).fill(null));
+
+    // Head (y: 10..13, x: 6..11)
+    for (let y = 10; y <= 13; y++) {
+        for (let x = 6; x <= 11; x++) {
+            grid2D[y][x] = "tan";
+        }
+    }
+
+    // Torso (y: 5..9, x: 6..11)
+    for (let y = 5; y <= 9; y++) {
+        for (let x = 6; x <= 11; x++) {
+            grid2D[y][x] = "cyan";
+        }
+    }
+
+    // Sword in hand (y: 4..8, x: 1..5)
+    for (let y = 4; y <= 8; y++) {
+        for (let x = 1; x <= 5; x++) {
+            if (x === y - 3) {
+                grid2D[y][x] = "gray";
+            }
+        }
+    }
+
+    const depth = 8;
+    const voxelGrid = extrudeGridTo3DVoxels(grid2D, depth, false, "white", {
+        mode: "CHARACTER_VOXEL",
+        // even if someone accidentally passes isHollow: true, it must stay solid
+        isHollow: true,
+    });
+
+    const midZ = Math.round((depth - 1) / 2);
+    const headCenterX = 8;
+    const torsoCenterX = 8;
+
+    // Head must be 100% solid inside - NO hollow cavity or missing brain!
+    assert.equal(
+        voxelGrid[12][midZ][headCenterX],
+        "tan",
+        "Head interior must be solid, not hollowed out like a cup",
+    );
+    assert.equal(
+        voxelGrid[12][midZ - 1][headCenterX],
+        "tan",
+        "Head depth must extend solidly across multiple Z layers",
+    );
+    assert.equal(
+        voxelGrid[12][midZ + 1][headCenterX],
+        "tan",
+        "Head depth must extend solidly across multiple Z layers",
+    );
+
+    // Torso must also be solid
+    assert.equal(
+        voxelGrid[7][midZ][torsoCenterX],
+        "cyan",
+        "Torso center must be solid",
+    );
+
+    // Sword (at x: 3, y: 6) should exist at mid-depth and have thickness
+    assert.equal(
+        voxelGrid[6][midZ][3],
+        "gray",
+        "Sword pixel must exist at midZ",
+    );
+    assert.equal(
+        voxelGrid[6][midZ + 1][3],
+        "gray",
+        "Sword pixel must have solid 3D depth to be structurally 3D printable",
+    );
+
+    // Empty space outside silhouette must be null
+    assert.equal(voxelGrid[12][midZ][0], null, "Background should be null");
+    assert.equal(voxelGrid[0][midZ][0], null, "Background should be null");
+});
+

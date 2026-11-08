@@ -57,14 +57,15 @@ export interface PrinterConfig {
 }
 
 export type VolumeGenerationMode =
+    | "CHARACTER_VOXEL" // 3B Karakter & Figür (Oyun, dizi, piksel karakterler - dolu gövde & uzuvlar)
+    | "SCULPTED_ROUND"  // Yuvarlak / Organik Heykel (Dolu bombeli 3B hacim)
     | "CUP_REVOLVE"     // Kupa / Bardak (Silindirik 3B, kulplu & içi boşluklu)
-    | "SCULPTED_ROUND"  // Yuvarlak / Organik Heykel (Hacimli 3B)
-    | "BAS_RELIEF"      // 3B Rölyef / Kabartma
-    | "FLAT_EXTRUDE";   // Düz Ekstrüzyon (Klasik)
+    | "BAS_RELIEF"      // 3B Rölyef / Kabartma Tablo
+    | "FLAT_EXTRUDE";   // Düz Ekstrüzyon (Klasik blok plaka)
 
 export type PaletteType =
     | "ADAPTIVE"        // Görselden Akıllı Renkler
-    | "LEGO_OFFICIAL"   // Resmi LEGO Paleti
+    | "CLASSIC_BRICK"   // Klasik Tuğla Paleti
     | "FILAMENT_PLA";   // 3D Yazıcı Filamentleri
 
 export interface ColorCalibrationSettings {

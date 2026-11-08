@@ -109,8 +109,8 @@ export function extrudeGridTo3DVoxels(
         throw new Error("grid2D must contain rows with equal lengths.");
     }
 
-    const mode: VolumeGenerationMode = options?.mode ?? "CUP_REVOLVE";
-    const isHollow = options?.isHollow ?? true;
+    const mode: VolumeGenerationMode = options?.mode ?? "CHARACTER_VOXEL";
+    const isHollow = mode === "CUP_REVOLVE" && (options?.isHollow ?? true);
     const wallThickness = Math.max(1, options?.wallThicknessStuds ?? 1.5);
 
     const voxelWidth = addBaseplate ? width + 2 : width;
@@ -158,9 +158,9 @@ export function extrudeGridTo3DVoxels(
 
     const midZ = (depthStuds - 1) / 2;
 
-    // Precompute 2D Distance Transform for organic sculpted inflation
+    // Precompute 2D Distance Transform for organic and character sculpted inflation
     const { dist: dist2D, maxDist } =
-        mode === "SCULPTED_ROUND" || mode === "BAS_RELIEF"
+        mode === "CHARACTER_VOXEL" || mode === "SCULPTED_ROUND" || mode === "BAS_RELIEF"
             ? compute2DDistanceTransform(grid2D)
             : { dist: [], maxDist: 1 };
 
@@ -380,6 +380,30 @@ export function extrudeGridTo3DVoxels(
                     for (let z = minZ; z <= maxZ; z += 1) {
                         setVoxel(x, y, z, color);
                     }
+                }
+            }
+            continue;
+        }
+
+        if (mode === "CHARACTER_VOXEL") {
+            // 3B Karakter & Figür Hacimlendirmesi (Oyun karakterleri, figürler, maskotlar):
+            // 1. Gövde ve kafa gibi merkezi kısımlar derin ve %100 DOLU iç hacme sahip olur.
+            // 2. Kollar, bacaklar ve elde tutulan kılıç/alet gibi aksesuarlar sağlam tuğla derinliğinde (en az 2-3 stud) üretilir.
+            // 3. Kesinlikle kupa gibi delinmez, içi boşaltılmaz; her piksel zMin'den zMax'a kadar kesintisiz tuğla ile doldurulur.
+            for (let x = 0; x < width; x += 1) {
+                const color = row[x];
+                if (color === null) continue;
+
+                const d = dist2D[y][x];
+                const normD = Math.min(1, d / (maxDist * 0.7 + 0.5));
+                const depthFraction = 0.45 + 0.5 * Math.sin(normD * Math.PI * 0.5);
+                const zExtent = Math.max(1, Math.round(midZ * depthFraction));
+
+                const zMin = Math.max(0, Math.round(midZ - zExtent));
+                const zMax = Math.min(depthStuds - 1, Math.round(midZ + zExtent));
+
+                for (let z = zMin; z <= zMax; z += 1) {
+                    setVoxel(x, y, z, color);
                 }
             }
             continue;
