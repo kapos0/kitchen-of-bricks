@@ -86,7 +86,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     volumeMode: "CHARACTER_VOXEL",
     isHollow: false,
     autoRemoveBg: true,
-    targetWidthStuds: 20,
+    targetWidthStuds: 28,
     depthStuds: 16,
     addBaseplate: true,
     autoSupportFloating: false,

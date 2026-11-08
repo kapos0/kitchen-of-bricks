@@ -430,7 +430,7 @@ export async function getRecommendedTargetWidthStuds(
         const pixelArea = bounds.width * bounds.height;
         const recommended = Math.round(Math.sqrt(pixelArea) / 18);
 
-        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(16, recommended));
+        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(24, recommended));
     } finally {
         bitmap.close();
     }

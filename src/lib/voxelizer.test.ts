@@ -244,3 +244,55 @@ test("CHARACTER_VOXEL mode generates solid, non-hollow anatomical character volu
     assert.equal(voxelGrid[0][midZ][0], null, "Background should be null");
 });
 
+test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoothing and robust Z-depth", () => {
+    // 20 high x 20 wide grid: Torso in center (x: 5..14, y: 5..14), Head at top (x: 7..12, y: 15..18)
+    // Left shoulder on row 14 extends out to x: 17, but on row 15 it was cut to x: 12
+    const height = 20;
+    const width = 20;
+    const grid2D: (string | null)[][] = Array.from({ length: height }, () => Array<string | null>(width).fill(null));
+
+    // Torso: rows 5..13, columns 5..14
+    for (let y = 5; y <= 13; y++) {
+        for (let x = 5; x <= 14; x++) {
+            grid2D[y][x] = "cyan";
+        }
+    }
+    // Shoulder row 14: extends on right side to x=17
+    for (let x = 5; x <= 17; x++) {
+        grid2D[14][x] = "cyan";
+    }
+    // Head / neck: rows 15..18, columns 7..12
+    for (let y = 15; y <= 18; y++) {
+        for (let x = 7; x <= 12; x++) {
+            grid2D[y][x] = "tan";
+        }
+    }
+
+    const depth = 10;
+    const voxelGrid = extrudeGridTo3DVoxels(grid2D, depth, false, "white", {
+        mode: "CHARACTER_VOXEL",
+    });
+
+    const midZ = Math.round((depth - 1) / 2);
+
+    // Shoulder smoothing should ensure row 15 has smoothed collar/shoulder infill (e.g. x = 13..15)
+    assert.ok(
+        voxelGrid[15][midZ][13] !== null,
+        "Row 15 should have smoothed shoulder transition instead of abrupt cut",
+    );
+
+    // Measure shoulder Z-depth at row 14, x = 16:
+    // Should have at least 80% depth (>= 8 studs out of 10)
+    let shoulderZCount = 0;
+    for (let z = 0; z < depth; z++) {
+        if (voxelGrid[14][z][16] !== null) {
+            shoulderZCount++;
+        }
+    }
+    assert.ok(
+        shoulderZCount >= 8,
+        `Shoulder at x=16 must have solid Z-depth (got ${shoulderZCount} out of ${depth})`,
+    );
+});
+
+
