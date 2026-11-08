@@ -360,6 +360,30 @@ test("findNearestFilament correctly distinguishes achromatic neutrals from chrom
     // 10. Eye pupil (75, 55, 127) must map to Klasik Lacivert
     const pupil = findNearestFilament(75, 55, 127, CLASSIC_BRICK_PALETTE);
     assert.equal(pupil.id, "brick-dark-blue");
+
+    // 11. Left arm holding sword (71, 50, 38) must map to Klasik Orta Nuga, NEVER Klasik Kızıl Kahve!
+    const leftArm = findNearestFilament(71, 50, 38, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        leftArm.id,
+        "brick-medium-nougat",
+        `Left arm (71, 50, 38) must map to brick-medium-nougat, got ${leftArm.id}`,
+    );
+
+    // 12. Chest V-neck skin (55, 33, 20) must map to Klasik Orta Nuga
+    const vneck = findNearestFilament(55, 33, 20, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        vneck.id,
+        "brick-medium-nougat",
+        `Chest V-neck (55, 33, 20) must map to brick-medium-nougat, got ${vneck.id}`,
+    );
+
+    // 13. Mid sword blade (118, 119, 120) must map to Klasik Açık Gri (crisp silver blade)
+    const swordMid = findNearestFilament(118, 119, 120, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        swordMid.id,
+        "brick-light-gray",
+        `Mid sword blade (118, 119, 120) must map to brick-light-gray, got ${swordMid.id}`,
+    );
 });
 
 

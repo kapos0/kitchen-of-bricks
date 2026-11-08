@@ -260,9 +260,9 @@ export function findNearestFilament(
 
     // 1. ACHROMATIC COLORS (White, Light Gray, Dark Gray, Black)
     // Low saturation / low chroma pixels MUST NEVER match to chromatic colors like Cyan, Blue, Red, Green.
-    // Prevents sword blade (155, 155, 156), eye whites (238, 238, 239), and boot soles (114, 115, 116) from turning Cyan!
+    // Accurately balances sword blade (shiny silver Açık Gri & Beyaz highlights), dark gray shading, and black borders.
     if (sat < 0.15 || chroma < 18) {
-        if (max >= 200) {
+        if (max >= 190) {
             const white = palette.find(
                 (p) =>
                     p.id === "brick-white" ||
@@ -271,7 +271,7 @@ export function findNearestFilament(
             );
             if (white) return white;
         }
-        if (max >= 125) {
+        if (max >= 110) {
             const lightGray = palette.find(
                 (p) =>
                     p.id === "brick-light-gray" ||
@@ -280,7 +280,7 @@ export function findNearestFilament(
             );
             if (lightGray) return lightGray;
         }
-        if (max >= 55) {
+        if (max >= 50) {
             const darkGray = palette.find(
                 (p) => p.id === "brick-dark-gray" || p.id === "gray",
             );
@@ -346,12 +346,11 @@ export function findNearestFilament(
     }
 
     // 5. WARM TONES: Skin vs Hair vs Tan (15 - 48 deg, R > G and G > B)
-    // In 3D renders with directional lighting, skin in shadows has R around 90-120 (e.g. 118, 74, 49).
-    // Without this rule, shaded arm/face skin mistakenly gets classified as dark brown hair/wood bricks!
-    // Steve's arms are 100% human skin, never dark chocolate brown!
+    // In 3D renders with directional lighting, skin in shadows has R around 67-120 (arm holding sword, shaded face).
+    // Steve's arms, hands, face, and V-neck chest are 100% human skin, never dark chocolate brown!
     if (hue >= 15 && hue <= 48 && sat >= 0.15 && r > g && g > b) {
-        // Deep espresso brown hair & beard shadow (in source images: R < 72, max < 72)
-        if (r < 72 || max < 72) {
+        // Deep espresso brown hair & beard shadow (in source images: R < 54, max < 54)
+        if (r < 54 || max < 54) {
             const brown = palette.find(
                 (p) =>
                     p.id === "brick-brown" ||
@@ -367,7 +366,7 @@ export function findNearestFilament(
             );
             if (tan) return tan;
         }
-        // Human skin tone (illuminated and shaded skin on arms, face, neck)
+        // Human skin tone (illuminated and shaded skin on arms, hands, face, neck)
         const nougat =
             palette.find((p) => p.id === "brick-medium-nougat") ??
             palette.find((p) => p.id === "brick-tan");
