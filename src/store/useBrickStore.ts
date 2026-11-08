@@ -80,8 +80,8 @@ let latestPipelineRun = 0;
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
     selectedSampleId: null,
-    palette: DEFAULT_FILAMENT_PALETTE,
-    paletteType: "ADAPTIVE",
+    palette: CLASSIC_BRICK_PALETTE,
+    paletteType: "CLASSIC_BRICK",
     maxColors: 12,
     volumeMode: "CHARACTER_VOXEL",
     isHollow: false,

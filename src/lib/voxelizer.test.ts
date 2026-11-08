@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { extrudeGridTo3DVoxels } from "./voxelizer";
 import { deltaE2000, rgbToLab, findNearestFilament } from "./imageProcessor";
-import { DEFAULT_FILAMENT_PALETTE } from "@/constants/brickSpecs";
+import { DEFAULT_FILAMENT_PALETTE, CLASSIC_BRICK_PALETTE } from "@/constants/brickSpecs";
 
 test("CUP_REVOLVE mode creates a true 3D hollow cup with a handle", () => {
     // 10 layers high, 12 studs wide
@@ -294,5 +294,16 @@ test("CHARACTER_VOXEL mode balances foreshortened shoulders with anatomical smoo
         `Shoulder at x=16 must have solid Z-depth (got ${shoulderZCount} out of ${depth})`,
     );
 });
+
+test("findNearestFilament with DeltaE 2:1:1 correctly maps shaded teal/cyan to Turkuaz instead of Green", () => {
+    // Shaded cyan shirt pixels from Steve (0, 112, 112)
+    const match = findNearestFilament(0, 112, 112, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        match.id,
+        "brick-medium-azure",
+        "Shaded cyan must map to Klasik Turkuaz, never Klasik Yeşil",
+    );
+});
+
 
 

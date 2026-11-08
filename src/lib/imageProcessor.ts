@@ -92,7 +92,13 @@ export function deltaE76(lab1: LabColor, lab2: LabColor): number {
     return Math.sqrt(deltaL ** 2 + deltaA ** 2 + deltaB ** 2);
 }
 
-export function deltaE2000(lab1: LabColor, lab2: LabColor): number {
+export function deltaE2000(
+    lab1: LabColor,
+    lab2: LabColor,
+    kL = 2.0,
+    kC = 1.0,
+    kH = 1.0,
+): number {
     const [L1, a1, b1] = lab1;
     const [L2, a2, b2] = lab2;
 
@@ -163,9 +169,9 @@ export function deltaE2000(lab1: LabColor, lab2: LabColor): number {
     const SH = 1 + 0.015 * avgCPrime * T;
     const RT = -Math.sin(((2 * deltaTheta) * Math.PI) / 180) * RC;
 
-    const termL = deltaLPrime / SL;
-    const termC = deltaCPrime / SC;
-    const termH = deltaHPrime / SH;
+    const termL = deltaLPrime / (kL * SL);
+    const termC = deltaCPrime / (kC * SC);
+    const termH = deltaHPrime / (kH * SH);
 
     return Math.sqrt(
         termL ** 2 + termC ** 2 + termH ** 2 + RT * termC * termH,
@@ -462,10 +468,16 @@ export async function extractImagePalette(
             rawData = removeSolidBackground(rawData);
         }
 
-        const buckets = new Map<
-            string,
-            { totalWeight: number; rSum: number; gSum: number; bSum: number }
-        >();
+        interface ColorBucket {
+            totalWeight: number;
+            rSum: number;
+            gSum: number;
+            bSum: number;
+            maxSat: number;
+            maxSatRgb: [number, number, number];
+        }
+
+        const buckets = new Map<string, ColorBucket>();
 
         for (let offset = 0; offset < rawData.data.length; offset += 4) {
             const alpha = rawData.data[offset + 3];
@@ -483,18 +495,27 @@ export async function extractImagePalette(
 
             const key = `${r >> 3}:${g >> 3}:${b >> 3}`;
             const weight = alpha / 255;
+            const maxVal = Math.max(r, g, b);
+            const minVal = Math.min(r, g, b);
+            const sat = maxVal > 0 ? (maxVal - minVal) / maxVal : 0;
             const bucket = buckets.get(key);
             if (bucket) {
                 bucket.totalWeight += weight;
                 bucket.rSum += r * weight;
                 bucket.gSum += g * weight;
                 bucket.bSum += b * weight;
+                if (sat > bucket.maxSat) {
+                    bucket.maxSat = sat;
+                    bucket.maxSatRgb = [r, g, b];
+                }
             } else {
                 buckets.set(key, {
                     totalWeight: weight,
                     rSum: r * weight,
                     gSum: g * weight,
                     bSum: b * weight,
+                    maxSat: sat,
+                    maxSatRgb: [r, g, b],
                 });
             }
         }
@@ -502,38 +523,35 @@ export async function extractImagePalette(
         const rawCandidates = [...buckets.values()]
             .sort((a, b) => b.totalWeight - a.totalWeight)
             .map((bucket) => {
-                const r = Math.round(bucket.rSum / bucket.totalWeight);
-                const g = Math.round(bucket.gSum / bucket.totalWeight);
-                const b = Math.round(bucket.bSum / bucket.totalWeight);
+                const rgb: [number, number, number] =
+                    bucket.maxSat > 0.15
+                        ? bucket.maxSatRgb
+                        : [
+                              Math.round(bucket.rSum / bucket.totalWeight),
+                              Math.round(bucket.gSum / bucket.totalWeight),
+                              Math.round(bucket.bSum / bucket.totalWeight),
+                          ];
                 return {
-                    rgb: [r, g, b] as [number, number, number],
-                    lab: rgbToLab(r, g, b),
+                    rgb,
+                    lab: rgbToLab(rgb[0], rgb[1], rgb[2]),
                     weight: bucket.totalWeight,
                 };
             });
 
-        // Perceptually merge visually identical colors (DeltaE2000 < 7.5) to free up palette slots for true distinct colors
-        const mergedColors: Array<{ rgb: [number, number, number]; lab: LabColor; weight: number }> = [];
+        // Select distinct colors using DeltaE2000 (kL=2.0) with threshold >= 12.0
+        // Prevents muddy shadows from crowding out vibrant hues & highlights
+        const distinctColors: typeof rawCandidates = [];
         for (const candidate of rawCandidates) {
-            const existing = mergedColors.find(
-                (m) => deltaE2000(candidate.lab, m.lab) < 7.5,
+            const isClose = distinctColors.some(
+                (d) => deltaE2000(candidate.lab, d.lab, 2.0) < 12.0,
             );
-            if (existing) {
-                const totalW = existing.weight + candidate.weight;
-                existing.rgb = [
-                    Math.round((existing.rgb[0] * existing.weight + candidate.rgb[0] * candidate.weight) / totalW),
-                    Math.round((existing.rgb[1] * existing.weight + candidate.rgb[1] * candidate.weight) / totalW),
-                    Math.round((existing.rgb[2] * existing.weight + candidate.rgb[2] * candidate.weight) / totalW),
-                ];
-                existing.lab = rgbToLab(existing.rgb[0], existing.rgb[1], existing.rgb[2]);
-                existing.weight = totalW;
-            } else {
-                mergedColors.push({ ...candidate });
-                if (mergedColors.length >= maxColors * 2) break;
+            if (!isClose) {
+                distinctColors.push(candidate);
+                if (distinctColors.length >= maxColors) break;
             }
         }
 
-        const colors = mergedColors
+        const colors = distinctColors
             .sort((a, b) => b.weight - a.weight)
             .slice(0, maxColors)
             .map((c) => {
@@ -615,7 +633,16 @@ function getDominantOpaquePixel(
         }
     }
 
-    if (opaquePixels === 0 || buckets.size === 0) {
+    const totalSamplePixels =
+        (Math.min(endY, sourceHeight) - startY) *
+        (Math.min(endX, sourceWidth) - startX);
+    if (totalSamplePixels <= 0 || opaquePixels === 0 || buckets.size === 0) {
+        return [0, 0, 0, 0];
+    }
+
+    // Require at least 18% opaque coverage to avoid phantom single-pixel fringe bricks
+    const coverage = opaquePixels / totalSamplePixels;
+    if (coverage < 0.18) {
         return [0, 0, 0, 0];
     }
 

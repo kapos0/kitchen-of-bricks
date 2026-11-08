@@ -329,8 +329,8 @@ export function ControlSidebar() {
                         onChange={(e) => setPaletteType(e.target.value as PaletteType)}
                         className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
                     >
-                        <option value="ADAPTIVE">Görselden Akıllı Renkler (Önerilen)</option>
-                        <option value="CLASSIC_BRICK">Klasik Tuğla Paleti</option>
+                        <option value="CLASSIC_BRICK">Klasik Tuğla Paleti (Önerilen)</option>
+                        <option value="ADAPTIVE">Görselden Akıllı Renkler</option>
                         <option value="FILAMENT_PLA">3D Yazıcı Filamentleri (PLA)</option>
                     </select>
                 </label>
