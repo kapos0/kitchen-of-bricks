@@ -253,12 +253,87 @@ export function findNearestFilament(
         throw new Error("Cannot find a nearest filament in an empty palette.");
     }
 
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const sat = max - min;
+
+    // Rule 1: Saturated Cyan/Teal (e.g. Steve/Diamond/Turquoise shirt):
+    // Green and Blue are dominant, Red is low. In shadows, this must match Turquoise/Azure, never Black, Green, or Navy.
+    if (g > 45 && b > 45 && (g + b) > 1.9 * r) {
+        const azure = palette.find(
+            (p) =>
+                p.id === "brick-medium-azure" ||
+                p.id === "pla-cyan" ||
+                p.id === "cyan" ||
+                p.id === "light-blue",
+        );
+        if (azure) return azure;
+    }
+
+    // Rule 2: Pure Black must be truly dark AND achromatic (low saturation).
+    // Saturated shadow pixels should NOT be swallowed into pure black.
+    if (sat < 25 && max < 50) {
+        const black = palette.find(
+            (p) =>
+                p.id === "brick-black" ||
+                p.id === "pla-black" ||
+                p.id === "black",
+        );
+        if (black) return black;
+    }
+
+    // Rule 3: Skin/Tan Tones (warm hue where r > g > b):
+    // In shadows (under chin, neck, arm creases), do NOT allow warm skin to turn into dark brown hair!
+    if (r > g && g > b && r > 70 && (r - b) > 25) {
+        if (r > 175) {
+            const tan = palette.find(
+                (p) => p.id === "brick-tan" || p.id === "beige",
+            );
+            if (tan) return tan;
+        }
+        if (r > 120) {
+            const nougat = palette.find(
+                (p) => p.id === "brick-medium-nougat" || p.id === "brick-tan",
+            );
+            if (nougat) return nougat;
+        }
+        const darkTan = palette.find(
+            (p) =>
+                p.id === "brick-dark-tan" ||
+                p.id === "brick-medium-nougat",
+        );
+        if (darkTan) return darkTan;
+    }
+
+    // Rule 4: Saturated Blue (e.g. blue jeans/pants)
+    if (b > 45 && b > r * 1.3 && b > g * 1.2) {
+        const navy = palette.find(
+            (p) =>
+                p.id === "brick-dark-blue" ||
+                p.id === "brick-blue" ||
+                p.id === "pla-blue" ||
+                p.id === "navy",
+        );
+        if (navy) return navy;
+    }
+
+    // General CIE DeltaE 2:1:1 (kL=2.0) matching across the palette
     const sourceLab = rgbToLab(r, g, b);
     let nearest = palette[0];
-    let nearestDistance = deltaE2000(sourceLab, nearest.lab);
+    let nearestDistance = Infinity;
 
-    for (const filament of palette.slice(1)) {
-        const distance = deltaE2000(sourceLab, filament.lab);
+    for (const filament of palette) {
+        // If the source pixel has visible color saturation (sat > 35), do not match to achromatic black/white
+        if (
+            sat > 35 &&
+            (filament.id === "brick-black" ||
+                filament.id === "brick-white" ||
+                filament.id === "pla-black" ||
+                filament.id === "pla-white")
+        ) {
+            continue;
+        }
+        const distance = deltaE2000(sourceLab, filament.lab, 2.0);
         if (distance < nearestDistance) {
             nearest = filament;
             nearestDistance = distance;
