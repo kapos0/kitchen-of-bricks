@@ -319,7 +319,62 @@ export function findNearestFilament(
         if (azure) return azure;
     }
 
-    // 3. CIE DeltaE 2:1:1 (kL=2.0) Perceptual Color Matching
+    // 3. BLUE / DARK BLUE / NAVY HUE (205 - 260 deg) with saturation
+    // e.g. Blue pants / jeans
+    if (hue > 205 && hue <= 260 && sat >= 0.18) {
+        if (max > 130 && b > 140) {
+            const blue = palette.find(
+                (p) => p.id === "brick-blue" || p.id === "pla-blue",
+            );
+            if (blue) return blue;
+        }
+        const navy = palette.find(
+            (p) => p.id === "brick-dark-blue" || p.id === "navy",
+        );
+        if (navy) return navy;
+    }
+
+    // 4. PURPLE / INDIGO HUE (260 - 315 deg)
+    if (hue > 260 && hue <= 315 && sat >= 0.18) {
+        const purple = palette.find(
+            (p) =>
+                p.id === "brick-dark-blue" ||
+                p.id === "brick-purple" ||
+                p.id === "pla-purple",
+        );
+        if (purple) return purple;
+    }
+
+    // 5. WARM TONES: Skin vs Hair vs Tan (15 - 48 deg, R > G and G > B)
+    // In 3D renders with directional lighting, skin in shadows has R around 90-120 (e.g. 118, 74, 49).
+    // Without this rule, shaded arm/face skin mistakenly gets classified as dark brown hair/wood bricks!
+    // Steve's arms are 100% human skin, never dark chocolate brown!
+    if (hue >= 15 && hue <= 48 && sat >= 0.15 && r > g && g > b) {
+        // Deep espresso brown hair & beard shadow (in source images: R < 72, max < 72)
+        if (r < 72 || max < 72) {
+            const brown = palette.find(
+                (p) =>
+                    p.id === "brick-brown" ||
+                    p.id === "pla-brown" ||
+                    p.id === "brown",
+            );
+            if (brown) return brown;
+        }
+        // Very light skin / highlights
+        if (max >= 185 && g >= 165) {
+            const tan = palette.find(
+                (p) => p.id === "brick-tan" || p.id === "beige",
+            );
+            if (tan) return tan;
+        }
+        // Human skin tone (illuminated and shaded skin on arms, face, neck)
+        const nougat =
+            palette.find((p) => p.id === "brick-medium-nougat") ??
+            palette.find((p) => p.id === "brick-tan");
+        if (nougat) return nougat;
+    }
+
+    // 6. CIE DeltaE 2:1:1 (kL=2.0) Perceptual Color Matching
     // Accurately classifies skin tones (medium nougat, tan), pants (dark blue), hair (brown), etc.
     const sourceLab = rgbToLab(r, g, b);
     let nearest = palette[0];

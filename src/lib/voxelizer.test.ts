@@ -338,9 +338,28 @@ test("findNearestFilament correctly distinguishes achromatic neutrals from chrom
     const skin = findNearestFilament(170, 125, 85, CLASSIC_BRICK_PALETTE);
     assert.equal(skin.id, "brick-medium-nougat");
 
-    // 8. Hair / beard (80, 42, 20) must map to Klasik Kızıl Kahve
-    const hair = findNearestFilament(80, 42, 20, CLASSIC_BRICK_PALETTE);
+    // 8. Shaded arm (118, 74, 49) and (106, 66, 44) must map to Klasik Orta Nuga, NEVER Klasik Kızıl Kahve!
+    const shadedArm1 = findNearestFilament(118, 74, 49, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        shadedArm1.id,
+        "brick-medium-nougat",
+        `Shaded arm (118, 74, 49) must map to brick-medium-nougat, got ${shadedArm1.id}`,
+    );
+
+    const shadedArm2 = findNearestFilament(106, 66, 44, CLASSIC_BRICK_PALETTE);
+    assert.equal(
+        shadedArm2.id,
+        "brick-medium-nougat",
+        `Deep shaded arm (106, 66, 44) must map to brick-medium-nougat, got ${shadedArm2.id}`,
+    );
+
+    // 9. True dark brown hair (44, 27, 13) must map to Klasik Kızıl Kahve
+    const hair = findNearestFilament(44, 27, 13, CLASSIC_BRICK_PALETTE);
     assert.equal(hair.id, "brick-brown");
+
+    // 10. Eye pupil (75, 55, 127) must map to Klasik Lacivert
+    const pupil = findNearestFilament(75, 55, 127, CLASSIC_BRICK_PALETTE);
+    assert.equal(pupil.id, "brick-dark-blue");
 });
 
 
