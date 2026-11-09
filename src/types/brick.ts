@@ -74,5 +74,6 @@ export interface ColorCalibrationSettings {
     saturation: number; // -50 to 50
     temperature: number; // -50 to 50 (warm/cool)
     dithering: boolean;
+    edgeSmoothing?: boolean; // Dinamik kenar yumuşatma
     colorOverrides: Record<string, string>; // originalColorId -> newColorId
 }

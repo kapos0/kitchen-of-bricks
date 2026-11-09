@@ -661,6 +661,12 @@ export function InteractiveManual3D() {
             </div>
         ) : (
             <Canvas
+                gl={{
+                    antialias: true,
+                    alpha: true,
+                    powerPreference: "high-performance",
+                }}
+                dpr={[1, 2]}
                 camera={{
                     position: [0, 140, 420],
                     fov: 38,

@@ -58,6 +58,7 @@ interface BrickStore {
     setMaxColors: (maxColors: number) => void;
     setAutoRemoveBg: (autoRemoveBg: boolean) => void;
     setTargetWidthStuds: (targetWidthStuds: number) => void;
+    optimizeModelDimensions: () => Promise<void>;
     setDepthStuds: (depthStuds: number) => void;
     setAddBaseplate: (addBaseplate: boolean) => void;
     setAutoSupportFloating: (autoSupportFloating: boolean) => void;
@@ -102,6 +103,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         saturation: 0,
         temperature: 0,
         dithering: false,
+        edgeSmoothing: true,
         colorOverrides: {},
     },
     layers: [],
@@ -187,6 +189,22 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             set({ targetWidthStuds });
         }
     },
+    optimizeModelDimensions: async () => {
+        const { sourceFile, autoRemoveBg } = get();
+        if (!sourceFile) {
+            set({ targetWidthStuds: 28 });
+            return;
+        }
+        try {
+            const recommended = await getRecommendedTargetWidthStuds(
+                sourceFile,
+                autoRemoveBg,
+            );
+            set({ targetWidthStuds: recommended });
+        } catch {
+            set({ targetWidthStuds: 28 });
+        }
+    },
     setDepthStuds: (depthStuds) =>
         set({
             depthStuds: clamp(
@@ -235,6 +253,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 saturation: 0,
                 temperature: 0,
                 dithering: false,
+                edgeSmoothing: true,
                 colorOverrides: {},
             },
         }),

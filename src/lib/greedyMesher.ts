@@ -19,8 +19,8 @@ function getPartVariants(): Array<{
     widthStuds: number;
     depthStuds: number;
 }> {
-    return BRICK_CATALOG.flatMap((part) => {
-        const variants = [
+    const variants = BRICK_CATALOG.flatMap((part) => {
+        const list = [
             {
                 partId: part.id,
                 widthStuds: part.widthStuds,
@@ -29,15 +29,20 @@ function getPartVariants(): Array<{
         ];
 
         if (part.widthStuds !== part.depthStuds) {
-            variants.push({
+            list.push({
                 partId: part.id,
                 widthStuds: part.depthStuds,
                 depthStuds: part.widthStuds,
             });
         }
 
-        return variants;
+        return list;
     });
+
+    // Sort by descending area so greedy mesher evaluates largest bricks (2x4, 2x3, 2x2, 1x4) first
+    return variants.sort(
+        (a, b) => b.widthStuds * b.depthStuds - a.widthStuds * a.depthStuds,
+    );
 }
 
 function validateGrid(voxelGrid: VoxelGrid): {
@@ -143,16 +148,22 @@ function findBestCandidate(
 
         const area = variant.widthStuds * variant.depthStuds;
         const bridgedBricksCount = lowerUids.size;
+
+        // Structural consolidation:
+        // Base score scales heavily with area (* 100) to ensure large structural bricks
+        // (2x4, 2x3, 2x2, 1x4) are always favored over fragmenting into tiny 1x2 or 1x1 pieces.
+        const baseScore = area * 100;
         const bridgeBonus =
-            bridgedBricksCount > 1 ? bridgedBricksCount * 10 + area * 2 : 0;
+            bridgedBricksCount > 1 ? bridgedBricksCount * 15 : 0;
+        const depthBonus = variant.depthStuds > 1 ? 25 : 0;
         const orientationPriority =
             prefersHorizontal === variant.widthStuds > variant.depthStuds
-                ? 1
+                ? 10
                 : 0;
         const supported = y === 0 || supportedStudCount > 0;
         const candidate: Candidate = {
             ...variant,
-            score: area + bridgeBonus,
+            score: baseScore + bridgeBonus + depthBonus + orientationPriority,
             orientationPriority,
             area,
             bridgedBricksCount,
@@ -163,12 +174,10 @@ function findBestCandidate(
             bestCandidate === null ||
             candidate.score > bestCandidate.score ||
             (candidate.score === bestCandidate.score &&
-                candidate.orientationPriority >
-                    bestCandidate.orientationPriority) ||
+                candidate.area > bestCandidate.area) ||
             (candidate.score === bestCandidate.score &&
-                candidate.orientationPriority ===
-                    bestCandidate.orientationPriority &&
-                candidate.area > bestCandidate.area)
+                candidate.orientationPriority >
+                    bestCandidate.orientationPriority)
         ) {
             bestCandidate = candidate;
         }

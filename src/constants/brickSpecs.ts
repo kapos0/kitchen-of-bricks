@@ -91,6 +91,7 @@ export const DEFAULT_CALIBRATION = {
     saturation: 0,
     temperature: 0,
     dithering: false,
+    edgeSmoothing: true,
     colorOverrides: {},
 } as const;
 

@@ -560,15 +560,44 @@ export async function getRecommendedTargetWidthStuds(
         validateImageDimensions(bitmap.width, bitmap.height);
         const source = createCanvas(bitmap.width, bitmap.height);
         source.context.drawImage(bitmap, 0, 0);
-        let rawData = source.context.getImageData(0, 0, bitmap.width, bitmap.height);
+        let rawData = source.context.getImageData(
+            0,
+            0,
+            bitmap.width,
+            bitmap.height,
+        );
         if (autoRemoveBg) {
             rawData = removeSolidBackground(rawData);
         }
         const bounds = trimTransparentBounds(rawData);
-        const pixelArea = bounds.width * bounds.height;
-        const recommended = Math.round(Math.sqrt(pixelArea) / 18);
+        const aspectRatio = bounds.width / Math.max(1, bounds.height);
 
-        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(24, recommended));
+        // Optimal build target: between 24 and 36 studs wide.
+        // Prevents step count explosion on high-res camera photos or large digital art (e.g. 416 steps on simple flower images).
+        let recommended: number;
+        if (aspectRatio < 0.65) {
+            // Very tall/vertical subject (e.g., tall flower stem, tower, standing figure)
+            recommended = 24;
+        } else if (aspectRatio < 0.9) {
+            // Moderately vertical (e.g., character portrait like Steve) -> 28 studs (sweet spot)
+            recommended = 28;
+        } else if (aspectRatio <= 1.35) {
+            // Square / near-square subject (e.g., flower blossom head, icon, bust) -> 28 studs
+            recommended = 28;
+        } else if (aspectRatio <= 1.8) {
+            // Moderately wide landscape/vehicle -> 32 studs
+            recommended = 32;
+        } else {
+            // Wide panoramic banner -> 36 studs
+            recommended = 36;
+        }
+
+        // If the source image is tiny native pixel art (e.g., 16-24px sprite), respect its native width
+        if (bounds.width < recommended && bounds.width >= 12) {
+            recommended = bounds.width;
+        }
+
+        return Math.min(STUD_GRID_LIMITS.MAX_WIDTH, Math.max(16, recommended));
     } finally {
         bitmap.close();
     }
@@ -710,12 +739,60 @@ export async function extractImagePalette(
     }
 }
 
+export function applyDynamicEdgeSmoothing(
+    grid2D: (string | null)[][],
+    width: number,
+    height: number,
+): (string | null)[][] {
+    const smoothed = grid2D.map((row) => [...row]);
+
+    for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+            const current = grid2D[y][x];
+
+            const north = y > 0 ? grid2D[y - 1][x] : null;
+            const south = y < height - 1 ? grid2D[y + 1][x] : null;
+            const west = x > 0 ? grid2D[y][x - 1] : null;
+            const east = x < width - 1 ? grid2D[y][x + 1] : null;
+
+            const solidNeighbors = [north, south, west, east].filter(
+                (n) => n !== null,
+            );
+
+            // 1. Remove isolated single-stud floating specks (0 orthogonal solid neighbors)
+            if (current !== null && solidNeighbors.length === 0) {
+                smoothed[y][x] = null;
+                continue;
+            }
+
+            // 2. Fill single-cell isolated notches/holes inside solid bodies (3 or 4 neighbors of same color)
+            if (current === null && solidNeighbors.length >= 3) {
+                const colorCounts = new Map<string, number>();
+                for (const col of solidNeighbors) {
+                    if (col) {
+                        colorCounts.set(col, (colorCounts.get(col) ?? 0) + 1);
+                    }
+                }
+                for (const [col, count] of colorCounts) {
+                    if (count >= 3) {
+                        smoothed[y][x] = col;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return smoothed;
+}
+
 function getDominantOpaquePixel(
     imageData: ImageData,
     targetX: number,
     targetY: number,
     targetWidth: number,
     targetHeight: number,
+    enableEdgeSmoothing = true,
 ): [number, number, number, number] {
     const sourceWidth = imageData.width;
     const sourceHeight = imageData.height;
@@ -729,6 +806,14 @@ function getDominantOpaquePixel(
         startY + 1,
         Math.ceil(((targetY + 1) * sourceHeight) / targetHeight),
     );
+
+    const centerX = (startX + endX) / 2;
+    const centerY = (startY + endY) / 2;
+    const radiusSq = Math.max(
+        1,
+        ((endX - startX) ** 2 + (endY - startY) ** 2) / 4,
+    );
+
     const buckets = new Map<
         string,
         { weight: number; red: number; green: number; blue: number }
@@ -746,7 +831,16 @@ function getDominantOpaquePixel(
             const green = imageData.data[offset + 1];
             const blue = imageData.data[offset + 2];
             const key = `${red >> 3}:${green >> 3}:${blue >> 3}`;
-            const weight = pixelAlpha;
+
+            // Dinamik Kenar Yumuşatma: Hücre merkezine yakın piksellere ağırlık vererek dış kenar halelenmesini ve merdivenleşmeyi önler
+            let weight = pixelAlpha;
+            if (enableEdgeSmoothing) {
+                const distSq = (x - centerX) ** 2 + (y - centerY) ** 2;
+                const spatialWeight =
+                    0.5 + 0.5 * Math.exp(-distSq / (2 * radiusSq));
+                weight *= spatialWeight;
+            }
+
             const bucket = buckets.get(key);
             if (bucket) {
                 bucket.weight += weight;
@@ -902,6 +996,8 @@ export async function processImageToStudGrid(
             isOpaque: boolean;
         }
 
+        const edgeSmoothing = calibration?.edgeSmoothing ?? true;
+
         const cellGrid: SampledCell[][] = [];
         for (let gridY = 0; gridY < targetHeightStuds; gridY += 1) {
             const sourceY = targetHeightStuds - 1 - gridY;
@@ -914,6 +1010,7 @@ export async function processImageToStudGrid(
                     sourceY,
                     targetWidthStuds,
                     targetHeightStuds,
+                    edgeSmoothing,
                 );
                 if (alpha < alphaThreshold) {
                     rowCells.push({ r: 0, g: 0, b: 0, isOpaque: false });
@@ -1010,8 +1107,16 @@ export async function processImageToStudGrid(
             }
         }
 
+        const finalGrid = edgeSmoothing
+            ? applyDynamicEdgeSmoothing(
+                  grid2D,
+                  targetWidthStuds,
+                  targetHeightStuds,
+              )
+            : grid2D;
+
         return {
-            grid2D,
+            grid2D: finalGrid,
             width: targetWidthStuds,
             height: targetHeightStuds,
         };

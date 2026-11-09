@@ -45,6 +45,9 @@ export function ControlSidebar() {
     const setTargetWidthStuds = useBrickStore(
         (state) => state.setTargetWidthStuds,
     );
+    const optimizeModelDimensions = useBrickStore(
+        (state) => state.optimizeModelDimensions,
+    );
     const setDepthStuds = useBrickStore((state) => state.setDepthStuds);
     const setAddBaseplate = useBrickStore((state) => state.setAddBaseplate);
     const setAutoSupportFloating = useBrickStore(
@@ -369,20 +372,74 @@ export function ControlSidebar() {
                     Ölçüler ve Baskı Ayarları
                 </span>
 
-                <label className="flex flex-col gap-1 text-xs text-slate-600">
-                    Genişlik: {targetWidthStuds} stud
+                <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-slate-700">
+                            Genişlik: <span className="font-semibold text-blue-600">{targetWidthStuds} stud</span>
+                        </label>
+                        <button
+                            type="button"
+                            onClick={() => void optimizeModelDimensions()}
+                            className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 transition hover:bg-blue-100"
+                            title="Yüksek çözünürlüklü fotoğraflarda aşırı adım sayısını önler, ideal masaüstü tuğla ölçeğine optimize eder"
+                        >
+                            ⚡ Akıllı Optimize Et
+                        </button>
+                    </div>
+
                     <input
                         type="number"
                         min="8"
                         max={STUD_GRID_LIMITS.MAX_WIDTH}
                         step="1"
                         value={targetWidthStuds}
-                        className="rounded border border-slate-300 px-2 py-1 text-xs"
+                        className="w-full rounded border border-slate-300 px-2.5 py-1 text-xs"
                         onChange={(event) =>
                             setTargetWidthStuds(Number(event.target.value))
                         }
                     />
-                </label>
+
+                    {/* Quick presets for balanced step count */}
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                        <span className="text-[10px] text-slate-400">Önayar:</span>
+                        <button
+                            type="button"
+                            onClick={() => setTargetWidthStuds(24)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                targetWidthStuds === 24
+                                    ? "bg-slate-800 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                        >
+                            24 (Kompakt)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setTargetWidthStuds(28)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                targetWidthStuds === 28
+                                    ? "bg-slate-800 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                        >
+                            28 (Dengeli)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setTargetWidthStuds(36)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                targetWidthStuds === 36
+                                    ? "bg-slate-800 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                        >
+                            36 (Detaylı)
+                        </button>
+                    </div>
+                    <p className="text-[10px] leading-tight text-slate-400">
+                        HD/4K görsellerde adım patlamasını önlemek için 24-32 stud önerilir.
+                    </p>
+                </div>
 
                 <label className="flex flex-col gap-1 text-xs text-slate-600">
                     Derinlik (Z Ekseni): {depthStuds} stud

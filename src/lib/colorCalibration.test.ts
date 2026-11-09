@@ -76,3 +76,30 @@ test("Color Calibration: Color Temperature (Warmth)", () => {
     assert.ok(coolR < 128, "Cool temp decreases red");
     assert.ok(coolB > 128, "Cool temp increases blue");
 });
+
+test("Dynamic Edge Smoothing: Removes noise specks and fills single-cell contour notches", async () => {
+    const { applyDynamicEdgeSmoothing } = await import("./imageProcessor.js");
+
+    // 5x5 grid with:
+    // - an isolated speck at (0, 0)
+    // - a 3x3 solid block from x: 1..3, y: 1..3 with a notch at (2, 2)
+    const grid: (string | null)[][] = [
+        ["blue", null, null, null, null],
+        [null, "red", "red", "red", null],
+        [null, "red", null, "red", null],
+        [null, "red", "red", "red", null],
+        [null, null, null, null, null],
+    ];
+
+    const smoothed = applyDynamicEdgeSmoothing(grid, 5, 5);
+
+    // Isolated speck at (0, 0) should be removed
+    assert.equal(smoothed[0][0], null, "Single floating speck should be pruned");
+
+    // Single notch at (2, 2) surrounded by red on all 4 sides should be filled with red
+    assert.equal(smoothed[2][2], "red", "Contour notch surrounded by red should be smoothed");
+
+    // Solid blocks should remain intact
+    assert.equal(smoothed[1][1], "red");
+    assert.equal(smoothed[3][3], "red");
+});

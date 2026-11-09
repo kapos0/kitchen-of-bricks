@@ -106,6 +106,90 @@ export function ColorCalibrationSection() {
 
             {isOpen && (
                 <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs">
+                    {/* Auto Calibration & Quick Presets */}
+                    <div className="space-y-1.5 border-b border-slate-200 pb-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                Hızlı Ön Ayarlar
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCalibration({
+                                        brightness: 2,
+                                        contrast: 14,
+                                        saturation: 16,
+                                        temperature: 0,
+                                        edgeSmoothing: true,
+                                    })
+                                }
+                                className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs transition hover:bg-blue-700"
+                                title="Kontrast, doygunluk ve kenar yumuşatmayı otomatik optimize eder"
+                            >
+                                <span>✨</span>
+                                <span>Otomatik İyileştir</span>
+                            </button>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 pt-0.5">
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCalibration({
+                                        brightness: 0,
+                                        contrast: 16,
+                                        saturation: 22,
+                                        temperature: 0,
+                                    })
+                                }
+                                className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 transition hover:border-blue-400 hover:text-blue-600"
+                            >
+                                🌈 Canlı
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCalibration({
+                                        brightness: 4,
+                                        contrast: 20,
+                                        saturation: 6,
+                                        temperature: 0,
+                                    })
+                                }
+                                className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 transition hover:border-blue-400 hover:text-blue-600"
+                            >
+                                🔍 Net
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCalibration({
+                                        brightness: 2,
+                                        contrast: 8,
+                                        saturation: 12,
+                                        temperature: 16,
+                                    })
+                                }
+                                className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 transition hover:border-blue-400 hover:text-blue-600"
+                            >
+                                ☀️ Sıcak
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCalibration({
+                                        brightness: 4,
+                                        contrast: 10,
+                                        saturation: -6,
+                                        temperature: -14,
+                                    })
+                                }
+                                className="rounded border border-slate-200 bg-white px-1 py-1 text-[10px] font-medium text-slate-700 transition hover:border-blue-400 hover:text-blue-600"
+                            >
+                                ❄️ Soğuk
+                            </button>
+                        </div>
+                    </div>
+
                     {/* Brightness Slider */}
                     <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] text-slate-600">
@@ -206,25 +290,48 @@ export function ColorCalibrationSection() {
                         />
                     </div>
 
-                    {/* Floyd-Steinberg Dithering Toggle */}
-                    <label className="flex items-start justify-between gap-2 pt-1 text-[11px] text-slate-700">
-                        <div>
-                            <span className="font-semibold">
-                                Dithering (Hata Dağıtımı)
-                            </span>
-                            <p className="text-[10px] text-slate-500">
-                                Gradyanları yumuşatarak renk bantlaşmasını önler.
-                            </p>
-                        </div>
-                        <input
-                            type="checkbox"
-                            checked={calibration.dithering}
-                            onChange={(e) =>
-                                setCalibration({ dithering: e.target.checked })
-                            }
-                            className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
-                        />
-                    </label>
+                    {/* Dynamic Edge Smoothing & Dithering Toggles */}
+                    <div className="space-y-2 border-t border-slate-200 pt-2">
+                        <label className="flex items-start justify-between gap-2 text-[11px] text-slate-700 cursor-pointer">
+                            <div>
+                                <span className="font-semibold text-blue-700">
+                                    ✨ Dinamik Kenar Yumuşatma
+                                </span>
+                                <p className="text-[10px] text-slate-500">
+                                    Merdivenleşmeyi ve pürüzleri gidererek temiz silüet ve düzgün hatlar oluşturur.
+                                </p>
+                            </div>
+                            <input
+                                type="checkbox"
+                                checked={calibration.edgeSmoothing ?? true}
+                                onChange={(e) =>
+                                    setCalibration({
+                                        edgeSmoothing: e.target.checked,
+                                    })
+                                }
+                                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+                            />
+                        </label>
+
+                        <label className="flex items-start justify-between gap-2 text-[11px] text-slate-700 cursor-pointer">
+                            <div>
+                                <span className="font-semibold">
+                                    Dithering (Hata Dağıtımı)
+                                </span>
+                                <p className="text-[10px] text-slate-500">
+                                    Gradyanları yumuşatarak renk bantlaşmasını önler.
+                                </p>
+                            </div>
+                            <input
+                                type="checkbox"
+                                checked={calibration.dithering}
+                                onChange={(e) =>
+                                    setCalibration({ dithering: e.target.checked })
+                                }
+                                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+                            />
+                        </label>
+                    </div>
 
                     {/* Color Remapping Swatch List */}
                     <div className="border-t border-slate-200 pt-2.5">
