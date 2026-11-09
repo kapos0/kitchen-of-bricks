@@ -19,16 +19,13 @@ export function rgbToLab(r: number, g: number, b: number): LabColor {
     const green = linearize(g);
     const blue = linearize(b);
 
-    const x = (red * 0.4124564 + green * 0.3575761 + blue * 0.1804375) / 0.95047;
+    const x =
+        (red * 0.4124564 + green * 0.3575761 + blue * 0.1804375) / 0.95047;
     const y = red * 0.2126729 + green * 0.7151522 + blue * 0.072175;
-    const z =
-        (red * 0.0193339 + green * 0.119192 + blue * 0.9503041) /
-        1.08883;
+    const z = (red * 0.0193339 + green * 0.119192 + blue * 0.9503041) / 1.08883;
 
     const pivot = (value: number): number =>
-        value > 0.008856
-            ? Math.cbrt(value)
-            : 7.787 * value + 16 / 116;
+        value > 0.008856 ? Math.cbrt(value) : 7.787 * value + 16 / 116;
 
     const xPivot = pivot(x);
     const yPivot = pivot(y);
@@ -48,8 +45,7 @@ function describeRgb(r: number, g: number, b: number): string {
     const saturation =
         maximum === minimum
             ? 0
-            : (maximum - minimum) /
-              (255 - Math.abs(2 * lightness - 1) * 255);
+            : (maximum - minimum) / (255 - Math.abs(2 * lightness - 1) * 255);
 
     if (saturation < 0.12) {
         if (lightness < 0.15) return "Siyah";
@@ -154,28 +150,24 @@ export function deltaE2000(
     const T =
         1 -
         0.17 * Math.cos(((avgHPrime - 30) * Math.PI) / 180) +
-        0.24 * Math.cos(((2 * avgHPrime) * Math.PI) / 180) +
+        0.24 * Math.cos((2 * avgHPrime * Math.PI) / 180) +
         0.32 * Math.cos(((3 * avgHPrime + 6) * Math.PI) / 180) -
         0.2 * Math.cos(((4 * avgHPrime - 63) * Math.PI) / 180);
 
-    const deltaTheta =
-        30 * Math.exp(-(((avgHPrime - 275) / 25) ** 2));
+    const deltaTheta = 30 * Math.exp(-(((avgHPrime - 275) / 25) ** 2));
     const RC = 2 * Math.sqrt(avgCPrime ** 7 / (avgCPrime ** 7 + 25 ** 7));
     const SL =
         1 +
-        (0.015 * (avgLPrime - 50) ** 2) /
-            Math.sqrt(20 + (avgLPrime - 50) ** 2);
+        (0.015 * (avgLPrime - 50) ** 2) / Math.sqrt(20 + (avgLPrime - 50) ** 2);
     const SC = 1 + 0.045 * avgCPrime;
     const SH = 1 + 0.015 * avgCPrime * T;
-    const RT = -Math.sin(((2 * deltaTheta) * Math.PI) / 180) * RC;
+    const RT = -Math.sin((2 * deltaTheta * Math.PI) / 180) * RC;
 
     const termL = deltaLPrime / (kL * SL);
     const termC = deltaCPrime / (kC * SC);
     const termH = deltaHPrime / (kH * SH);
 
-    return Math.sqrt(
-        termL ** 2 + termC ** 2 + termH ** 2 + RT * termC * termH,
-    );
+    return Math.sqrt(termL ** 2 + termC ** 2 + termH ** 2 + RT * termC * termH);
 }
 
 export function applyColorCalibration(
@@ -224,7 +216,7 @@ export function applyColorCalibration(
 
     // 3. Saturation (-50 to +50: -50=monochrome/grayscale, 0=neutral, +50=2x saturated)
     if (saturation !== 0) {
-        const gray = 0.2989 * curR + 0.5870 * curG + 0.1140 * curB;
+        const gray = 0.2989 * curR + 0.587 * curG + 0.114 * curB;
         const sFactor = 1 + saturation / 50;
         curR = gray + sFactor * (curR - gray);
         curG = gray + sFactor * (curG - gray);
@@ -308,7 +300,7 @@ export function findNearestFilament(
         }
     }
 
-    if (hue >= 155 && hue <= 205 && sat >= 0.20) {
+    if (hue >= 155 && hue <= 205 && sat >= 0.2) {
         const azure = palette.find(
             (p) =>
                 p.id === "brick-medium-azure" ||
@@ -347,7 +339,7 @@ export function findNearestFilament(
 
     // 5. WARM TONES: Skin vs Hair vs Tan (15 - 48 deg, R > G and G > B)
     // In 3D renders with directional lighting, skin in shadows has R around 67-120 (arm holding sword, shaded face).
-    // Steve's arms, hands, face, and V-neck chest are 100% human skin, never dark chocolate brown!
+
     if (hue >= 15 && hue <= 48 && sat >= 0.15 && r > g && g > b) {
         // Deep espresso brown hair & beard shadow (in source images: R < 54, max < 54)
         if (r < 54 || max < 54) {
@@ -382,7 +374,7 @@ export function findNearestFilament(
     for (const filament of palette) {
         // If the source pixel has visible color saturation (sat >= 0.20), avoid achromatic black/white
         if (
-            sat >= 0.20 &&
+            sat >= 0.2 &&
             (filament.id === "brick-black" ||
                 filament.id === "brick-white" ||
                 filament.id === "pla-black" ||
@@ -883,7 +875,10 @@ function getDominantOpaquePixel(
     ];
 }
 
-function createCanvas(width: number, height: number): {
+function createCanvas(
+    width: number,
+    height: number,
+): {
     canvas: Canvas;
     context: CanvasContext;
 } {
@@ -952,7 +947,9 @@ export async function processImageToStudGrid(
         alphaThreshold < 0 ||
         alphaThreshold > 255
     ) {
-        throw new RangeError("alphaThreshold must be an integer from 0 to 255.");
+        throw new RangeError(
+            "alphaThreshold must be an integer from 0 to 255.",
+        );
     }
     if (palette.length === 0) {
         throw new Error("Cannot process an image with an empty palette.");
@@ -962,7 +959,10 @@ export async function processImageToStudGrid(
     const sourceBitmap = await createImageBitmap(file);
     try {
         validateImageDimensions(sourceBitmap.width, sourceBitmap.height);
-        const sourceCanvas = createCanvas(sourceBitmap.width, sourceBitmap.height);
+        const sourceCanvas = createCanvas(
+            sourceBitmap.width,
+            sourceBitmap.height,
+        );
         sourceCanvas.context.drawImage(sourceBitmap, 0, 0);
         let sourceImageData = sourceCanvas.context.getImageData(
             0,
@@ -978,7 +978,9 @@ export async function processImageToStudGrid(
             alphaThreshold,
         );
         if (trimmedImageData.width < 1 || trimmedImageData.height < 1) {
-            throw new Error("Görselde geçerli bir nesne veya opak piksel bulunamadı.");
+            throw new Error(
+                "Görselde geçerli bir nesne veya opak piksel bulunamadı.",
+            );
         }
         const targetHeightStuds = Math.max(
             1,
@@ -1021,7 +1023,12 @@ export async function processImageToStudGrid(
                         blue,
                         calibration,
                     );
-                    rowCells.push({ r: calR, g: calG, b: calB, isOpaque: true });
+                    rowCells.push({
+                        r: calR,
+                        g: calG,
+                        b: calB,
+                        isOpaque: true,
+                    });
                 }
             }
             cellGrid.push(rowCells);
@@ -1040,9 +1047,18 @@ export async function processImageToStudGrid(
                         continue;
                     }
 
-                    const clampedR = Math.min(255, Math.max(0, Math.round(cell.r)));
-                    const clampedG = Math.min(255, Math.max(0, Math.round(cell.g)));
-                    const clampedB = Math.min(255, Math.max(0, Math.round(cell.b)));
+                    const clampedR = Math.min(
+                        255,
+                        Math.max(0, Math.round(cell.r)),
+                    );
+                    const clampedG = Math.min(
+                        255,
+                        Math.max(0, Math.round(cell.g)),
+                    );
+                    const clampedB = Math.min(
+                        255,
+                        Math.max(0, Math.round(cell.b)),
+                    );
 
                     const nearestFilament = findNearestFilament(
                         clampedR,
@@ -1059,7 +1075,11 @@ export async function processImageToStudGrid(
                     const errG = cell.g - nearestFilament.rgb[1];
                     const errB = cell.b - nearestFilament.rgb[2];
 
-                    const distribute = (dx: number, dy: number, weight: number) => {
+                    const distribute = (
+                        dx: number,
+                        dy: number,
+                        weight: number,
+                    ) => {
                         const nx = x + dx;
                         const ny = y + dy;
                         if (
