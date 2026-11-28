@@ -34,7 +34,3 @@ Platform-specific commands are also available:
 pnpm electron:build:linux
 pnpm electron:build:win
 ```
-
-### ideas
-
-- integration of ai for better models like imrpove with ai button, for images
