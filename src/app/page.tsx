@@ -6,7 +6,7 @@ import { AiEnhanceBar } from "@/components/AiEnhanceBar";
 import { ControlSidebar } from "@/components/ControlSidebar";
 import { InteractiveManual3D } from "@/components/InteractiveManual3D";
 import { PrintPlatesView } from "@/components/PrintPlatesView";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useBrickStore } from "@/store/useBrickStore";
 
 const tabs = [
@@ -23,7 +23,48 @@ export default function Home() {
     const bom = useBrickStore((state) => state.bom);
     const isProcessing = useBrickStore((state) => state.isProcessing);
     const processingError = useBrickStore((state) => state.processingError);
-    const modelRevision = useBrickStore((state) => state.modelRevision);
+
+    const sourceFile = useBrickStore((state) => state.sourceFile);
+    const targetWidthStuds = useBrickStore((state) => state.targetWidthStuds);
+    const depthStuds = useBrickStore((state) => state.depthStuds);
+    const volumeMode = useBrickStore((state) => state.volumeMode);
+    const isHollow = useBrickStore((state) => state.isHollow);
+    const paletteType = useBrickStore((state) => state.paletteType);
+    const maxColors = useBrickStore((state) => state.maxColors);
+    const autoRemoveBg = useBrickStore((state) => state.autoRemoveBg);
+    const addBaseplate = useBrickStore((state) => state.addBaseplate);
+    const autoSupportFloating = useBrickStore(
+        (state) => state.autoSupportFloating,
+    );
+    const calibration = useBrickStore((state) => state.calibration);
+    const loadSampleModel = useBrickStore((state) => state.loadSampleModel);
+    const runPipeline = useBrickStore((state) => state.runPipeline);
+
+    // Keep initial sample load & 3D pipeline reactive even when sidebar is hidden in fullscreen
+    useEffect(() => {
+        if (!sourceFile) {
+            void loadSampleModel("coffee-mug");
+        }
+    }, [loadSampleModel, sourceFile]);
+
+    useEffect(() => {
+        if (sourceFile) {
+            void runPipeline();
+        }
+    }, [
+        sourceFile,
+        targetWidthStuds,
+        depthStuds,
+        volumeMode,
+        isHollow,
+        paletteType,
+        maxColors,
+        autoRemoveBg,
+        addBaseplate,
+        autoSupportFloating,
+        calibration,
+        runPipeline,
+    ]);
 
     return (
         <main
@@ -142,7 +183,7 @@ export default function Home() {
                                 </div>
                             )}
                             <div className="min-h-0 flex-1">
-                                <InteractiveManual3D key={modelRevision} />
+                                <InteractiveManual3D />
                             </div>
                         </>
                     )}

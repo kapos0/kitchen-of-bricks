@@ -139,27 +139,34 @@ export interface CameraAction {
 
 function CameraController({
     cameraPreset,
+    modelRevision,
     targetY,
     cameraDistance,
     controlsRef,
     cameraAction,
 }: {
     cameraPreset: CameraPreset;
+    modelRevision: number;
     targetY: number;
     cameraDistance: number;
     controlsRef: React.RefObject<OrbitControlsImpl | null>;
     cameraAction: CameraAction | null;
 }) {
     const prevPresetRef = useRef<CameraPreset | null>(null);
+    const prevRevisionRef = useRef<number | null>(null);
 
-    // Initial positioning and user-triggered angle preset change
+    // Initial positioning, model change framing, and user-triggered angle preset change
     useEffect(() => {
         const controls = controlsRef.current;
         if (!controls || !controls.object) return;
         const cam = controls.object;
 
-        if (prevPresetRef.current !== cameraPreset) {
+        if (
+            prevPresetRef.current !== cameraPreset ||
+            prevRevisionRef.current !== modelRevision
+        ) {
             prevPresetRef.current = cameraPreset;
+            prevRevisionRef.current = modelRevision;
             controls.target.set(0, targetY, 0);
 
             if (cameraPreset === "ISO") {
@@ -177,7 +184,7 @@ function CameraController({
             }
             controls.update();
         }
-    }, [cameraPreset, cameraDistance, targetY, controlsRef]);
+    }, [cameraPreset, modelRevision, cameraDistance, targetY, controlsRef]);
 
     // Handle interactive D-pad pan, zoom, layer focus, and reset
     useEffect(() => {
@@ -235,6 +242,7 @@ function CameraController({
 function BuildScene({
     layers,
     palette,
+    modelRevision,
     currentStepLayer,
     studToleranceMm,
     placedBrickIds,
@@ -248,6 +256,7 @@ function BuildScene({
 }: {
     layers: BuildLayer[];
     palette: FilamentColor[];
+    modelRevision: number;
     currentStepLayer: number;
     studToleranceMm: number;
     placedBrickIds: Set<string>;
@@ -401,6 +410,7 @@ function BuildScene({
 
             <CameraController
                 cameraPreset={cameraPreset}
+                modelRevision={modelRevision}
                 targetY={targetY}
                 cameraDistance={cameraDistance}
                 controlsRef={controlsRef}
@@ -497,6 +507,7 @@ function getModelColorSummary(layers: BuildLayer[], palette: FilamentColor[]) {
 export function InteractiveManual3D() {
     const layers = useBrickStore((state) => state.layers);
     const palette = useBrickStore((state) => state.palette);
+    const modelRevision = useBrickStore((state) => state.modelRevision);
     const currentStepLayer = useBrickStore((state) => state.currentStepLayer);
     const studToleranceMm = useBrickStore(
         (state) => state.printerConfig.studToleranceMm,
@@ -516,9 +527,16 @@ export function InteractiveManual3D() {
     const [webglContextLost, setWebglContextLost] = useState(false);
     const [rendererCanvas, setRendererCanvas] =
         useState<HTMLCanvasElement | null>(null);
-    const [placedBricksByLayer, setPlacedBricksByLayer] = useState<
-        Record<number, Set<string>>
-    >({});
+    const [placedState, setPlacedState] = useState<{
+        revision: number;
+        byLayer: Record<number, Set<string>>;
+    }>({ revision: 0, byLayer: {} });
+
+    const placedBricksByLayer = useMemo(
+        () =>
+            placedState.revision === modelRevision ? placedState.byLayer : {},
+        [placedState, modelRevision],
+    );
 
     const currentLayer = layers[currentStepLayer];
 
@@ -599,20 +617,32 @@ export function InteractiveManual3D() {
             );
         });
         if (!brick) return;
-        setPlacedBricksByLayer((current) => ({
-            ...current,
-            [currentStepLayer]: new Set(
-                current[currentStepLayer] ?? new Set<string>(),
-            ).add(brick.uid),
-        }));
+        setPlacedState((current) => {
+            const base =
+                current.revision === modelRevision ? current.byLayer : {};
+            const nextLayerSet = new Set(
+                base[currentStepLayer] ?? new Set<string>(),
+            );
+            nextLayerSet.add(brick.uid);
+            return {
+                revision: modelRevision,
+                byLayer: {
+                    ...base,
+                    [currentStepLayer]: nextLayerSet,
+                },
+            };
+        });
     };
 
     const placeAllInCurrentLayer = () => {
         if (!currentLayer) return;
         const allIds = new Set(currentLayer.bricks.map((b) => b.uid));
-        setPlacedBricksByLayer((prev) => ({
-            ...prev,
-            [currentStepLayer]: allIds,
+        setPlacedState((current) => ({
+            revision: modelRevision,
+            byLayer: {
+                ...(current.revision === modelRevision ? current.byLayer : {}),
+                [currentStepLayer]: allIds,
+            },
         }));
     };
 
@@ -699,6 +729,7 @@ export function InteractiveManual3D() {
                 <BuildScene
                     layers={layers}
                     palette={palette}
+                    modelRevision={modelRevision}
                     currentStepLayer={currentStepLayer}
                     studToleranceMm={studToleranceMm}
                     placedBrickIds={placedBrickIds}

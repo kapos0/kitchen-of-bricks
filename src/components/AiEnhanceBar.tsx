@@ -12,7 +12,10 @@ import {
     X,
 } from "lucide-react";
 import { useBrickStore } from "@/store/useBrickStore";
-import type { AiEnhanceStyle } from "@/lib/aiEnhanceHelper";
+import {
+    AI_STYLE_LABELS,
+    type AiEnhanceStyle,
+} from "@/lib/aiEnhanceHelper";
 
 export function AiEnhanceBar() {
     const sourceFile = useBrickStore((state) => state.sourceFile);
@@ -27,11 +30,14 @@ export function AiEnhanceBar() {
         (state) => state.aiEnhancedPreviewUrl,
     );
     const aiEnhanceStyle = useBrickStore((state) => state.aiEnhanceStyle);
+    const appliedAiStyle = useBrickStore((state) => state.appliedAiStyle);
+    const aiStyleCache = useBrickStore((state) => state.aiStyleCache);
     const isAiEnhancing = useBrickStore((state) => state.isAiEnhancing);
     const aiEnhanceError = useBrickStore((state) => state.aiEnhanceError);
 
     const setAiEnhanceStyle = useBrickStore((state) => state.setAiEnhanceStyle);
     const enhanceWithAi = useBrickStore((state) => state.enhanceWithAi);
+    const cancelAiEnhance = useBrickStore((state) => state.cancelAiEnhance);
     const revertToOriginalImage = useBrickStore(
         (state) => state.revertToOriginalImage,
     );
@@ -71,10 +77,17 @@ export function AiEnhanceBar() {
         Boolean(sourceFile) && selectedSampleId === null;
     const isVisible =
         isUserUploadedPhoto &&
-        ((layers.length > 0 && !isProcessing) || isAiEnhancing);
+        (layers.length > 0 || isAiEnhancing || isAiEnhanced);
     if (!isVisible) {
         return null;
     }
+
+    const selectedStyleLabel = AI_STYLE_LABELS[aiEnhanceStyle];
+    const appliedStyleLabel = appliedAiStyle
+        ? AI_STYLE_LABELS[appliedAiStyle]
+        : null;
+    const isDifferentStyleSelected =
+        isAiEnhanced && appliedAiStyle !== aiEnhanceStyle;
 
     return (
         <>
@@ -114,23 +127,25 @@ export function AiEnhanceBar() {
                             <div className="flex items-center gap-1.5">
                                 <span className="text-xs font-bold text-slate-900">
                                     {isAiEnhancing
-                                        ? "AI orijinal görseli blok karakter tarzında yeniden çiziyor..."
+                                        ? `AI görseli ${selectedStyleLabel} tarzında yeniden çiziyor...`
                                         : isAiEnhanced
                                           ? "AI ile Blok Karakter Olarak İyileştirildi"
                                           : "Gerçek yüz veya karmaşık görsel mi?"}
                                 </span>
-                                {isAiEnhanced && !isAiEnhancing && (
+                                {isAiEnhanced && !isAiEnhancing && appliedStyleLabel && (
                                     <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                        AI Aktif
+                                        {appliedStyleLabel}
                                     </span>
                                 )}
                             </div>
                             <p className="truncate text-[11px] text-slate-600">
                                 {isAiEnhancing
                                     ? "Yeni çizim hazır olunca 3B brick modeli otomatik güncellenecek."
-                                    : isAiEnhanced
-                                      ? "Orijinal fotoğrafınız korundu; istediğinizde yeniden çizebilir veya orijinale dönebilirsiniz."
-                                      : "Fotoğrafını AI ile az renkli, tatlı Minecraft Voxel veya Lego tarzında baştan çizip çok daha temiz bir 3B model elde et."}
+                                    : isDifferentStyleSelected
+                                      ? `${selectedStyleLabel} stilini görmek için sağdaki çizim butonuna basın.`
+                                      : isAiEnhanced
+                                        ? "Orijinal fotoğrafınız korundu; başka bir stil deneyebilir veya orijinale dönebilirsiniz."
+                                        : "Fotoğrafını AI ile az renkli, tatlı Minecraft Voxel veya Lego tarzında baştan çizip çok daha temiz bir 3B model elde et."}
                             </p>
                         </div>
                     </div>
@@ -147,38 +162,53 @@ export function AiEnhanceBar() {
                             }
                             className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 shadow-xs focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                         >
-                            <option value="minecraft">Minecraft Voxel</option>
-                            <option value="lego">Lego Tarzı</option>
-                            <option value="chibi-voxel">Sevimli Voxel Figür</option>
+                            <option value="minecraft">
+                                Minecraft Voxel{aiStyleCache.minecraft ? " ✓" : ""}
+                            </option>
+                            <option value="lego">
+                                Lego Tarzı{aiStyleCache.lego ? " ✓" : ""}
+                            </option>
+                            <option value="chibi-voxel">
+                                Sevimli Voxel Figür{aiStyleCache["chibi-voxel"] ? " ✓" : ""}
+                            </option>
                         </select>
 
-                        {isAiEnhanced && aiEnhancedPreviewUrl && (
+                        {isAiEnhanced && aiEnhancedPreviewUrl && !isAiEnhancing && (
                             <button
                                 type="button"
                                 onClick={() => setShowCompareModal(true)}
-                                disabled={isAiEnhancing}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-50"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50"
                             >
                                 <Eye className="h-3.5 w-3.5" />
                                 <span>Karşılaştır</span>
                             </button>
                         )}
 
-                        {isAiEnhanced && (
+                        {isAiEnhanced && !isAiEnhancing && (
                             <button
                                 type="button"
                                 onClick={() => revertToOriginalImage()}
-                                disabled={isAiEnhancing}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-800"
                             >
                                 <RotateCcw className="h-3.5 w-3.5" />
                                 <span>Orijinale Dön</span>
                             </button>
                         )}
 
+                        {isAiEnhancing && (
+                            <button
+                                type="button"
+                                onClick={() => cancelAiEnhance()}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-semibold text-rose-700 shadow-xs transition hover:bg-rose-50"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                                <span>İptal</span>
+                            </button>
+                        )}
+
                         <button
                             type="button"
-                            onClick={() => void enhanceWithAi()}
+                            onClick={() => void enhanceWithAi(true)}
                             disabled={isAiEnhancing || isProcessing}
                             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-indigo-400"
                         >
@@ -186,6 +216,11 @@ export function AiEnhanceBar() {
                                 <>
                                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                     <span>AI Çiziyor...</span>
+                                </>
+                            ) : isDifferentStyleSelected ? (
+                                <>
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <span>{selectedStyleLabel} ile Çiz</span>
                                 </>
                             ) : isAiEnhanced ? (
                                 <>

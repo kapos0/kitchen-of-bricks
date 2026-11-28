@@ -182,6 +182,117 @@ export function buildBrickRedrawPrompt(style: AiEnhanceStyle): string {
     ].join("\n");
 }
 
+export const AI_STYLE_LABELS: Record<AiEnhanceStyle, string> = {
+    minecraft: "Minecraft Voxel",
+    lego: "Lego Tarzı",
+    "chibi-voxel": "Sevimli Voxel",
+};
+
+const MAX_AI_UPLOAD_EDGE_PX = 1024;
+
+export async function prepareImageForAiUpload(file: File): Promise<{
+    uploadBlob: Blob;
+    uploadFilename: string;
+    aspectRatio: AiAspectRatio;
+}> {
+    if (
+        typeof createImageBitmap !== "function" ||
+        (typeof OffscreenCanvas === "undefined" &&
+            typeof document === "undefined")
+    ) {
+        return {
+            uploadBlob: file,
+            uploadFilename: file.name || "photo.png",
+            aspectRatio: "1:1",
+        };
+    }
+
+    let bitmap: ImageBitmap | null = null;
+    try {
+        bitmap = await createImageBitmap(file);
+        const aspectRatio = pickAspectRatioForDimensions(
+            bitmap.width,
+            bitmap.height,
+        );
+        const maxEdge = Math.max(bitmap.width, bitmap.height);
+
+        // If already compact and reasonably sized, send as-is
+        if (maxEdge <= MAX_AI_UPLOAD_EDGE_PX && file.size <= 1_500_000) {
+            return {
+                uploadBlob: file,
+                uploadFilename: file.name || "photo.png",
+                aspectRatio,
+            };
+        }
+
+        const scale = Math.min(1, MAX_AI_UPLOAD_EDGE_PX / maxEdge);
+        const targetWidth = Math.max(1, Math.round(bitmap.width * scale));
+        const targetHeight = Math.max(1, Math.round(bitmap.height * scale));
+
+        if (typeof OffscreenCanvas !== "undefined") {
+            const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+                ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+                const resizedBlob = await canvas.convertToBlob({
+                    type: "image/png",
+                });
+                if (resizedBlob.size > 0 && resizedBlob.size < file.size) {
+                    const cleanName = (file.name || "photo").replace(
+                        /\.[^.]+$/,
+                        "",
+                    );
+                    return {
+                        uploadBlob: resizedBlob,
+                        uploadFilename: `${cleanName}.png`,
+                        aspectRatio,
+                    };
+                }
+            }
+        } else if (typeof document !== "undefined") {
+            const canvas = document.createElement("canvas");
+            canvas.width = targetWidth;
+            canvas.height = targetHeight;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+                ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+                const resizedBlob = await new Promise<Blob | null>((resolve) =>
+                    canvas.toBlob(resolve, "image/png"),
+                );
+                if (
+                    resizedBlob &&
+                    resizedBlob.size > 0 &&
+                    resizedBlob.size < file.size
+                ) {
+                    const cleanName = (file.name || "photo").replace(
+                        /\.[^.]+$/,
+                        "",
+                    );
+                    return {
+                        uploadBlob: resizedBlob,
+                        uploadFilename: `${cleanName}.png`,
+                        aspectRatio,
+                    };
+                }
+            }
+        }
+
+        return {
+            uploadBlob: file,
+            uploadFilename: file.name || "photo.png",
+            aspectRatio,
+        };
+    } catch {
+        return {
+            uploadBlob: file,
+            uploadFilename: file.name || "photo.png",
+            aspectRatio: "1:1",
+        };
+    } finally {
+        bitmap?.close();
+    }
+}
+
 export function dataUrlToFile(dataUrl: string, fileName: string): File {
     const commaIndex = dataUrl.indexOf(",");
     if (commaIndex === -1) {

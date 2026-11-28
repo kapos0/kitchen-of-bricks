@@ -16,7 +16,7 @@ import {
 } from "@/lib/imageProcessor";
 import {
     dataUrlToFile,
-    pickAspectRatioForDimensions,
+    prepareImageForAiUpload,
     type AiEnhanceStyle,
 } from "@/lib/aiEnhanceHelper";
 import { SAMPLE_MODELS } from "@/lib/sampleModels";
@@ -58,6 +58,10 @@ interface BrickStore {
     isAiEnhanced: boolean;
     aiEnhancedPreviewUrl: string | null;
     aiEnhanceStyle: AiEnhanceStyle;
+    appliedAiStyle: AiEnhanceStyle | null;
+    aiStyleCache: Partial<
+        Record<AiEnhanceStyle, { file: File; previewUrl: string }>
+    >;
     isAiEnhancing: boolean;
     aiEnhanceError: string | null;
 
@@ -82,7 +86,8 @@ interface BrickStore {
         activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST",
     ) => void;
     setAiEnhanceStyle: (style: AiEnhanceStyle) => void;
-    enhanceWithAi: () => Promise<void>;
+    enhanceWithAi: (forceRedraw?: boolean) => Promise<void>;
+    cancelAiEnhance: () => void;
     revertToOriginalImage: () => void;
     clearAiEnhanceError: () => void;
     runPipeline: () => Promise<void>;
@@ -91,8 +96,18 @@ interface BrickStore {
 const clamp = (value: number, minimum: number, maximum: number): number =>
     Math.min(maximum, Math.max(minimum, value));
 
+const AI_FETCH_TIMEOUT_MS = 65_000;
+
 let latestPipelineRun = 0;
 let latestAiEnhanceRun = 0;
+let activeAiAbortController: AbortController | null = null;
+
+function abortActiveAiRequest(): void {
+    if (activeAiAbortController) {
+        activeAiAbortController.abort();
+        activeAiAbortController = null;
+    }
+}
 
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
@@ -133,6 +148,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     isAiEnhanced: false,
     aiEnhancedPreviewUrl: null,
     aiEnhanceStyle: "minecraft",
+    appliedAiStyle: null,
+    aiStyleCache: {},
     isAiEnhancing: false,
     aiEnhanceError: null,
 
@@ -143,6 +160,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         const nextMode = currentMode === "CUP_REVOLVE" ? "CHARACTER_VOXEL" : currentMode;
         latestPipelineRun += 1;
         latestAiEnhanceRun += 1;
+        abortActiveAiRequest();
         set({
             sourceFile,
             originalSourceFile: sourceFile,
@@ -151,6 +169,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             isHollow: false,
             isAiEnhanced: false,
             aiEnhancedPreviewUrl: null,
+            appliedAiStyle: null,
+            aiStyleCache: {},
             isAiEnhancing: false,
             aiEnhanceError: null,
         });
@@ -188,11 +208,14 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
 
         try {
             latestAiEnhanceRun += 1;
+            abortActiveAiRequest();
             set({
                 isProcessing: true,
                 selectedSampleId: sampleId,
                 isAiEnhanced: false,
                 aiEnhancedPreviewUrl: null,
+                appliedAiStyle: null,
+                aiStyleCache: {},
                 isAiEnhancing: false,
                 aiEnhanceError: null,
             });
@@ -306,52 +329,116 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             ),
         }),
     setActiveTab: (activeTab) => set({ activeTab }),
-    setAiEnhanceStyle: (aiEnhanceStyle) => set({ aiEnhanceStyle }),
+    setAiEnhanceStyle: (aiEnhanceStyle) => {
+        const cached = get().aiStyleCache[aiEnhanceStyle];
+        if (cached && !get().isAiEnhancing) {
+            const { targetWidthStuds } = get();
+            const nextWidth =
+                targetWidthStuds < 20 || targetWidthStuds > 30
+                    ? 24
+                    : targetWidthStuds;
+            set({
+                aiEnhanceStyle,
+                appliedAiStyle: aiEnhanceStyle,
+                sourceFile: cached.file,
+                isAiEnhanced: true,
+                aiEnhancedPreviewUrl: cached.previewUrl,
+                aiEnhanceError: null,
+                autoRemoveBg: true,
+                volumeMode: "CHARACTER_VOXEL",
+                isHollow: false,
+                targetWidthStuds: nextWidth,
+                depthStuds: Math.max(
+                    10,
+                    Math.min(14, Math.round(nextWidth * 0.5)),
+                ),
+            });
+            return;
+        }
+        set({ aiEnhanceStyle, aiEnhanceError: null });
+    },
     clearAiEnhanceError: () => set({ aiEnhanceError: null }),
 
-    revertToOriginalImage: () => {
-        const { originalSourceFile } = get();
-        if (!originalSourceFile) return;
+    cancelAiEnhance: () => {
         latestAiEnhanceRun += 1;
+        abortActiveAiRequest();
         set({
-            sourceFile: originalSourceFile,
-            isAiEnhanced: false,
-            aiEnhancedPreviewUrl: null,
             isAiEnhancing: false,
             aiEnhanceError: null,
         });
     },
 
-    enhanceWithAi: async () => {
-        const { originalSourceFile, sourceFile, aiEnhanceStyle, targetWidthStuds } =
-            get();
+    revertToOriginalImage: () => {
+        const { originalSourceFile } = get();
+        if (!originalSourceFile) return;
+        latestAiEnhanceRun += 1;
+        abortActiveAiRequest();
+        set({
+            sourceFile: originalSourceFile,
+            isAiEnhanced: false,
+            aiEnhancedPreviewUrl: null,
+            appliedAiStyle: null,
+            isAiEnhancing: false,
+            aiEnhanceError: null,
+        });
+    },
+
+    enhanceWithAi: async (forceRedraw = true) => {
+        const {
+            originalSourceFile,
+            sourceFile,
+            aiEnhanceStyle,
+            aiStyleCache,
+            targetWidthStuds,
+            isAiEnhancing,
+        } = get();
+        if (isAiEnhancing) return;
+
         const baseFile = originalSourceFile ?? sourceFile;
         if (!baseFile) return;
 
+        if (!forceRedraw && aiStyleCache[aiEnhanceStyle]) {
+            const cached = aiStyleCache[aiEnhanceStyle]!;
+            set({
+                sourceFile: cached.file,
+                originalSourceFile: baseFile,
+                isAiEnhanced: true,
+                appliedAiStyle: aiEnhanceStyle,
+                aiEnhancedPreviewUrl: cached.previewUrl,
+                aiEnhanceError: null,
+            });
+            return;
+        }
+
         const enhanceRunId = ++latestAiEnhanceRun;
+        abortActiveAiRequest();
+        const controller = new AbortController();
+        activeAiAbortController = controller;
+        let didTimeout = false;
+        const timeoutId = window.setTimeout(() => {
+            didTimeout = true;
+            controller.abort();
+        }, AI_FETCH_TIMEOUT_MS);
+
         set({ isAiEnhancing: true, aiEnhanceError: null });
 
         try {
-            let aspectRatio = "1:1";
-            try {
-                const bitmap = await createImageBitmap(baseFile);
-                aspectRatio = pickAspectRatioForDimensions(
-                    bitmap.width,
-                    bitmap.height,
-                );
-                bitmap.close();
-            } catch {
-                aspectRatio = "1:1";
+            const { uploadBlob, uploadFilename, aspectRatio } =
+                await prepareImageForAiUpload(baseFile);
+
+            if (enhanceRunId !== latestAiEnhanceRun || controller.signal.aborted) {
+                return;
             }
 
             const formData = new FormData();
-            formData.append("image", baseFile);
+            formData.append("image", uploadBlob, uploadFilename);
             formData.append("style", aiEnhanceStyle);
             formData.append("aspectRatio", aspectRatio);
 
             const response = await fetch("/api/ai-enhance", {
                 method: "POST",
                 body: formData,
+                signal: controller.signal,
             });
 
             const payload = (await response.json().catch(() => null)) as {
@@ -379,28 +466,51 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                     ? 24
                     : targetWidthStuds;
 
-            set({
+            set((state) => ({
                 sourceFile: enhancedFile,
                 originalSourceFile: baseFile,
                 isAiEnhanced: true,
-                aiEnhancedPreviewUrl: payload.imageDataUrl,
+                appliedAiStyle: aiEnhanceStyle,
+                aiEnhancedPreviewUrl: payload.imageDataUrl!,
+                aiStyleCache: {
+                    ...state.aiStyleCache,
+                    [aiEnhanceStyle]: {
+                        file: enhancedFile,
+                        previewUrl: payload.imageDataUrl!,
+                    },
+                },
                 isAiEnhancing: false,
                 aiEnhanceError: null,
                 autoRemoveBg: true,
                 volumeMode: "CHARACTER_VOXEL",
                 isHollow: false,
                 targetWidthStuds: nextWidth,
-                depthStuds: Math.max(10, Math.min(14, Math.round(nextWidth * 0.5))),
-            });
+                depthStuds: Math.max(
+                    10,
+                    Math.min(14, Math.round(nextWidth * 0.5)),
+                ),
+            }));
         } catch (error) {
             if (enhanceRunId !== latestAiEnhanceRun) return;
+            const isAbortError =
+                error instanceof Error && error.name === "AbortError";
+            if (isAbortError && !didTimeout) {
+                set({ isAiEnhancing: false });
+                return;
+            }
             set({
                 isAiEnhancing: false,
-                aiEnhanceError:
-                    error instanceof Error
-                        ? error.message
-                        : "AI iyileştirme sırasında bir hata oluştu.",
+                aiEnhanceError: didTimeout
+                    ? "AI servisi yanıt vermekte gecikti (zaman aşımı). Lütfen tekrar deneyin."
+                    : error instanceof Error
+                      ? error.message
+                      : "AI iyileştirme sırasında bir hata oluştu.",
             });
+        } finally {
+            window.clearTimeout(timeoutId);
+            if (activeAiAbortController === controller) {
+                activeAiAbortController = null;
+            }
         }
     },
 

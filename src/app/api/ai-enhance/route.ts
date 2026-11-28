@@ -9,13 +9,59 @@ import {
 import { getGeminiServerClient } from "@/lib/geminiServer";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 const AI_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
+const AI_REQUEST_TIMEOUT_MS = 45_000;
 const SAFE_OUTPUT_MIME_TYPES = new Set([
     "image/png",
     "image/jpeg",
     "image/webp",
 ]);
+
+class AiTimeoutError extends Error {
+    constructor() {
+        super("AI_REQUEST_TIMEOUT");
+        this.name = "AiTimeoutError";
+    }
+}
+
+async function withTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+): Promise<T> {
+    if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timerId = setTimeout(() => {
+            reject(new AiTimeoutError());
+        }, timeoutMs);
+
+        if (signal) {
+            onAbort = () => {
+                reject(new DOMException("Aborted", "AbortError"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+        }
+    });
+
+    try {
+        return await Promise.race([promise, timeoutPromise]);
+    } finally {
+        if (timerId !== undefined) {
+            clearTimeout(timerId);
+        }
+        if (signal && onAbort) {
+            signal.removeEventListener("abort", onAbort);
+        }
+    }
+}
 
 interface UpstreamErrorInfo {
     status: number;
@@ -30,6 +76,29 @@ function classifyGeminiError(error: unknown): UpstreamErrorInfo {
         typeof (error as { status?: unknown })?.status === "number"
             ? (error as { status: number }).status
             : undefined;
+
+    if (
+        error instanceof AiTimeoutError ||
+        rawMessage === "AI_REQUEST_TIMEOUT"
+    ) {
+        return {
+            status: 504,
+            message:
+                "AI servisi yanıt vermekte gecikti (zaman aşımı). Lütfen tekrar deneyin.",
+            retryable: false,
+        };
+    }
+
+    if (
+        (error instanceof Error && error.name === "AbortError") ||
+        rawMessage === "Aborted"
+    ) {
+        return {
+            status: 499,
+            message: "AI görsel isteği iptal edildi.",
+            retryable: false,
+        };
+    }
 
     if (rawMessage === "GEMINI_API_KEY_MISSING") {
         return {
@@ -167,33 +236,41 @@ export async function POST(request: NextRequest) {
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                response = await ai.models.generateContent({
-                    model: AI_IMAGE_MODEL,
-                    contents: {
-                        parts: [
-                            {
-                                inlineData: {
-                                    data: base64Image,
-                                    mimeType: validation.mimeType,
+                response = await withTimeout(
+                    ai.models.generateContent({
+                        model: AI_IMAGE_MODEL,
+                        contents: {
+                            parts: [
+                                {
+                                    inlineData: {
+                                        data: base64Image,
+                                        mimeType: validation.mimeType,
+                                    },
                                 },
-                            },
-                            {
-                                text: prompt,
-                            },
-                        ],
-                    },
-                    config: {
-                        imageConfig: {
-                            aspectRatio,
+                                {
+                                    text: prompt,
+                                },
+                            ],
                         },
-                    },
-                });
+                        config: {
+                            imageConfig: {
+                                aspectRatio,
+                            },
+                        },
+                    }),
+                    AI_REQUEST_TIMEOUT_MS,
+                    request.signal,
+                );
                 lastError = null;
                 break;
             } catch (err) {
                 lastError = err;
                 const classified = classifyGeminiError(err);
-                if (!classified.retryable || attempt === 1) {
+                if (
+                    !classified.retryable ||
+                    attempt === 1 ||
+                    request.signal.aborted
+                ) {
                     throw err;
                 }
                 await new Promise((resolve) =>
@@ -206,7 +283,8 @@ export async function POST(request: NextRequest) {
             throw lastError ?? new Error("Empty response from image model");
         }
 
-        const parts = response.candidates?.[0]?.content?.parts ?? [];
+        const primaryCandidate = response.candidates?.[0];
+        const parts = primaryCandidate?.content?.parts ?? [];
         let outputBase64: string | null = null;
         let outputMime = "image/png";
 
@@ -224,11 +302,19 @@ export async function POST(request: NextRequest) {
         }
 
         if (!outputBase64) {
+            const finishReason = String(primaryCandidate?.finishReason ?? "");
+            const safetyBlocked =
+                finishReason === "SAFETY" ||
+                finishReason === "IMAGE_SAFETY" ||
+                finishReason === "PROHIBITED_CONTENT" ||
+                finishReason === "BLOCKLIST";
             return NextResponse.json(
                 {
-                    error: "AI modeli yeni bir görsel üretemedi. Lütfen farklı bir görselle tekrar deneyin.",
+                    error: safetyBlocked
+                        ? "AI güvenlik filtresi bu görsel için çizim üretemedi. Farklı bir stil veya fotoğraf deneyebilirsiniz."
+                        : "AI modeli bu denemede görsel döndüremedi. Lütfen tekrar deneyin.",
                 },
-                { status: 502 },
+                { status: safetyBlocked ? 422 : 502 },
             );
         }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
     Box,
     ChevronDown,
@@ -72,7 +72,6 @@ export function ControlSidebar() {
     const studToleranceMm = useBrickStore(
         (state) => state.printerConfig.studToleranceMm,
     );
-    const calibration = useBrickStore((state) => state.calibration);
     const isProcessing = useBrickStore((state) => state.isProcessing);
 
     const setSourceFile = useBrickStore((state) => state.setSourceFile);
@@ -93,33 +92,6 @@ export function ControlSidebar() {
     const setPrinterTolerance = useBrickStore(
         (state) => state.setPrinterTolerance,
     );
-    const runPipeline = useBrickStore((state) => state.runPipeline);
-
-    // Auto-load the 3D Mug sample on first open if no file is chosen
-    useEffect(() => {
-        if (!sourceFile) {
-            void loadSampleModel("coffee-mug");
-        }
-    }, [loadSampleModel, sourceFile]);
-
-    useEffect(() => {
-        if (sourceFile) {
-            void runPipeline();
-        }
-    }, [
-        sourceFile,
-        targetWidthStuds,
-        depthStuds,
-        volumeMode,
-        isHollow,
-        paletteType,
-        maxColors,
-        autoRemoveBg,
-        addBaseplate,
-        autoSupportFloating,
-        calibration,
-        runPipeline,
-    ]);
 
     const selectFile = useCallback(
         (file: File | undefined) => {
@@ -185,9 +157,10 @@ export function ControlSidebar() {
                         type="file"
                         accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                         className="hidden"
-                        onChange={(event) =>
-                            selectFile(event.target.files?.[0])
-                        }
+                        onChange={(event) => {
+                            selectFile(event.target.files?.[0]);
+                            event.target.value = "";
+                        }}
                     />
                     <ImageUp className="h-5 w-5 text-blue-600" />
                     <span className="mt-1.5 block max-w-full truncate text-xs font-bold text-slate-800">
