@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { Printer } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { packBOMIntoPlates, type PrintPlate } from "@/lib/platePacker";
 import {
@@ -112,16 +114,30 @@ export function PrintPlatesView({ plates: providedPlates }: PrintPlatesViewProps
 
     return (
         <section className="space-y-6 pb-2">
-            <button
-                type="button"
-                onClick={downloadCalibration}
-                className="w-full rounded-xl bg-amber-500 px-5 py-4 text-left font-semibold text-amber-950 shadow transition hover:bg-amber-400"
-            >
-                Önce Kalibrasyon Çiftini İndir
-                <span className="mt-1 block text-sm font-normal">
-                    2x 2x2 test STL&apos;i
-                </span>
-            </button>
+            <div className="grid gap-3 md:grid-cols-2">
+                <button
+                    type="button"
+                    onClick={downloadCalibration}
+                    className="w-full rounded-xl bg-amber-500 px-5 py-4 text-left font-semibold text-amber-950 shadow transition hover:bg-amber-400"
+                >
+                    Önce Kalibrasyon Çiftini İndir
+                    <span className="mt-1 block text-sm font-normal">
+                        2x 2x2 test STL&apos;i
+                    </span>
+                </button>
+                <Link
+                    href="/stl-preview"
+                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-900 bg-slate-900 px-5 py-4 text-left font-semibold text-white shadow transition hover:bg-slate-800"
+                >
+                    <div>
+                        STL Yazıcı Tablasında Önizle
+                        <span className="mt-1 block text-sm font-normal text-slate-300">
+                            İndirdiğin .stl dosyalarını yazıcı tablasında kontrol et
+                        </span>
+                    </div>
+                    <Printer className="h-6 w-6 shrink-0 text-amber-400" />
+                </Link>
+            </div>
 
             {plates.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
