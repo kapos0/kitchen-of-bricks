@@ -18,7 +18,7 @@ function mergePlateParts(
             part.widthStuds,
             part.depthStuds,
             studToleranceMm,
-        ).clone();
+        );
         const widthMm =
             part.widthStuds * PHYSICAL_SPECS.STUD_PITCH_MM -
             PHYSICAL_SPECS.INTER_BRICK_CLEARANCE_MM;

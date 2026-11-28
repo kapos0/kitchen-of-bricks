@@ -108,12 +108,37 @@ export async function POST(request: NextRequest) {
             );
         }
 
+        const contentLengthHeader = request.headers.get("content-length");
+        if (contentLengthHeader) {
+            const declaredLength = Number(contentLengthHeader);
+            // Allow up to 256 KB overhead for multipart boundaries and form fields
+            const maxMultipartBytes =
+                IMAGE_LIMITS.MAX_FILE_SIZE_BYTES + 256 * 1024;
+            if (Number.isFinite(declaredLength) && declaredLength > maxMultipartBytes) {
+                return NextResponse.json(
+                    {
+                        error: `Görsel dosyası en fazla ${Math.round(IMAGE_LIMITS.MAX_FILE_SIZE_BYTES / (1024 * 1024))} MB olabilir.`,
+                    },
+                    { status: 413 },
+                );
+            }
+        }
+
         const formData = await request.formData();
         const uploaded = formData.get("image");
         if (!(uploaded instanceof File)) {
             return NextResponse.json(
                 { error: "Lütfen iyileştirmek için bir görsel dosyası gönderin." },
                 { status: 400 },
+            );
+        }
+
+        if (uploaded.size > IMAGE_LIMITS.MAX_FILE_SIZE_BYTES) {
+            return NextResponse.json(
+                {
+                    error: `Görsel dosyası en fazla ${Math.round(IMAGE_LIMITS.MAX_FILE_SIZE_BYTES / (1024 * 1024))} MB olabilir.`,
+                },
+                { status: 413 },
             );
         }
 

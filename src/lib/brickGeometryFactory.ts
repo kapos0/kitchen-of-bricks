@@ -7,6 +7,7 @@ const COUPLING_TUBE_DIAMETER_MM = 6.51;
 const HOLLOW_HEIGHT_MM = 8.0;
 const CYLINDER_SEGMENTS = 24;
 
+const MAX_GEOMETRY_CACHE_ENTRIES = 64;
 const geometryCache = new Map<string, THREE.BufferGeometry>();
 
 function createBox(
@@ -151,7 +152,11 @@ function createBrickGeometry(
     return mergedGeometry;
 }
 
-export function createPrintableBrickGeometry(
+/**
+ * Returns a shared, read-only cached BufferGeometry for WebGL rendering.
+ * Callers must NOT mutate or dispose the returned geometry.
+ */
+export function getSharedBrickGeometry(
     widthStuds: number,
     depthStuds: number,
     studToleranceMm: number,
@@ -178,7 +183,10 @@ export function createPrintableBrickGeometry(
     const cacheKey = `${widthStuds}x${depthStuds}:${studToleranceMm}`;
     const cachedGeometry = geometryCache.get(cacheKey);
     if (cachedGeometry) {
-        return cachedGeometry.clone();
+        // Refresh insertion order for LRU eviction
+        geometryCache.delete(cacheKey);
+        geometryCache.set(cacheKey, cachedGeometry);
+        return cachedGeometry;
     }
 
     const geometry = createBrickGeometry(
@@ -187,5 +195,31 @@ export function createPrintableBrickGeometry(
         studToleranceMm,
     );
     geometryCache.set(cacheKey, geometry);
-    return geometry.clone();
+
+    if (geometryCache.size > MAX_GEOMETRY_CACHE_ENTRIES) {
+        const oldestKey = geometryCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            const oldestGeometry = geometryCache.get(oldestKey);
+            geometryCache.delete(oldestKey);
+            oldestGeometry?.dispose();
+        }
+    }
+
+    return geometry;
+}
+
+/**
+ * Returns a mutable clone of a brick geometry (for STL transforms/merging).
+ * Callers are responsible for calling `.dispose()` on the returned geometry.
+ */
+export function createPrintableBrickGeometry(
+    widthStuds: number,
+    depthStuds: number,
+    studToleranceMm: number,
+): THREE.BufferGeometry {
+    return getSharedBrickGeometry(
+        widthStuds,
+        depthStuds,
+        studToleranceMm,
+    ).clone();
 }

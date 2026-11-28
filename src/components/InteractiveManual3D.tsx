@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import {
@@ -22,7 +22,7 @@ import {
     ZoomOut,
 } from "lucide-react";
 import { PHYSICAL_SPECS } from "@/constants/brickSpecs";
-import { createPrintableBrickGeometry } from "@/lib/brickGeometryFactory";
+import { getSharedBrickGeometry } from "@/lib/brickGeometryFactory";
 import {
     analyzeLayerIntegrity,
     type LayerIntegrityReport,
@@ -49,7 +49,7 @@ type CameraPreset = "ISO" | "TOP" | "FRONT" | "SIDE";
 
 const EMPTY_BRICK_SET = new Set<string>();
 
-function BrickMesh({
+const BrickMesh = memo(function BrickMesh({
     brick,
     color,
     highlighted,
@@ -62,7 +62,7 @@ function BrickMesh({
     const meshRef = useRef<THREE.Mesh>(null);
     const geometry = useMemo(
         () =>
-            createPrintableBrickGeometry(
+            getSharedBrickGeometry(
                 brick.widthStuds,
                 brick.depthStuds,
                 studToleranceMm,
@@ -122,7 +122,7 @@ function BrickMesh({
             )}
         </mesh>
     );
-}
+});
 
 export interface CameraAction {
     type:
@@ -260,22 +260,24 @@ function BuildScene({
     cameraAction: CameraAction | null;
 }) {
     const controlsRef = useRef<OrbitControlsImpl>(null);
-    const paletteById = new Map(
-        palette.map((filament) => [filament.id, filament.hex]),
+    const paletteById = useMemo(
+        () => new Map(palette.map((filament) => [filament.id, filament.hex])),
+        [palette],
     );
 
-    const maxWidth = Math.max(
-        1,
-        ...layers.flatMap((layer) =>
-            layer.bricks.map((brick) => brick.x + brick.widthStuds),
-        ),
-    );
-    const maxDepth = Math.max(
-        1,
-        ...layers.flatMap((layer) =>
-            layer.bricks.map((brick) => brick.z + brick.depthStuds),
-        ),
-    );
+    const { maxWidth, maxDepth } = useMemo(() => {
+        let width = 1;
+        let depth = 1;
+        for (const layer of layers) {
+            for (const brick of layer.bricks) {
+                const brickEndX = brick.x + brick.widthStuds;
+                const brickEndZ = brick.z + brick.depthStuds;
+                if (brickEndX > width) width = brickEndX;
+                if (brickEndZ > depth) depth = brickEndZ;
+            }
+        }
+        return { maxWidth: width, maxDepth: depth };
+    }, [layers]);
 
     const centerX = (maxWidth * PHYSICAL_SPECS.STUD_PITCH_MM) / 2;
     const centerZ = (maxDepth * PHYSICAL_SPECS.STUD_PITCH_MM) / 2;
@@ -460,6 +462,9 @@ function BuildScene({
 }
 
 function getModelColorSummary(layers: BuildLayer[], palette: FilamentColor[]) {
+    const paletteById = new Map(
+        palette.map((filament) => [filament.id, filament]),
+    );
     const groups = new Map<
         string,
         { colorId: string; colorName: string; colorHex: string; count: number }
@@ -467,13 +472,11 @@ function getModelColorSummary(layers: BuildLayer[], palette: FilamentColor[]) {
 
     for (const layer of layers) {
         for (const brick of layer.bricks) {
-            const filament = palette.find(
-                (color) => color.id === brick.colorId,
-            );
             const existing = groups.get(brick.colorId);
             if (existing) {
                 existing.count += 1;
             } else {
+                const filament = paletteById.get(brick.colorId);
                 groups.set(brick.colorId, {
                     colorId: brick.colorId,
                     colorName: filament?.name ?? brick.colorId,
@@ -506,7 +509,7 @@ export function InteractiveManual3D() {
     const [cameraAction, setCameraAction] = useState<CameraAction | null>(null);
 
     const triggerCamera = (type: CameraAction["type"]) => {
-        setCameraAction({ type, nonce: Date.now() });
+        setCameraAction((prev) => ({ type, nonce: (prev?.nonce ?? 0) + 1 }));
     };
 
     const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
@@ -518,6 +521,11 @@ export function InteractiveManual3D() {
     >({});
 
     const currentLayer = layers[currentStepLayer];
+
+    const totalBrickCount = useMemo(
+        () => layers.reduce((total, layer) => total + layer.bricks.length, 0),
+        [layers],
+    );
 
     const integrityReport = useMemo(
         () =>
@@ -539,6 +547,9 @@ export function InteractiveManual3D() {
     );
 
     const remainingParts = useMemo(() => {
+        const paletteById = new Map(
+            palette.map((filament) => [filament.id, filament]),
+        );
         const parts = new Map<
             string,
             {
@@ -551,9 +562,6 @@ export function InteractiveManual3D() {
         >();
         for (const brick of currentLayer?.bricks ?? []) {
             if (placedBrickIds.has(brick.uid)) continue;
-            const filament = palette.find(
-                (color) => color.id === brick.colorId,
-            );
             const shortSide = Math.min(brick.widthStuds, brick.depthStuds);
             const longSide = Math.max(brick.widthStuds, brick.depthStuds);
             const partId = `${shortSide}x${longSide}`;
@@ -561,6 +569,7 @@ export function InteractiveManual3D() {
             const existing = parts.get(key);
             if (existing) existing.count += 1;
             else {
+                const filament = paletteById.get(brick.colorId);
                 parts.set(key, {
                     partId,
                     colorId: brick.colorId,
@@ -692,15 +701,7 @@ export function InteractiveManual3D() {
                     palette={palette}
                     currentStepLayer={currentStepLayer}
                     studToleranceMm={studToleranceMm}
-                    placedBrickIds={
-                        previewCompletedModel
-                            ? new Set(
-                                  layers.flatMap((layer) =>
-                                      layer.bricks.map((brick) => brick.uid),
-                                  ),
-                              )
-                            : placedBrickIds
-                    }
+                    placedBrickIds={placedBrickIds}
                     previewCompletedModel={previewCompletedModel}
                     cameraPreset={cameraPreset}
                     layerViewMode={layerViewMode}
@@ -914,13 +915,13 @@ export function InteractiveManual3D() {
 
                     <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700">
                         {previewCompletedModel
-                            ? layers.reduce((t, l) => t + l.bricks.length, 0)
+                            ? totalBrickCount
                             : (currentLayer?.bricks.filter((b) =>
                                   placedBrickIds.has(b.uid),
                               ).length ?? 0)}
                         /
                         {previewCompletedModel
-                            ? layers.reduce((t, l) => t + l.bricks.length, 0)
+                            ? totalBrickCount
                             : (currentLayer?.bricks.length ?? 0)}
                     </span>
                 </div>

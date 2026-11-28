@@ -14,36 +14,29 @@ interface Candidate {
     supported: boolean;
 }
 
-function getPartVariants(): Array<{
+const PART_VARIANTS: ReadonlyArray<{
     partId: string;
     widthStuds: number;
     depthStuds: number;
-}> {
-    const variants = BRICK_CATALOG.flatMap((part) => {
-        const list = [
-            {
-                partId: part.id,
-                widthStuds: part.widthStuds,
-                depthStuds: part.depthStuds,
-            },
-        ];
+}> = BRICK_CATALOG.flatMap((part) => {
+    const list = [
+        {
+            partId: part.id,
+            widthStuds: part.widthStuds,
+            depthStuds: part.depthStuds,
+        },
+    ];
 
-        if (part.widthStuds !== part.depthStuds) {
-            list.push({
-                partId: part.id,
-                widthStuds: part.depthStuds,
-                depthStuds: part.widthStuds,
-            });
-        }
+    if (part.widthStuds !== part.depthStuds) {
+        list.push({
+            partId: part.id,
+            widthStuds: part.depthStuds,
+            depthStuds: part.widthStuds,
+        });
+    }
 
-        return list;
-    });
-
-    // Sort by descending area so greedy mesher evaluates largest bricks (2x4, 2x3, 2x2, 1x4) first
-    return variants.sort(
-        (a, b) => b.widthStuds * b.depthStuds - a.widthStuds * a.depthStuds,
-    );
-}
+    return list;
+}).sort((a, b) => b.widthStuds * b.depthStuds - a.widthStuds * a.depthStuds);
 
 function validateGrid(voxelGrid: VoxelGrid): {
     height: number;
@@ -98,7 +91,7 @@ function findBestCandidate(
     visited: boolean[][],
     previousLayerUidMap: (string | null)[][],
     previousLayer: VoxelGrid[number] | undefined,
-    variants: Array<{
+    variants: ReadonlyArray<{
         partId: string;
         widthStuds: number;
         depthStuds: number;
@@ -108,6 +101,7 @@ function findBestCandidate(
     const width = voxelGrid[y][0]?.length ?? 0;
     const prefersHorizontal = y % 2 === 0;
     let bestCandidate: Candidate | null = null;
+    const lowerUids = y > 0 ? new Set<string>() : null;
 
     for (const variant of variants) {
         const endX = x + variant.widthStuds;
@@ -117,7 +111,7 @@ function findBestCandidate(
         }
 
         let fits = true;
-        const lowerUids = new Set<string>();
+        lowerUids?.clear();
         let supportedStudCount = 0;
 
         for (let candidateZ = z; candidateZ < endZ && fits; candidateZ += 1) {
@@ -130,7 +124,7 @@ function findBestCandidate(
                     break;
                 }
 
-                if (y > 0) {
+                if (lowerUids !== null) {
                     const lowerUid = previousLayerUidMap[candidateZ][candidateX];
                     if (lowerUid !== null) {
                         lowerUids.add(lowerUid);
@@ -147,7 +141,7 @@ function findBestCandidate(
         }
 
         const area = variant.widthStuds * variant.depthStuds;
-        const bridgedBricksCount = lowerUids.size;
+        const bridgedBricksCount = lowerUids?.size ?? 0;
 
         // Structural consolidation:
         // Base score scales heavily with area (* 100) to ensure large structural bricks
@@ -188,7 +182,7 @@ function findBestCandidate(
 
 export function voxelGridToBuildLayers(voxelGrid: VoxelGrid): BuildLayer[] {
     const { height, depth, width } = validateGrid(voxelGrid);
-    const variants = getPartVariants();
+    const variants = PART_VARIANTS;
     const layers: BuildLayer[] = [];
 
     for (let y = 0; y < height; y += 1) {

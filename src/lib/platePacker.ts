@@ -42,40 +42,24 @@ function toMillimeters(studs: number): number {
     );
 }
 
-function expandAndSortParts(items: BOMItem[]): ExpandedPart[] {
-    const parts: ExpandedPart[] = [];
-
-    for (const item of items) {
-        if (!Number.isInteger(item.count) || item.count < 0) {
-            throw new RangeError(
-                `BOM count for "${item.partId}" must be a non-negative integer.`,
-            );
-        }
-
-        for (let index = 0; index < item.count; index += 1) {
-            parts.push({
-                partId: item.partId,
-                widthStuds: item.widthStuds,
-                depthStuds: item.depthStuds,
-                widthMm: toMillimeters(item.widthStuds),
-                depthMm: toMillimeters(item.depthStuds),
-            });
-        }
+function appendExpandedParts(target: ExpandedPart[], item: BOMItem): void {
+    if (!Number.isInteger(item.count) || item.count < 0) {
+        throw new RangeError(
+            `BOM count for "${item.partId}" must be a non-negative integer.`,
+        );
     }
 
-    return parts.sort((first, second) => {
-        const areaDifference =
-            second.widthMm * second.depthMm -
-            first.widthMm * first.depthMm;
-        if (areaDifference !== 0) {
-            return areaDifference;
-        }
-
-        return (
-            second.depthMm - first.depthMm ||
-            first.partId.localeCompare(second.partId, "en")
-        );
-    });
+    const widthMm = toMillimeters(item.widthStuds);
+    const depthMm = toMillimeters(item.depthStuds);
+    for (let index = 0; index < item.count; index += 1) {
+        target.push({
+            partId: item.partId,
+            widthStuds: item.widthStuds,
+            depthStuds: item.depthStuds,
+            widthMm,
+            depthMm,
+        });
+    }
 }
 
 function createPlate(
@@ -115,17 +99,17 @@ export function packBOMIntoPlates(
         if (item.count === 0) {
             continue;
         }
-        const existing = groups.get(item.colorId);
-        if (existing) {
-            existing.parts.push(...expandAndSortParts([item]));
-        } else {
-            groups.set(item.colorId, {
+        let group = groups.get(item.colorId);
+        if (!group) {
+            group = {
                 colorId: item.colorId,
                 colorName: item.colorName,
                 colorHex: item.colorHex,
-                parts: expandAndSortParts([item]),
-            });
+                parts: [],
+            };
+            groups.set(item.colorId, group);
         }
+        appendExpandedParts(group.parts, item);
     }
 
     const maxX = config.bedWidthMm - EDGE_MARGIN_MM;
