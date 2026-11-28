@@ -1,5 +1,6 @@
 "use client";
 
+import { AiEnhanceBar } from "@/components/AiEnhanceBar";
 import { ControlSidebar } from "@/components/ControlSidebar";
 import { InteractiveManual3D } from "@/components/InteractiveManual3D";
 import { PrintPlatesView } from "@/components/PrintPlatesView";
@@ -116,6 +117,7 @@ export default function Home() {
 
                     {activeTab === "BUILDER_3D" && (
                         <>
+                            <AiEnhanceBar />
                             {isProcessing && (
                                 <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700 sm:text-sm">
                                     Model hazırlanıyor; görsel boyutuna göre bu

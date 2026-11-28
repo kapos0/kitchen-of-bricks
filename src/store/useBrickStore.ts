@@ -14,6 +14,11 @@ import {
     getRecommendedTargetWidthStuds,
     processImageToStudGrid,
 } from "@/lib/imageProcessor";
+import {
+    dataUrlToFile,
+    pickAspectRatioForDimensions,
+    type AiEnhanceStyle,
+} from "@/lib/aiEnhanceHelper";
 import { SAMPLE_MODELS } from "@/lib/sampleModels";
 import { voxelGridToBuildLayers } from "@/lib/greedyMesher";
 import { extrudeGridTo3DVoxels } from "@/lib/voxelizer";
@@ -29,6 +34,7 @@ import type {
 
 interface BrickStore {
     sourceFile: File | null;
+    originalSourceFile: File | null;
     selectedSampleId: string | null;
     palette: FilamentColor[];
     paletteType: PaletteType;
@@ -49,6 +55,11 @@ interface BrickStore {
     isProcessing: boolean;
     processingError: string | null;
     modelRevision: number;
+    isAiEnhanced: boolean;
+    aiEnhancedPreviewUrl: string | null;
+    aiEnhanceStyle: AiEnhanceStyle;
+    isAiEnhancing: boolean;
+    aiEnhanceError: string | null;
 
     setSourceFile: (sourceFile: File | null) => void;
     loadSampleModel: (sampleId: string) => Promise<void>;
@@ -70,6 +81,10 @@ interface BrickStore {
     setActiveTab: (
         activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST",
     ) => void;
+    setAiEnhanceStyle: (style: AiEnhanceStyle) => void;
+    enhanceWithAi: () => Promise<void>;
+    revertToOriginalImage: () => void;
+    clearAiEnhanceError: () => void;
     runPipeline: () => Promise<void>;
 }
 
@@ -77,9 +92,11 @@ const clamp = (value: number, minimum: number, maximum: number): number =>
     Math.min(maximum, Math.max(minimum, value));
 
 let latestPipelineRun = 0;
+let latestAiEnhanceRun = 0;
 
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
+    originalSourceFile: null,
     selectedSampleId: null,
     palette: CLASSIC_BRICK_PALETTE,
     paletteType: "CLASSIC_BRICK",
@@ -113,6 +130,11 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     isProcessing: false,
     processingError: null,
     modelRevision: 0,
+    isAiEnhanced: false,
+    aiEnhancedPreviewUrl: null,
+    aiEnhanceStyle: "minecraft",
+    isAiEnhancing: false,
+    aiEnhanceError: null,
 
     setSourceFile: (sourceFile) => {
         const previousWidth = get().targetWidthStuds;
@@ -120,11 +142,17 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         // User uploads custom image: if previous was coffee cup, default to CHARACTER_VOXEL
         const nextMode = currentMode === "CUP_REVOLVE" ? "CHARACTER_VOXEL" : currentMode;
         latestPipelineRun += 1;
+        latestAiEnhanceRun += 1;
         set({
             sourceFile,
+            originalSourceFile: sourceFile,
             selectedSampleId: null,
             volumeMode: nextMode,
             isHollow: false,
+            isAiEnhanced: false,
+            aiEnhancedPreviewUrl: null,
+            isAiEnhancing: false,
+            aiEnhanceError: null,
         });
         if (!sourceFile) {
             set({
@@ -159,10 +187,19 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         if (!sample) return;
 
         try {
-            set({ isProcessing: true, selectedSampleId: sampleId });
+            latestAiEnhanceRun += 1;
+            set({
+                isProcessing: true,
+                selectedSampleId: sampleId,
+                isAiEnhanced: false,
+                aiEnhancedPreviewUrl: null,
+                isAiEnhancing: false,
+                aiEnhanceError: null,
+            });
             const file = await sample.createFile();
             set({
                 sourceFile: file,
+                originalSourceFile: file,
                 volumeMode: sample.mode,
                 depthStuds: sample.defaultDepth,
                 targetWidthStuds: sample.defaultWidth,
@@ -266,6 +303,102 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             ),
         }),
     setActiveTab: (activeTab) => set({ activeTab }),
+    setAiEnhanceStyle: (aiEnhanceStyle) => set({ aiEnhanceStyle }),
+    clearAiEnhanceError: () => set({ aiEnhanceError: null }),
+
+    revertToOriginalImage: () => {
+        const { originalSourceFile } = get();
+        if (!originalSourceFile) return;
+        latestAiEnhanceRun += 1;
+        set({
+            sourceFile: originalSourceFile,
+            isAiEnhanced: false,
+            aiEnhancedPreviewUrl: null,
+            isAiEnhancing: false,
+            aiEnhanceError: null,
+        });
+    },
+
+    enhanceWithAi: async () => {
+        const { originalSourceFile, sourceFile, aiEnhanceStyle, targetWidthStuds } =
+            get();
+        const baseFile = originalSourceFile ?? sourceFile;
+        if (!baseFile) return;
+
+        const enhanceRunId = ++latestAiEnhanceRun;
+        set({ isAiEnhancing: true, aiEnhanceError: null });
+
+        try {
+            let aspectRatio = "1:1";
+            try {
+                const bitmap = await createImageBitmap(baseFile);
+                aspectRatio = pickAspectRatioForDimensions(
+                    bitmap.width,
+                    bitmap.height,
+                );
+                bitmap.close();
+            } catch {
+                aspectRatio = "1:1";
+            }
+
+            const formData = new FormData();
+            formData.append("image", baseFile);
+            formData.append("style", aiEnhanceStyle);
+            formData.append("aspectRatio", aspectRatio);
+
+            const response = await fetch("/api/ai-enhance", {
+                method: "POST",
+                body: formData,
+            });
+
+            const payload = (await response.json().catch(() => null)) as {
+                imageDataUrl?: string;
+                error?: string;
+            } | null;
+
+            if (enhanceRunId !== latestAiEnhanceRun) return;
+
+            if (!response.ok || !payload?.imageDataUrl) {
+                throw new Error(
+                    payload?.error ??
+                        "AI görsel iyileştirme tamamlanamadı. Lütfen tekrar deneyin.",
+                );
+            }
+
+            const cleanBaseName = baseFile.name.replace(/\.[^.]+$/, "");
+            const enhancedFile = dataUrlToFile(
+                payload.imageDataUrl,
+                `ai-${aiEnhanceStyle}-${cleanBaseName}.png`,
+            );
+
+            const nextWidth =
+                targetWidthStuds < 24 || targetWidthStuds > 36
+                    ? 28
+                    : targetWidthStuds;
+
+            set({
+                sourceFile: enhancedFile,
+                originalSourceFile: baseFile,
+                isAiEnhanced: true,
+                aiEnhancedPreviewUrl: payload.imageDataUrl,
+                isAiEnhancing: false,
+                aiEnhanceError: null,
+                autoRemoveBg: true,
+                volumeMode: "CHARACTER_VOXEL",
+                isHollow: false,
+                targetWidthStuds: nextWidth,
+            });
+        } catch (error) {
+            if (enhanceRunId !== latestAiEnhanceRun) return;
+            set({
+                isAiEnhancing: false,
+                aiEnhanceError:
+                    error instanceof Error
+                        ? error.message
+                        : "AI iyileştirme sırasında bir hata oluştu.",
+            });
+        }
+    },
 
     runPipeline: async () => {
         const {

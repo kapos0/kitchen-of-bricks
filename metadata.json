@@ -1,0 +1,8 @@
+{
+  "name": "Brick'kitchen",
+  "description": "Görsellerini katmanlı, basılabilir brick modellerine dönüştür.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
