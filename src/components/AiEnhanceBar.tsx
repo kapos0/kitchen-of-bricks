@@ -19,6 +19,7 @@ export function AiEnhanceBar() {
     const originalSourceFile = useBrickStore(
         (state) => state.originalSourceFile,
     );
+    const selectedSampleId = useBrickStore((state) => state.selectedSampleId);
     const layers = useBrickStore((state) => state.layers);
     const isProcessing = useBrickStore((state) => state.isProcessing);
     const isAiEnhanced = useBrickStore((state) => state.isAiEnhanced);
@@ -65,9 +66,12 @@ export function AiEnhanceBar() {
         return () => window.removeEventListener("keydown", onKeyDown);
     }, [showCompareModal]);
 
-    // Model oluşturulduktan sonra görünür (veya AI iyileştirme sürerken görünür kalır)
+    // Yalnızca kullanıcı kendi fotoğrafını yükleyip model oluşturduktan sonra görünür
+    const isUserUploadedPhoto =
+        Boolean(sourceFile) && selectedSampleId === null;
     const isVisible =
-        Boolean(sourceFile) && (layers.length > 0 || isAiEnhancing);
+        isUserUploadedPhoto &&
+        ((layers.length > 0 && !isProcessing) || isAiEnhancing);
     if (!isVisible) {
         return null;
     }
@@ -126,7 +130,7 @@ export function AiEnhanceBar() {
                                     ? "Yeni çizim hazır olunca 3B brick modeli otomatik güncellenecek."
                                     : isAiEnhanced
                                       ? "Orijinal fotoğrafınız korundu; istediğinizde yeniden çizebilir veya orijinale dönebilirsiniz."
-                                      : "Orijinal görseli AI ile Minecraft karakteri tarzında baştan çizip çok daha temiz bir 3B model elde edin."}
+                                      : "Fotoğrafını AI ile az renkli, tatlı Minecraft Voxel veya Lego tarzında baştan çizip çok daha temiz bir 3B model elde et."}
                             </p>
                         </div>
                     </div>
@@ -143,8 +147,9 @@ export function AiEnhanceBar() {
                             }
                             className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700 shadow-xs focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                         >
-                            <option value="minecraft">Minecraft Tarzı</option>
-                            <option value="chibi-voxel">Voxel Figür</option>
+                            <option value="minecraft">Minecraft Voxel</option>
+                            <option value="lego">Lego Tarzı</option>
+                            <option value="chibi-voxel">Sevimli Voxel Figür</option>
                         </select>
 
                         {isAiEnhanced && aiEnhancedPreviewUrl && (

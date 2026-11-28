@@ -564,24 +564,17 @@ export async function getRecommendedTargetWidthStuds(
         const bounds = trimTransparentBounds(rawData);
         const aspectRatio = bounds.width / Math.max(1, bounds.height);
 
-        // Optimal build target: between 24 and 36 studs wide.
-        // Prevents step count explosion on high-res camera photos or large digital art (e.g. 416 steps on simple flower images).
+        // Cute, chunky desktop brick proportions: 22 to 28 studs wide
+        // Produces clean, charming, uncluttered models instead of noisy high-step mosaics
         let recommended: number;
         if (aspectRatio < 0.65) {
-            // Very tall/vertical subject (e.g., tall flower stem, tower, standing figure)
-            recommended = 24;
-        } else if (aspectRatio < 0.9) {
-            // Moderately vertical (e.g., character portrait like Steve) -> 28 studs (sweet spot)
-            recommended = 28;
+            recommended = 22;
         } else if (aspectRatio <= 1.35) {
-            // Square / near-square subject (e.g., flower blossom head, icon, bust) -> 28 studs
-            recommended = 28;
+            recommended = 24;
         } else if (aspectRatio <= 1.8) {
-            // Moderately wide landscape/vehicle -> 32 studs
-            recommended = 32;
+            recommended = 26;
         } else {
-            // Wide panoramic banner -> 36 studs
-            recommended = 36;
+            recommended = 28;
         }
 
         // If the source image is tiny native pixel art (e.g., 16-24px sprite), respect its native width
@@ -775,7 +768,43 @@ export function applyDynamicEdgeSmoothing(
         }
     }
 
-    return smoothed;
+    // Pass 2: Feature-preserving chromatic despeckle.
+    // Removes stray isolated 1x1 photographic grain dots that match 0 orthogonal neighbors
+    // while >= 3 orthogonal neighbors share the exact same solid color (preserves 2px eyes & clean lines).
+    const cleaned = smoothed.map((row) => [...row]);
+    for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+            const current = smoothed[y][x];
+            if (current === null) continue;
+
+            const neighbors = [
+                y > 0 ? smoothed[y - 1][x] : null,
+                y < height - 1 ? smoothed[y + 1][x] : null,
+                x > 0 ? smoothed[y][x - 1] : null,
+                x < width - 1 ? smoothed[y][x + 1] : null,
+            ];
+
+            // Keep pixel if at least one orthogonal neighbor shares its color
+            if (neighbors.some((n) => n === current)) {
+                continue;
+            }
+
+            const counts = new Map<string, number>();
+            for (const n of neighbors) {
+                if (n !== null) {
+                    counts.set(n, (counts.get(n) ?? 0) + 1);
+                }
+            }
+            for (const [col, count] of counts) {
+                if (count >= 3) {
+                    cleaned[y][x] = col;
+                    break;
+                }
+            }
+        }
+    }
+
+    return cleaned;
 }
 
 function getDominantOpaquePixel(

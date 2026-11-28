@@ -1,8 +1,9 @@
-export type AiEnhanceStyle = "minecraft" | "chibi-voxel";
+export type AiEnhanceStyle = "minecraft" | "lego" | "chibi-voxel";
 export type AiAspectRatio = "1:1" | "3:4" | "4:3";
 
 export const ALLOWED_AI_STYLES: readonly AiEnhanceStyle[] = [
     "minecraft",
+    "lego",
     "chibi-voxel",
 ];
 
@@ -146,29 +147,37 @@ export function validateUploadedImageBuffer(
 
 export function buildBrickRedrawPrompt(style: AiEnhanceStyle): string {
     const sharedConstraints = [
-        "CRITICAL REQUIREMENTS FOR 3D VOXEL BRICK CONVERSION:",
-        "- Keep the main subject's recognizable identity, hairstyle, hair color, skin tone, clothing colors, glasses, hat, or key accessories from the original image.",
-        "- Place the subject centered on a COMPLETELY PURE, FLAT SOLID WHITE (#FFFFFF) background with generous clean margins on all four sides.",
-        "- NO background scenery, NO floor, NO cast shadow, NO drop shadow, NO text, NO border, NO watermark, NO extra floating props.",
-        "- Use BOLD, FLAT, SOLID COLOR BLOCKS with crisp hard pixel/block edges and minimal shading—avoid photorealistic skin pores, soft gradients, lens blur, haze, or dark muddy shadows.",
-        "- Keep the silhouette bold, thick, cohesive, and structurally solid (no hair-thin strands or tiny disconnected dots) so every part converts cleanly into buildable 3D bricks.",
-        "- Front-facing (or very slight 3/4) full upper-body or full-body pose matching the framing of the original image.",
+        "STRICT SIMPLICITY & COLOR RULES FOR CLEAN 3D BRICK CONVERSION:",
+        "- USE ONLY 5 TO 7 FLAT, SOLID, BRIGHT COLORS MAXIMUM (pick from classic clean toy colors: pure white, dark black, red, bright blue, navy, turquoise, yellow, orange, green, warm light peach/tan skin, brown, light gray). Never introduce muddy mid-tones or dozens of shades.",
+        "- 100% FLAT UNSHADED COLOR AREAS: NO gradients, NO soft shadows, NO directional lighting highlights, NO glossy reflections, NO ambient occlusion, NO fabric/skin noise, NO thin black sketch outlines.",
+        "- Keep the main subject unmistakably recognizable (hair style & color, skin tone, main outfit colors, glasses/hat if present), but simplify all tiny busy details into cute, bold, large, readable color blocks.",
+        "- CUTE, CHUNKY TOY PROPORTIONS: slightly larger charming head, simple clear expressive eyes, thick sturdy torso and limbs, bold cohesive silhouette with NO thin dangling hairs, floating dots, or tiny accessories.",
+        "- STRAIGHT FRONT ORTHOGRAPHIC VIEW centered on a 100% PURE FLAT SOLID WHITE (#FFFFFF) background with clean white margins on all sides.",
+        "- NO background scenery, NO ground/floor, NO cast drop shadow, NO text, NO watermark, NO frame.",
     ].join("\n");
+
+    if (style === "lego") {
+        return [
+            "Redraw the subject of this image as an adorable, ultra-clean LEGO BrickHeadz / classic LEGO minifigure style collectible toy character.",
+            "- Give the character charming blocky collectible-toy proportions: a cute oversized square-block head, iconic simple friendly dot eyes and minimal happy smile, chunky blocky hair, and a clean compact blocky torso and legs.",
+            "- Keep the illustration super cute, cheerful, and toy-like—simplified into large flat solid plastic-brick color zones with zero complex textures or realistic shading.",
+            sharedConstraints,
+        ].join("\n");
+    }
 
     if (style === "chibi-voxel") {
         return [
-            "Redraw the subject of this image as a cute, stylized blocky 3D voxel figurine designed to be built out of colorful plastic building bricks.",
-            "- Transform any realistic human face or complex photo into a clean, charming geometric voxel head with big simple blocky eyes (2x1 crisp white + dark pupil), minimal cute mouth/beard shapes, and clear hair blocks.",
-            "- Simplify clothing and body into clean, chunky cuboid blocks with vibrant distinct solid colors.",
+            "Redraw the subject of this image as a cute, charming chibi 3D voxel toy figurine with clean chunky proportions.",
+            "- Turn complex facial features into a sweet minimalist voxel face (simple clear eyes, tiny cute smile/beard, bold clean hair block) and chunky simplified clothing blocks.",
+            "- Keep shapes adorable, simple, and uncluttered with large clean flat color regions.",
             sharedConstraints,
         ].join("\n");
     }
 
     return [
-        "Redraw the subject of this image as a crisp, iconic Minecraft-style blocky voxel character (similar to classic cubic block-game characters).",
-        "- Transform realistic human faces, pets, or complex objects into clean cubic/blocky geometry: a clean square cuboid head, iconic simple pixel eyes (crisp white sclera + dark square iris/pupil), simple blocky hair/beard/eyebrows, and clean rectangular torso and arms.",
-        "- Simplify all complex photographic textures into clean pixel-art / voxel color blocks with clear, distinct hues (e.g., clear skin tone, clear hair color, clear shirt/jacket color, clear pants color).",
-        "- Make sure the character looks unmistakably like the original person or subject, just reimagined cleanly as a vibrant, buildable Minecraft-style blocky character.",
+        "Redraw the subject of this image as a cute, crisp, ultra-clean Minecraft-style blocky voxel toy character.",
+        "- Transform realistic faces, pets, or complex photos into charming cubic geometry: a clean square head, friendly iconic pixel eyes (crisp white + dark pupil), bold blocky hair/beard, and clean rectangular torso and arms.",
+        "- Eliminate all photographic clutter and shading—use only clean, cheerful, flat solid voxel color blocks so every section converts cleanly into a neat 3D brick model.",
         sharedConstraints,
     ].join("\n");
 }

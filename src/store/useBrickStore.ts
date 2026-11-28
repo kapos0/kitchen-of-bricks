@@ -104,8 +104,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     volumeMode: "CHARACTER_VOXEL",
     isHollow: false,
     autoRemoveBg: true,
-    targetWidthStuds: 28,
-    depthStuds: 16,
+    targetWidthStuds: 24,
+    depthStuds: 12,
     addBaseplate: true,
     autoSupportFloating: false,
     printerConfig: {
@@ -229,7 +229,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     optimizeModelDimensions: async () => {
         const { sourceFile, autoRemoveBg } = get();
         if (!sourceFile) {
-            set({ targetWidthStuds: 28 });
+            set({ targetWidthStuds: 24, depthStuds: 12 });
             return;
         }
         try {
@@ -237,9 +237,12 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 sourceFile,
                 autoRemoveBg,
             );
-            set({ targetWidthStuds: recommended });
+            set({
+                targetWidthStuds: recommended,
+                depthStuds: Math.max(10, Math.min(14, Math.round(recommended * 0.5))),
+            });
         } catch {
-            set({ targetWidthStuds: 28 });
+            set({ targetWidthStuds: 24, depthStuds: 12 });
         }
     },
     setDepthStuds: (depthStuds) =>
@@ -372,8 +375,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             );
 
             const nextWidth =
-                targetWidthStuds < 24 || targetWidthStuds > 36
-                    ? 28
+                targetWidthStuds < 20 || targetWidthStuds > 30
+                    ? 24
                     : targetWidthStuds;
 
             set({
@@ -387,6 +390,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 volumeMode: "CHARACTER_VOXEL",
                 isHollow: false,
                 targetWidthStuds: nextWidth,
+                depthStuds: Math.max(10, Math.min(14, Math.round(nextWidth * 0.5))),
             });
         } catch (error) {
             if (enhanceRunId !== latestAiEnhanceRun) return;

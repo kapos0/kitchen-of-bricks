@@ -14,10 +14,11 @@
         "build": "next build",
         "start": "next start",
         "lint": "eslint",
-        "electron:dev": "concurrently -k \"pnpm run dev\" \"wait-on tcp:3000 && electron .\"",
-        "electron:build": "pnpm run build && electron-builder",
-        "electron:build:linux": "pnpm run build && electron-builder --linux",
-        "electron:build:win": "pnpm run build && electron-builder --win"
+        "electron:dev": "concurrently -k \"pnpm run dev\" \"wait-on http-get://127.0.0.1:3000 && electron .\"",
+        "electron:prepare": "node scripts/prepare-electron.mjs",
+        "electron:build": "pnpm run build && pnpm run electron:prepare && electron-builder",
+        "electron:build:linux": "pnpm run build && pnpm run electron:prepare && electron-builder --linux",
+        "electron:build:win": "pnpm run build && pnpm run electron:prepare && electron-builder --win"
     },
     "dependencies": {
         "@google/genai": "^3.6.1",
@@ -54,7 +55,13 @@
         "productName": "Kitchen of Bricks",
         "files": [
             "electron/**/*",
-            "out/**/*"
+            "package.json"
+        ],
+        "extraResources": [
+            {
+                "from": ".next/standalone",
+                "to": "standalone"
+            }
         ],
         "directories": {
             "buildResources": "public",

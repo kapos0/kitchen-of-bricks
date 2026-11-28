@@ -55,6 +55,7 @@ test("validateUploadedImageBuffer enforces size, magic bytes, and MIME allowlist
 
 test("normalizeAiEnhanceStyle and normalizeAiAspectRatio fall back safely", () => {
     assert.equal(normalizeAiEnhanceStyle("minecraft"), "minecraft");
+    assert.equal(normalizeAiEnhanceStyle("lego"), "lego");
     assert.equal(normalizeAiEnhanceStyle("chibi-voxel"), "chibi-voxel");
     assert.equal(normalizeAiEnhanceStyle("unknown-injection"), "minecraft");
 
@@ -69,13 +70,18 @@ test("pickAspectRatioForDimensions selects portrait, square, or landscape ratios
     assert.equal(pickAspectRatioForDimensions(1200, 800), "4:3");
 });
 
-test("buildBrickRedrawPrompt produces clean blocky character instructions without trademarked names", () => {
+test("buildBrickRedrawPrompt produces simplified flat-color instructions for minecraft, lego, and chibi-voxel styles", () => {
     const minecraftPrompt = buildBrickRedrawPrompt("minecraft");
-    assert.ok(minecraftPrompt.includes("Minecraft-style blocky voxel character"));
+    assert.ok(minecraftPrompt.includes("Minecraft-style blocky voxel"));
+    assert.ok(minecraftPrompt.includes("5 TO 7 FLAT"));
     assert.ok(minecraftPrompt.includes("#FFFFFF"));
-    assert.equal(/lego/i.test(minecraftPrompt), false);
+
+    const legoPrompt = buildBrickRedrawPrompt("lego");
+    assert.ok(legoPrompt.includes("LEGO"));
+    assert.ok(legoPrompt.includes("5 TO 7 FLAT"));
+    assert.ok(legoPrompt.includes("#FFFFFF"));
 
     const chibiPrompt = buildBrickRedrawPrompt("chibi-voxel");
-    assert.ok(chibiPrompt.includes("voxel figurine"));
-    assert.equal(/lego/i.test(chibiPrompt), false);
+    assert.ok(chibiPrompt.includes("voxel toy figurine"));
+    assert.ok(chibiPrompt.includes("5 TO 7 FLAT"));
 });

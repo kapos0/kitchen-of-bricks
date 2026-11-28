@@ -104,10 +104,12 @@ function BrickMesh({
                     PHYSICAL_SPECS.STUD_PITCH_MM,
             ]}
         >
-            <meshStandardMaterial
+            <meshPhysicalMaterial
                 color={meshColor}
-                roughness={isGhost ? 0.8 : 0.35}
-                metalness={0.08}
+                roughness={isGhost ? 0.8 : 0.26}
+                metalness={0.02}
+                clearcoat={isGhost ? 0 : 0.32}
+                clearcoatRoughness={0.22}
                 transparent={isGhost}
                 opacity={isGhost ? 0.28 : 1.0}
                 depthWrite={!isGhost}
@@ -376,15 +378,24 @@ function BuildScene({
 
     return (
         <>
-            <color attach="background" args={["#e2e8f0"]} />
-            <ambientLight intensity={1.5} />
+            <color attach="background" args={["#edf2f7"]} />
+            <hemisphereLight args={["#ffffff", "#cbd5e1", 0.78]} />
             <directionalLight
-                position={[150, 220, 120]}
-                intensity={2.4}
+                position={[170, 260, 180]}
+                intensity={1.65}
+                color="#fffaf0"
                 castShadow
             />
-            <directionalLight position={[-120, 90, -140]} intensity={1.0} />
-            <directionalLight position={[0, -50, 0]} intensity={0.4} />
+            <directionalLight
+                position={[-160, 120, -130]}
+                intensity={0.58}
+                color="#dbeafe"
+            />
+            <directionalLight
+                position={[0, 130, -190]}
+                intensity={0.38}
+                color="#ffffff"
+            />
 
             <CameraController
                 cameraPreset={cameraPreset}

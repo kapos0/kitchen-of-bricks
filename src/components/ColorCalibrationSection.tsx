@@ -10,7 +10,7 @@ import { useBrickStore } from "@/store/useBrickStore";
 import type { FilamentColor } from "@/types/brick";
 
 export function ColorCalibrationSection() {
-    const [isOpen, setIsOpen] = useState(true);
+    const [isOpen, setIsOpen] = useState(false);
 
     const calibration = useBrickStore((state) => state.calibration);
     const setCalibration = useBrickStore((state) => state.setCalibration);
