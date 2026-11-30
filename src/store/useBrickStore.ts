@@ -19,6 +19,12 @@ import {
     prepareImageForAiUpload,
     type AiEnhanceStyle,
 } from "@/lib/aiEnhanceHelper";
+import {
+    cloneGrid,
+    countFilledPixels,
+    createEmptyGrid,
+    type PixelGrid,
+} from "@/lib/pixelEditorUtils";
 import { SAMPLE_MODELS } from "@/lib/sampleModels";
 import { voxelGridToBuildLayers } from "@/lib/greedyMesher";
 import { extrudeGridTo3DVoxels } from "@/lib/voxelizer";
@@ -32,10 +38,20 @@ import type {
     VolumeGenerationMode,
 } from "@/types/brick";
 
+export type StudioTab =
+    | "BUILDER_3D"
+    | "PIXEL_EDITOR"
+    | "PRINT_PLATES"
+    | "BOM_LIST";
+
 interface BrickStore {
     sourceFile: File | null;
     originalSourceFile: File | null;
     selectedSampleId: string | null;
+    grid2D: PixelGrid;
+    photoGrid2D: PixelGrid;
+    hasPixelEdits: boolean;
+    isBlankPixelCanvas: boolean;
     palette: FilamentColor[];
     paletteType: PaletteType;
     maxColors: number;
@@ -51,7 +67,7 @@ interface BrickStore {
     layers: BuildLayer[];
     bom: BOMItem[];
     currentStepLayer: number;
-    activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST";
+    activeTab: StudioTab;
     isProcessing: boolean;
     processingError: string | null;
     modelRevision: number;
@@ -82,15 +98,17 @@ interface BrickStore {
     setColorOverride: (originalColorId: string, targetColorId: string) => void;
     resetCalibration: () => void;
     setCurrentStepLayer: (currentStepLayer: number) => void;
-    setActiveTab: (
-        activeTab: "BUILDER_3D" | "PRINT_PLATES" | "BOM_LIST",
-    ) => void;
+    setActiveTab: (activeTab: StudioTab) => void;
     setAiEnhanceStyle: (style: AiEnhanceStyle) => void;
     enhanceWithAi: (forceRedraw?: boolean) => Promise<void>;
     cancelAiEnhance: () => void;
     revertToOriginalImage: () => void;
     clearAiEnhanceError: () => void;
     runPipeline: () => Promise<void>;
+    rebuildFromGrid: () => void;
+    updatePixelGrid: (nextGrid: PixelGrid) => void;
+    startBlankPixelCanvas: (width?: number, height?: number) => void;
+    resetPixelEditsToPhoto: () => void;
 }
 
 const clamp = (value: number, minimum: number, maximum: number): number =>
@@ -101,6 +119,14 @@ const AI_FETCH_TIMEOUT_MS = 65_000;
 let latestPipelineRun = 0;
 let latestAiEnhanceRun = 0;
 let activeAiAbortController: AbortController | null = null;
+let lastBuilt3DSnapshot: {
+    grid2D: PixelGrid;
+    depthStuds: number;
+    addBaseplate: boolean;
+    autoSupportFloating: boolean;
+    volumeMode: VolumeGenerationMode;
+    isHollow: boolean;
+} | null = null;
 
 function abortActiveAiRequest(): void {
     if (activeAiAbortController) {
@@ -109,10 +135,111 @@ function abortActiveAiRequest(): void {
     }
 }
 
+function getBasePaletteForType(paletteType: PaletteType): FilamentColor[] {
+    return paletteType === "FILAMENT_PLA"
+        ? BAMBU_PLA_PALETTE
+        : CLASSIC_BRICK_PALETTE;
+}
+
+function getSupportColor(palette: FilamentColor[]): FilamentColor {
+    return (
+        DEFAULT_FILAMENT_PALETTE.find(
+            (color) => color.id === SUPPORT_COLOR_ID,
+        ) ?? palette[0]
+    );
+}
+
+function ensurePaletteCoversGrid(
+    basePalette: FilamentColor[],
+    grid: PixelGrid,
+    existingPalette: FilamentColor[],
+): FilamentColor[] {
+    const supportColor = getSupportColor(basePalette);
+    const palette = basePalette.some((color) => color.id === supportColor.id)
+        ? [...basePalette]
+        : [...basePalette, supportColor];
+
+    const knownById = new Map<string, FilamentColor>();
+    for (const color of [
+        ...DEFAULT_FILAMENT_PALETTE,
+        ...CLASSIC_BRICK_PALETTE,
+        ...BAMBU_PLA_PALETTE,
+        ...existingPalette,
+        ...palette,
+    ]) {
+        if (!knownById.has(color.id)) {
+            knownById.set(color.id, color);
+        }
+    }
+
+    const inPalette = new Set(palette.map((color) => color.id));
+    for (const row of grid) {
+        for (const colorId of row) {
+            if (!colorId || inPalette.has(colorId)) continue;
+            const found = knownById.get(colorId);
+            if (found) {
+                palette.push(found);
+                inPalette.add(colorId);
+            }
+        }
+    }
+    return palette;
+}
+
+function build3DFromGrid(params: {
+    grid2D: PixelGrid;
+    palette: FilamentColor[];
+    depthStuds: number;
+    addBaseplate: boolean;
+    autoSupportFloating: boolean;
+    volumeMode: VolumeGenerationMode;
+    isHollow: boolean;
+}): { layers: BuildLayer[]; bom: BOMItem[]; palette: FilamentColor[] } {
+    const {
+        grid2D,
+        palette: rawPalette,
+        depthStuds,
+        addBaseplate,
+        autoSupportFloating,
+        volumeMode,
+        isHollow,
+    } = params;
+
+    const palette = ensurePaletteCoversGrid(rawPalette, grid2D, rawPalette);
+    if (grid2D.length === 0 || countFilledPixels(grid2D) === 0) {
+        return { layers: [], bom: [], palette };
+    }
+
+    const supportColor = getSupportColor(palette);
+    const baseplateColorId = palette[0].id;
+    const voxelGrid = extrudeGridTo3DVoxels(
+        grid2D,
+        depthStuds,
+        addBaseplate,
+        baseplateColorId,
+        {
+            mode: volumeMode,
+            isHollow,
+            wallThicknessStuds: 1,
+        },
+    );
+
+    let layers = voxelGridToBuildLayers(voxelGrid);
+    if (autoSupportFloating) {
+        layers = resolveFloatingBricks(layers, supportColor.id);
+    }
+    const bom = generateBOM(layers, palette);
+    return { layers, bom, palette };
+}
+
 export const useBrickStore = create<BrickStore>((set, get) => ({
     sourceFile: null,
     originalSourceFile: null,
     selectedSampleId: null,
+    grid2D: [],
+    photoGrid2D: [],
+    hasPixelEdits: false,
+    isBlankPixelCanvas: false,
     palette: CLASSIC_BRICK_PALETTE,
     paletteType: "CLASSIC_BRICK",
     maxColors: 12,
@@ -165,6 +292,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             sourceFile,
             originalSourceFile: sourceFile,
             selectedSampleId: null,
+            isBlankPixelCanvas: false,
+            hasPixelEdits: false,
             volumeMode: nextMode,
             isHollow: false,
             isAiEnhanced: false,
@@ -176,6 +305,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
         });
         if (!sourceFile) {
             set({
+                grid2D: [],
+                photoGrid2D: [],
                 layers: [],
                 bom: [],
                 palette: DEFAULT_FILAMENT_PALETTE,
@@ -212,6 +343,8 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             set({
                 isProcessing: true,
                 selectedSampleId: sampleId,
+                isBlankPixelCanvas: false,
+                hasPixelEdits: false,
                 isAiEnhanced: false,
                 aiEnhancedPreviewUrl: null,
                 appliedAiStyle: null,
@@ -236,7 +369,20 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
 
     setVolumeMode: (volumeMode) => set({ volumeMode }),
     setIsHollow: (isHollow) => set({ isHollow }),
-    setPaletteType: (paletteType) => set({ paletteType }),
+    setPaletteType: (paletteType) => {
+        const state = get();
+        if (state.isBlankPixelCanvas) {
+            const basePalette = getBasePaletteForType(paletteType);
+            const nextPalette = ensurePaletteCoversGrid(
+                basePalette,
+                state.grid2D,
+                state.palette,
+            );
+            set({ paletteType, palette: nextPalette });
+            return;
+        }
+        set({ paletteType });
+    },
     setMaxColors: (maxColors) => set({ maxColors: clamp(maxColors, 2, 32) }),
     setAutoRemoveBg: (autoRemoveBg) => set({ autoRemoveBg }),
 
@@ -517,6 +663,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
     runPipeline: async () => {
         const {
             sourceFile,
+            isBlankPixelCanvas,
             targetWidthStuds,
             depthStuds,
             addBaseplate,
@@ -529,8 +676,15 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             calibration,
         } = get();
 
+        if (isBlankPixelCanvas) {
+            return;
+        }
+
         if (!sourceFile) {
             set({
+                grid2D: [],
+                photoGrid2D: [],
+                hasPixelEdits: false,
                 layers: [],
                 bom: [],
                 palette: DEFAULT_FILAMENT_PALETTE,
@@ -556,11 +710,7 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 );
             }
 
-            const supportColor =
-                DEFAULT_FILAMENT_PALETTE.find(
-                    (color) => color.id === SUPPORT_COLOR_ID,
-                ) ?? activePalette[0];
-
+            const supportColor = getSupportColor(activePalette);
             const palette = activePalette.some(
                 (color) => color.id === supportColor.id,
             )
@@ -585,7 +735,6 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
 
             if (runId !== latestPipelineRun) return;
 
-            const baseplateColorId = palette[0].id;
             const { grid2D } = await processImageToStudGrid(
                 sourceFile,
                 targetWidthStuds,
@@ -596,32 +745,36 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             );
             if (runId !== latestPipelineRun) return;
 
-            const voxelGrid = extrudeGridTo3DVoxels(
+            const built = build3DFromGrid({
+                grid2D,
+                palette,
+                depthStuds,
+                addBaseplate,
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            });
+            if (runId !== latestPipelineRun) return;
+
+            lastBuilt3DSnapshot = {
                 grid2D,
                 depthStuds,
                 addBaseplate,
-                baseplateColorId,
-                {
-                    mode: volumeMode,
-                    isHollow,
-                    wallThicknessStuds: 1,
-                },
-            );
-
-            let layers = voxelGridToBuildLayers(voxelGrid);
-            if (autoSupportFloating) {
-                layers = resolveFloatingBricks(layers, supportColor.id);
-            }
-            const bom = generateBOM(layers, palette);
-            if (runId !== latestPipelineRun) return;
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            };
 
             set({
-                layers,
-                bom,
-                palette,
+                grid2D,
+                photoGrid2D: cloneGrid(grid2D),
+                hasPixelEdits: false,
+                layers: built.layers,
+                bom: built.bom,
+                palette: built.palette,
                 currentStepLayer: Math.min(
                     get().currentStepLayer,
-                    Math.max(0, layers.length - 1),
+                    Math.max(0, built.layers.length - 1),
                 ),
                 isProcessing: false,
                 processingError: null,
@@ -631,6 +784,9 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
             console.error("Brick pipeline failed.", error);
             if (runId !== latestPipelineRun) return;
             set({
+                grid2D: [],
+                photoGrid2D: [],
+                hasPixelEdits: false,
                 layers: [],
                 bom: [],
                 palette: DEFAULT_FILAMENT_PALETTE,
@@ -643,5 +799,234 @@ export const useBrickStore = create<BrickStore>((set, get) => ({
                 modelRevision: get().modelRevision + 1,
             });
         }
+    },
+
+    rebuildFromGrid: () => {
+        const {
+            grid2D,
+            palette,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode,
+            isHollow,
+            currentStepLayer,
+            modelRevision,
+        } = get();
+
+        if (grid2D.length === 0) return;
+
+        if (
+            lastBuilt3DSnapshot &&
+            lastBuilt3DSnapshot.grid2D === grid2D &&
+            lastBuilt3DSnapshot.depthStuds === depthStuds &&
+            lastBuilt3DSnapshot.addBaseplate === addBaseplate &&
+            lastBuilt3DSnapshot.autoSupportFloating === autoSupportFloating &&
+            lastBuilt3DSnapshot.volumeMode === volumeMode &&
+            lastBuilt3DSnapshot.isHollow === isHollow
+        ) {
+            return;
+        }
+
+        try {
+            const built = build3DFromGrid({
+                grid2D,
+                palette,
+                depthStuds,
+                addBaseplate,
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            });
+
+            lastBuilt3DSnapshot = {
+                grid2D,
+                depthStuds,
+                addBaseplate,
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            };
+
+            set({
+                layers: built.layers,
+                bom: built.bom,
+                palette: built.palette,
+                currentStepLayer: Math.min(
+                    currentStepLayer,
+                    Math.max(0, built.layers.length - 1),
+                ),
+                isProcessing: false,
+                processingError: null,
+                modelRevision: modelRevision + 1,
+            });
+        } catch (error) {
+            console.error("3D grid rebuild failed.", error);
+            set({
+                processingError:
+                    error instanceof Error
+                        ? error.message
+                        : "Model güncellenirken bir hata oluştu.",
+            });
+        }
+    },
+
+    updatePixelGrid: (nextGrid) => {
+        const {
+            palette,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode,
+            isHollow,
+            currentStepLayer,
+            modelRevision,
+        } = get();
+
+        try {
+            const built = build3DFromGrid({
+                grid2D: nextGrid,
+                palette,
+                depthStuds,
+                addBaseplate,
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            });
+
+            lastBuilt3DSnapshot = {
+                grid2D: nextGrid,
+                depthStuds,
+                addBaseplate,
+                autoSupportFloating,
+                volumeMode,
+                isHollow,
+            };
+
+            set({
+                grid2D: nextGrid,
+                hasPixelEdits: true,
+                layers: built.layers,
+                bom: built.bom,
+                palette: built.palette,
+                currentStepLayer: Math.min(
+                    currentStepLayer,
+                    Math.max(0, built.layers.length - 1),
+                ),
+                isProcessing: false,
+                processingError: null,
+                modelRevision: modelRevision + 1,
+            });
+        } catch (error) {
+            console.error("Pixel grid update failed.", error);
+            set({
+                processingError:
+                    error instanceof Error
+                        ? error.message
+                        : "Piksel düzenlemesi uygulanamadı.",
+            });
+        }
+    },
+
+    startBlankPixelCanvas: (width = 24, height = 24) => {
+        latestPipelineRun += 1;
+        latestAiEnhanceRun += 1;
+        abortActiveAiRequest();
+
+        const { paletteType, depthStuds, addBaseplate, autoSupportFloating, modelRevision } =
+            get();
+        const emptyGrid = createEmptyGrid(width, height);
+        const basePalette = getBasePaletteForType(paletteType);
+        const palette = ensurePaletteCoversGrid(
+            basePalette,
+            emptyGrid,
+            basePalette,
+        );
+
+        lastBuilt3DSnapshot = {
+            grid2D: emptyGrid,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode: "CHARACTER_VOXEL",
+            isHollow: false,
+        };
+
+        set({
+            sourceFile: null,
+            originalSourceFile: null,
+            selectedSampleId: null,
+            isBlankPixelCanvas: true,
+            hasPixelEdits: false,
+            grid2D: emptyGrid,
+            photoGrid2D: [],
+            palette,
+            layers: [],
+            bom: [],
+            volumeMode: "CHARACTER_VOXEL",
+            isHollow: false,
+            activeTab: "PIXEL_EDITOR",
+            currentStepLayer: 0,
+            isProcessing: false,
+            processingError: null,
+            isAiEnhanced: false,
+            aiEnhancedPreviewUrl: null,
+            appliedAiStyle: null,
+            aiStyleCache: {},
+            isAiEnhancing: false,
+            aiEnhanceError: null,
+            modelRevision: modelRevision + 1,
+        });
+    },
+
+    resetPixelEditsToPhoto: () => {
+        const {
+            photoGrid2D,
+            palette,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode,
+            isHollow,
+            currentStepLayer,
+            modelRevision,
+        } = get();
+
+        if (photoGrid2D.length === 0) return;
+
+        const restoredGrid = cloneGrid(photoGrid2D);
+        const built = build3DFromGrid({
+            grid2D: restoredGrid,
+            palette,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode,
+            isHollow,
+        });
+
+        lastBuilt3DSnapshot = {
+            grid2D: restoredGrid,
+            depthStuds,
+            addBaseplate,
+            autoSupportFloating,
+            volumeMode,
+            isHollow,
+        };
+
+        set({
+            grid2D: restoredGrid,
+            hasPixelEdits: false,
+            layers: built.layers,
+            bom: built.bom,
+            palette: built.palette,
+            currentStepLayer: Math.min(
+                currentStepLayer,
+                Math.max(0, built.layers.length - 1),
+            ),
+            isProcessing: false,
+            processingError: null,
+            modelRevision: modelRevision + 1,
+        });
     },
 }));

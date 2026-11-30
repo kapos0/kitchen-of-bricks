@@ -5,12 +5,6 @@ import type {
     PlacedBrick,
 } from "@/types/brick";
 
-interface OccupiedCell {
-    brick: PlacedBrick;
-    x: number;
-    z: number;
-}
-
 function cloneLayer(layer: BuildLayer): BuildLayer {
     return {
         layerIndex: layer.layerIndex,
@@ -19,34 +13,27 @@ function cloneLayer(layer: BuildLayer): BuildLayer {
     };
 }
 
-function brickCoversCell(brick: PlacedBrick, x: number, z: number): boolean {
-    return (
-        x >= brick.x &&
-        x < brick.x + brick.widthStuds &&
-        z >= brick.z &&
-        z < brick.z + brick.depthStuds
-    );
+function cellKey(x: number, z: number): string {
+    return `${x},${z}`;
 }
 
-function findBrickAt(
-    layers: BuildLayer[],
-    y: number,
-    x: number,
-    z: number,
-): OccupiedCell | null {
-    const layer = layers[y];
-    if (!layer) {
-        return null;
-    }
-
-    const brick = layer.bricks.find((candidate) =>
-        brickCoversCell(candidate, x, z),
-    );
-    return brick ? { brick, x, z } : null;
+function buildLayerOccupancySets(layers: BuildLayer[]): Set<string>[] {
+    return layers.map((layer) => {
+        const occupied = new Set<string>();
+        for (const brick of layer.bricks) {
+            for (let x = brick.x; x < brick.x + brick.widthStuds; x += 1) {
+                for (let z = brick.z; z < brick.z + brick.depthStuds; z += 1) {
+                    occupied.add(cellKey(x, z));
+                }
+            }
+        }
+        return occupied;
+    });
 }
 
 function addSupportBrick(
     layer: BuildLayer,
+    occupiedSet: Set<string>,
     y: number,
     x: number,
     z: number,
@@ -65,6 +52,7 @@ function addSupportBrick(
         isSupported: y <= 1,
     };
     layer.bricks.push(supportBrick);
+    occupiedSet.add(cellKey(x, z));
 
     const summaryKey = `1x1_${supportColorId}`;
     layer.requiredPartsSummary[summaryKey] =
@@ -76,6 +64,7 @@ export function resolveFloatingBricks(
     supportColorId: string,
 ): BuildLayer[] {
     const resolvedLayers = layers.map(cloneLayer);
+    const occupancySets = buildLayerOccupancySets(resolvedLayers);
 
     for (let y = resolvedLayers.length - 1; y >= 1; y -= 1) {
         const layer = resolvedLayers[y];
@@ -94,21 +83,17 @@ export function resolveFloatingBricks(
                     supportZ < brick.z + brick.depthStuds;
                     supportZ += 1
                 ) {
+                    const key = cellKey(supportX, supportZ);
                     let supportY = y - 1;
 
                     while (supportY >= 0) {
-                        const occupied = findBrickAt(
-                            resolvedLayers,
-                            supportY,
-                            supportX,
-                            supportZ,
-                        );
-                        if (occupied) {
+                        if (occupancySets[supportY].has(key)) {
                             break;
                         }
 
                         addSupportBrick(
                             resolvedLayers[supportY],
+                            occupancySets[supportY],
                             supportY,
                             supportX,
                             supportZ,

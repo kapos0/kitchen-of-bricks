@@ -220,11 +220,6 @@ export function extrudeGridTo3DVoxels(
 
     for (let y = 0; y < height; y += 1) {
         const row = grid2D[y];
-        const runs = findRowRuns(row);
-
-        if (runs.length === 0) {
-            continue;
-        }
 
         if (mode === "FLAT_EXTRUDE") {
             for (let z = 0; z < depthStuds; z += 1) {
@@ -238,6 +233,10 @@ export function extrudeGridTo3DVoxels(
         }
 
         if (mode === "CUP_REVOLVE") {
+            const runs = findRowRuns(row);
+            if (runs.length === 0) {
+                continue;
+            }
             // Revolve/Cup mode:
             // 1. Separate body and handle on this row using global bounds
             let rowBodyRun: Run | null = null;

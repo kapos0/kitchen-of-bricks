@@ -5,12 +5,14 @@ import { Printer } from "lucide-react";
 import { AiEnhanceBar } from "@/components/AiEnhanceBar";
 import { ControlSidebar } from "@/components/ControlSidebar";
 import { InteractiveManual3D } from "@/components/InteractiveManual3D";
+import { PixelArtEditor } from "@/components/PixelArtEditor";
 import { PrintPlatesView } from "@/components/PrintPlatesView";
 import { useEffect, useState } from "react";
 import { useBrickStore } from "@/store/useBrickStore";
 
 const tabs = [
     { id: "BUILDER_3D" as const, label: "3D Kurulum" },
+    { id: "PIXEL_EDITOR" as const, label: "Piksel Editör" },
     { id: "PRINT_PLATES" as const, label: "Baskı Plakaları" },
     { id: "BOM_LIST" as const, label: "Parça Listesi" },
 ];
@@ -25,6 +27,10 @@ export default function Home() {
     const processingError = useBrickStore((state) => state.processingError);
 
     const sourceFile = useBrickStore((state) => state.sourceFile);
+    const isBlankPixelCanvas = useBrickStore(
+        (state) => state.isBlankPixelCanvas,
+    );
+    const hasGrid = useBrickStore((state) => state.grid2D.length > 0);
     const targetWidthStuds = useBrickStore((state) => state.targetWidthStuds);
     const depthStuds = useBrickStore((state) => state.depthStuds);
     const volumeMode = useBrickStore((state) => state.volumeMode);
@@ -39,31 +45,44 @@ export default function Home() {
     const calibration = useBrickStore((state) => state.calibration);
     const loadSampleModel = useBrickStore((state) => state.loadSampleModel);
     const runPipeline = useBrickStore((state) => state.runPipeline);
+    const rebuildFromGrid = useBrickStore((state) => state.rebuildFromGrid);
 
-    // Keep initial sample load & 3D pipeline reactive even when sidebar is hidden in fullscreen
+    // Keep initial sample load reactive unless user opened a blank pixel canvas
     useEffect(() => {
-        if (!sourceFile) {
+        if (!sourceFile && !isBlankPixelCanvas) {
             void loadSampleModel("coffee-mug");
         }
-    }, [loadSampleModel, sourceFile]);
+    }, [loadSampleModel, sourceFile, isBlankPixelCanvas]);
 
+    // Stage 1: Image -> 2D Stud Grid (only runs when source image or 2D quantization settings change)
     useEffect(() => {
-        if (sourceFile) {
+        if (sourceFile && !isBlankPixelCanvas) {
             void runPipeline();
         }
     }, [
         sourceFile,
+        isBlankPixelCanvas,
         targetWidthStuds,
-        depthStuds,
-        volumeMode,
-        isHollow,
         paletteType,
         maxColors,
         autoRemoveBg,
-        addBaseplate,
-        autoSupportFloating,
         calibration,
         runPipeline,
+    ]);
+
+    // Stage 2: 2D Stud Grid -> 3D Voxels / Greedy Mesh / BOM (instant synchronous rebuild on 3D tweaks)
+    useEffect(() => {
+        if (hasGrid) {
+            rebuildFromGrid();
+        }
+    }, [
+        hasGrid,
+        depthStuds,
+        volumeMode,
+        isHollow,
+        addBaseplate,
+        autoSupportFloating,
+        rebuildFromGrid,
     ]);
 
     return (
@@ -118,17 +137,16 @@ export default function Home() {
                                 Çalışma alanı
                             </p>
                             <h2 className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-                                Fotoğrafını sevimli 3B brick modele dönüştür
+                                Fotoğrafını veya piksel çizimini 3B brick modele dönüştür
                             </h2>
                             <p className="mt-1 max-w-xl text-xs text-slate-500 sm:text-sm">
-                                Fotoğrafını yükle, boyutunu seç ve katman katman kurulum kılavuzunu hemen oluştur.
+                                Fotoğraf yükle ya da piksel editörde sıfırdan tasarla; katman katman kurulum ve 3B baskı dosyalarını hemen al.
                             </p>
                         </div>
-                        <div className="flex gap-2 text-xs">
-                            <span className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm">
-                                {layers.length} katman
-                            </span>
-                            <span className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm">
+                        <div className="flex items-center gap-3 text-xs font-medium text-slate-600">
+                            <span>{layers.length} katman</span>
+                            <span className="text-slate-300">·</span>
+                            <span>
                                 {bom.reduce(
                                     (total, item) => total + item.count,
                                     0,
@@ -187,6 +205,8 @@ export default function Home() {
                             </div>
                         </>
                     )}
+
+                    {activeTab === "PIXEL_EDITOR" && <PixelArtEditor />}
 
                     {activeTab === "PRINT_PLATES" && (
                         <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">

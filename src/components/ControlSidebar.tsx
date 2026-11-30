@@ -8,6 +8,7 @@ import {
     Coffee,
     Heart,
     ImageUp,
+    Pencil,
     SlidersHorizontal,
     Sparkles,
     UserRound,
@@ -91,6 +92,12 @@ export function ControlSidebar() {
     );
     const setPrinterTolerance = useBrickStore(
         (state) => state.setPrinterTolerance,
+    );
+    const startBlankPixelCanvas = useBrickStore(
+        (state) => state.startBlankPixelCanvas,
+    );
+    const isBlankPixelCanvas = useBrickStore(
+        (state) => state.isBlankPixelCanvas,
     );
 
     const selectFile = useCallback(
@@ -218,6 +225,19 @@ export function ControlSidebar() {
                         );
                     })}
                 </div>
+
+                <button
+                    type="button"
+                    onClick={() => startBlankPixelCanvas(24, 24)}
+                    className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                        isBlankPixelCanvas
+                            ? "border-blue-600 bg-blue-50 text-blue-700"
+                            : "border-slate-200 bg-white text-slate-700 hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-700"
+                    }`}
+                >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Sıfırdan Piksel Tasarla</span>
+                </button>
             </div>
 
             {/* Step 2: Simple Model Style (3 choices) */}

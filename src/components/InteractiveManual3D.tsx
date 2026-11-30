@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import {
     Edges,
@@ -48,6 +48,27 @@ interface BrickMeshProps {
 type CameraPreset = "ISO" | "TOP" | "FRONT" | "SIDE";
 
 const EMPTY_BRICK_SET = new Set<string>();
+const sharedBrickMaterials = new Map<string, THREE.MeshStandardMaterial>();
+
+function getSharedBrickMaterial(
+    colorHex: string,
+    isGhost: boolean,
+): THREE.MeshStandardMaterial {
+    const key = `${colorHex}_${isGhost ? "ghost" : "solid"}`;
+    const cached = sharedBrickMaterials.get(key);
+    if (cached) return cached;
+
+    const material = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness: isGhost ? 0.8 : 0.34,
+        metalness: 0.04,
+        transparent: isGhost,
+        opacity: isGhost ? 0.28 : 1.0,
+        depthWrite: !isGhost,
+    });
+    sharedBrickMaterials.set(key, material);
+    return material;
+}
 
 const BrickMesh = memo(function BrickMesh({
     brick,
@@ -70,15 +91,24 @@ const BrickMesh = memo(function BrickMesh({
         [brick.widthStuds, brick.depthStuds, studToleranceMm],
     );
 
-    useFrame((_, delta) => {
+    useFrame((state, delta) => {
         if (!meshRef.current || !isNewlyPlaced || isGhost) return;
         const targetY = brick.y * PHYSICAL_SPECS.BRICK_HEIGHT_MM;
+        const diff = Math.abs(meshRef.current.position.y - targetY);
+        if (diff < 0.02) {
+            if (meshRef.current.position.y !== targetY) {
+                meshRef.current.position.y = targetY;
+                state.invalidate();
+            }
+            return;
+        }
         meshRef.current.position.y = THREE.MathUtils.damp(
             meshRef.current.position.y,
             targetY,
             7,
             delta,
         );
+        state.invalidate();
     });
 
     const meshColor = showIntegrityColors && !isGhost
@@ -91,10 +121,16 @@ const BrickMesh = memo(function BrickMesh({
           ? "#94a3b8"
           : color ?? "#808080";
 
+    const material = useMemo(
+        () => getSharedBrickMaterial(meshColor, isGhost),
+        [meshColor, isGhost],
+    );
+
     return (
         <mesh
             ref={meshRef}
             geometry={geometry}
+            material={material}
             position={[
                 (brick.x + brick.widthStuds / 2) *
                     PHYSICAL_SPECS.STUD_PITCH_MM,
@@ -104,16 +140,6 @@ const BrickMesh = memo(function BrickMesh({
                     PHYSICAL_SPECS.STUD_PITCH_MM,
             ]}
         >
-            <meshPhysicalMaterial
-                color={meshColor}
-                roughness={isGhost ? 0.8 : 0.26}
-                metalness={0.02}
-                clearcoat={isGhost ? 0 : 0.32}
-                clearcoatRoughness={0.22}
-                transparent={isGhost}
-                opacity={isGhost ? 0.28 : 1.0}
-                depthWrite={!isGhost}
-            />
             {highlighted && !isGhost && (
                 <Edges color="#ffffff" threshold={15} />
             )}
@@ -154,6 +180,7 @@ function CameraController({
 }) {
     const prevPresetRef = useRef<CameraPreset | null>(null);
     const prevRevisionRef = useRef<number | null>(null);
+    const invalidate = useThree((state) => state.invalidate);
 
     // Initial positioning, model change framing, and user-triggered angle preset change
     useEffect(() => {
@@ -183,8 +210,9 @@ function CameraController({
                 cam.position.set(cameraDistance * 1.25, targetY, 0);
             }
             controls.update();
+            invalidate();
         }
-    }, [cameraPreset, modelRevision, cameraDistance, targetY, controlsRef]);
+    }, [cameraPreset, modelRevision, cameraDistance, targetY, controlsRef, invalidate]);
 
     // Handle interactive D-pad pan, zoom, layer focus, and reset
     useEffect(() => {
@@ -234,7 +262,8 @@ function CameraController({
                 break;
         }
         controls.update();
-    }, [cameraAction, cameraDistance, targetY, controlsRef]);
+        invalidate();
+    }, [cameraAction, cameraDistance, targetY, controlsRef, invalidate]);
 
     return null;
 }
@@ -711,12 +740,13 @@ export function InteractiveManual3D() {
             </div>
         ) : (
             <Canvas
+                frameloop="demand"
                 gl={{
                     antialias: true,
                     alpha: true,
                     powerPreference: "high-performance",
                 }}
-                dpr={[1, 2]}
+                dpr={[1, 1.5]}
                 camera={{
                     position: [0, 140, 420],
                     fov: 38,

@@ -235,6 +235,63 @@ export function applyColorCalibration(
     return [clampByte(curR), clampByte(curG), clampByte(curB)];
 }
 
+interface PaletteShortcutCache {
+    white?: FilamentColor;
+    lightGray?: FilamentColor;
+    darkGray?: FilamentColor;
+    black?: FilamentColor;
+    azure?: FilamentColor;
+    blue?: FilamentColor;
+    navy?: FilamentColor;
+    purple?: FilamentColor;
+    brown?: FilamentColor;
+    tan?: FilamentColor;
+    nougat?: FilamentColor;
+    chromaticCandidates: FilamentColor[];
+    rgbCache: Map<number, FilamentColor>;
+}
+
+const paletteLookupCache = new WeakMap<FilamentColor[], PaletteShortcutCache>();
+
+function getPaletteCache(palette: FilamentColor[]): PaletteShortcutCache {
+    const existing = paletteLookupCache.get(palette);
+    if (existing) return existing;
+
+    const byId = new Map(palette.map((p) => [p.id, p]));
+    const findByIds = (ids: readonly string[]) => {
+        for (const id of ids) {
+            const match = byId.get(id);
+            if (match) return match;
+        }
+        return undefined;
+    };
+
+    const entry: PaletteShortcutCache = {
+        white: findByIds(["brick-white", "pla-white", "white"]),
+        lightGray: findByIds(["brick-light-gray", "pla-silver", "gray"]),
+        darkGray: findByIds(["brick-dark-gray", "gray"]),
+        black: findByIds(["brick-black", "pla-black", "black"]),
+        azure: findByIds(["brick-medium-azure", "pla-cyan", "cyan", "light-blue"]),
+        blue: findByIds(["brick-blue", "pla-blue"]),
+        navy: findByIds(["brick-dark-blue", "navy"]),
+        purple: findByIds(["brick-dark-blue", "brick-purple", "pla-purple"]),
+        brown: findByIds(["brick-brown", "pla-brown", "brown"]),
+        tan: findByIds(["brick-tan", "beige"]),
+        nougat: findByIds(["brick-medium-nougat", "brick-tan"]),
+        chromaticCandidates: palette.filter(
+            (filament) =>
+                filament.id !== "brick-black" &&
+                filament.id !== "brick-white" &&
+                filament.id !== "pla-black" &&
+                filament.id !== "pla-white",
+        ),
+        rgbCache: new Map<number, FilamentColor>(),
+    };
+
+    paletteLookupCache.set(palette, entry);
+    return entry;
+}
+
 export function findNearestFilament(
     r: number,
     g: number,
@@ -245,6 +302,20 @@ export function findNearestFilament(
         throw new Error("Cannot find a nearest filament in an empty palette.");
     }
 
+    const cache = getPaletteCache(palette);
+    const cacheKey = ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);
+    const cached = cache.rgbCache.get(cacheKey);
+    if (cached) {
+        return cached;
+    }
+
+    const storeAndReturn = (result: FilamentColor): FilamentColor => {
+        if (cache.rgbCache.size < 4096) {
+            cache.rgbCache.set(cacheKey, result);
+        }
+        return result;
+    };
+
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const chroma = max - min;
@@ -252,43 +323,14 @@ export function findNearestFilament(
 
     // 1. ACHROMATIC COLORS (White, Light Gray, Dark Gray, Black)
     // Low saturation / low chroma pixels MUST NEVER match to chromatic colors like Cyan, Blue, Red, Green.
-    // Accurately balances sword blade (shiny silver Açık Gri & Beyaz highlights), dark gray shading, and black borders.
     if (sat < 0.15 || chroma < 18) {
-        if (max >= 190) {
-            const white = palette.find(
-                (p) =>
-                    p.id === "brick-white" ||
-                    p.id === "pla-white" ||
-                    p.id === "white",
-            );
-            if (white) return white;
-        }
-        if (max >= 110) {
-            const lightGray = palette.find(
-                (p) =>
-                    p.id === "brick-light-gray" ||
-                    p.id === "pla-silver" ||
-                    p.id === "gray",
-            );
-            if (lightGray) return lightGray;
-        }
-        if (max >= 50) {
-            const darkGray = palette.find(
-                (p) => p.id === "brick-dark-gray" || p.id === "gray",
-            );
-            if (darkGray) return darkGray;
-        }
-        const black = palette.find(
-            (p) =>
-                p.id === "brick-black" ||
-                p.id === "pla-black" ||
-                p.id === "black",
-        );
-        if (black) return black;
+        if (max >= 190 && cache.white) return storeAndReturn(cache.white);
+        if (max >= 110 && cache.lightGray) return storeAndReturn(cache.lightGray);
+        if (max >= 50 && cache.darkGray) return storeAndReturn(cache.darkGray);
+        if (cache.black) return storeAndReturn(cache.black);
     }
 
     // 2. CYAN / TURQUOISE HUE (155 - 205 deg) with genuine color saturation
-    // e.g. Turquoise shirt, diamond armor/tools
     let hue = 0;
     if (chroma > 0) {
         if (max === r) {
@@ -300,88 +342,46 @@ export function findNearestFilament(
         }
     }
 
-    if (hue >= 155 && hue <= 205 && sat >= 0.2) {
-        const azure = palette.find(
-            (p) =>
-                p.id === "brick-medium-azure" ||
-                p.id === "pla-cyan" ||
-                p.id === "cyan" ||
-                p.id === "light-blue",
-        );
-        if (azure) return azure;
+    if (hue >= 155 && hue <= 205 && sat >= 0.2 && cache.azure) {
+        return storeAndReturn(cache.azure);
     }
 
     // 3. BLUE / DARK BLUE / NAVY HUE (205 - 260 deg) with saturation
-    // e.g. Blue pants / jeans
     if (hue > 205 && hue <= 260 && sat >= 0.18) {
-        if (max > 130 && b > 140) {
-            const blue = palette.find(
-                (p) => p.id === "brick-blue" || p.id === "pla-blue",
-            );
-            if (blue) return blue;
+        if (max > 130 && b > 140 && cache.blue) {
+            return storeAndReturn(cache.blue);
         }
-        const navy = palette.find(
-            (p) => p.id === "brick-dark-blue" || p.id === "navy",
-        );
-        if (navy) return navy;
+        if (cache.navy) return storeAndReturn(cache.navy);
     }
 
     // 4. PURPLE / INDIGO HUE (260 - 315 deg)
-    if (hue > 260 && hue <= 315 && sat >= 0.18) {
-        const purple = palette.find(
-            (p) =>
-                p.id === "brick-dark-blue" ||
-                p.id === "brick-purple" ||
-                p.id === "pla-purple",
-        );
-        if (purple) return purple;
+    if (hue > 260 && hue <= 315 && sat >= 0.18 && cache.purple) {
+        return storeAndReturn(cache.purple);
     }
 
     // 5. WARM TONES: Skin vs Hair vs Tan (15 - 48 deg, R > G and G > B)
-    // In 3D renders with directional lighting, skin in shadows has R around 67-120 (arm holding sword, shaded face).
-
     if (hue >= 15 && hue <= 48 && sat >= 0.15 && r > g && g > b) {
-        // Deep espresso brown hair & beard shadow (in source images: R < 54, max < 54)
-        if (r < 54 || max < 54) {
-            const brown = palette.find(
-                (p) =>
-                    p.id === "brick-brown" ||
-                    p.id === "pla-brown" ||
-                    p.id === "brown",
-            );
-            if (brown) return brown;
+        if ((r < 54 || max < 54) && cache.brown) {
+            return storeAndReturn(cache.brown);
         }
-        // Very light skin / highlights
-        if (max >= 185 && g >= 165) {
-            const tan = palette.find(
-                (p) => p.id === "brick-tan" || p.id === "beige",
-            );
-            if (tan) return tan;
+        if (max >= 185 && g >= 165 && cache.tan) {
+            return storeAndReturn(cache.tan);
         }
-        // Human skin tone (illuminated and shaded skin on arms, hands, face, neck)
-        const nougat =
-            palette.find((p) => p.id === "brick-medium-nougat") ??
-            palette.find((p) => p.id === "brick-tan");
-        if (nougat) return nougat;
+        if (cache.nougat) {
+            return storeAndReturn(cache.nougat);
+        }
     }
 
     // 6. CIE DeltaE 2:1:1 (kL=2.0) Perceptual Color Matching
-    // Accurately classifies skin tones (medium nougat, tan), pants (dark blue), hair (brown), etc.
     const sourceLab = rgbToLab(r, g, b);
-    let nearest = palette[0];
+    const candidates =
+        sat >= 0.2 && cache.chromaticCandidates.length > 0
+            ? cache.chromaticCandidates
+            : palette;
+    let nearest = candidates[0];
     let nearestDistance = Infinity;
 
-    for (const filament of palette) {
-        // If the source pixel has visible color saturation (sat >= 0.20), avoid achromatic black/white
-        if (
-            sat >= 0.2 &&
-            (filament.id === "brick-black" ||
-                filament.id === "brick-white" ||
-                filament.id === "pla-black" ||
-                filament.id === "pla-white")
-        ) {
-            continue;
-        }
+    for (const filament of candidates) {
         const distance = deltaE2000(sourceLab, filament.lab, 2.0);
         if (distance < nearestDistance) {
             nearest = filament;
@@ -389,7 +389,7 @@ export function findNearestFilament(
         }
     }
 
-    return nearest;
+    return storeAndReturn(nearest);
 }
 
 export function removeSolidBackground(
