@@ -1,36 +1,20 @@
-# kitchen-of-bricks
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-With an online brick application, you can create your own bricks based on the designs you choose, and then build models either digitally online or physically using a 3D printer. Created With Next.JS
+# Run and deploy your AI Studio app
 
-## Interactive online building
+This contains everything you need to run your app locally.
 
-The 3D builder includes a layer-by-layer assembly mode. Parts for the active
-layer appear in the right-hand tray; click a part or drag it into the model
-area to place it. Newly placed bricks animate into position, while completed
-layers remain visible as you move through the build guide.
+View your app in AI Studio: https://ai.studio/apps/9fdf3a69-0b52-432f-832c-5de0a8442354
 
-## Desktop app
+## Run Locally
 
-The project also runs as an Electron desktop app:
+**Prerequisites:**  Node.js
 
-```bash
-pnpm electron:dev
-```
 
-The Linux development command does not require changing ownership or
-permissions inside `node_modules`; it uses Electron's development-only
-no-sandbox/software-rendering fallback. Production packages keep sandboxing
-enabled.
-
-Build installers on the current platform with:
-
-```bash
-pnpm electron:build
-```
-
-Platform-specific commands are also available:
-
-```bash
-pnpm electron:build:linux
-pnpm electron:build:win
-```
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`

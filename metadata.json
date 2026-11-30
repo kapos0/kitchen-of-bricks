@@ -1,8 +1,6 @@
 {
   "name": "Brick'kitchen",
-  "description": "Görsellerini katmanlı, basılabilir brick modellerine dönüştür.",
+  "description": "Fotoğraflardan ve piksel tasarımlardan 3D yazıcıda basılabilir parçalı brick veya tek parça 3B modeller üreten Türkçe tasarım stüdyosu.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

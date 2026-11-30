@@ -1,82 +1,40 @@
 {
-    "name": "kitchen-of-bricks",
-    "version": "0.1.0",
-    "description": "PNG görsellerinden basılabilir brick modelleri ve STL dosyaları üretir.",
-    "type": "module",
-    "author": {
-        "name": "kapos",
-        "email": "memetenesturhan@gmail.com"
-    },
-    "private": true,
-    "main": "electron/main.js",
-    "scripts": {
-        "dev": "next dev",
-        "build": "next build",
-        "start": "next start",
-        "lint": "eslint",
-        "electron:dev": "concurrently -k \"pnpm run dev\" \"wait-on http-get://127.0.0.1:3000 && electron .\"",
-        "electron:prepare": "node scripts/prepare-electron.mjs",
-        "electron:build": "pnpm run build && pnpm run electron:prepare && electron-builder",
-        "electron:build:linux": "pnpm run build && pnpm run electron:prepare && electron-builder --linux",
-        "electron:build:win": "pnpm run build && pnpm run electron:prepare && electron-builder --win"
-    },
-    "dependencies": {
-        "@google/genai": "^3.6.1",
-        "@react-three/drei": "^10.7.9",
-        "@react-three/fiber": "^9.8.2",
-        "lucide-react": "^1.70.0",
-        "next": "16.4.6",
-        "react": "19.3.0",
-        "react-dom": "19.3.0",
-        "three": "0.182.0",
-        "three-stdlib": "^2.36.1",
-        "zustand": "^5.0.16"
-    },
-    "devDependencies": {
-        "@tailwindcss/turbopack": "^4",
-        "@types/node": "^20",
-        "@types/react": "^19",
-        "@types/react-dom": "^19",
-        "@types/three": "0.182.0",
-        "babel-plugin-react-compiler": "1.0.0",
-        "concurrently": "^9.1.2",
-        "electron": "^35.0.0",
-        "electron-builder": "^25.1.8",
-        "eslint": "^9",
-        "eslint-config-next": "16.4.3",
-        "tailwindcss": "^4",
-        "typescript": "^5",
-        "wait-on": "^8.0.2"
-    },
-    "build": {
-        "appId": "com.kitchenofbricks.app",
-        "productName": "Kitchen of Bricks",
-        "files": [
-            "electron/**/*",
-            "package.json"
-        ],
-        "extraResources": [
-            {
-                "from": ".next/standalone",
-                "to": "standalone"
-            }
-        ],
-        "directories": {
-            "buildResources": "public",
-            "output": "dist"
-        },
-        "linux": {
-            "target": [
-                "AppImage",
-                "deb"
-            ],
-            "category": "Graphics"
-        },
-        "win": {
-            "target": [
-                "nsis",
-                "portable"
-            ]
-        }
-    }
+  "name": "react-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "jszip": "^3.10.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "three": "^0.187.0",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
 }
