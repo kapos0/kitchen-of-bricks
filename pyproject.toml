@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brick-kitchen"
+version = "2.0.0"
+description = "Yerel 3D Brick & Baski Studyosu (Linux & Windows Python Masaustu Uygulamasi)"
+requires-python = ">=3.9"
+dependencies = [
+    "Pillow>=10.0.0",
+    "google-genai>=1.0.0",
+]
+
+[project.scripts]
+brick-kitchen = "brick_kitchen.app:run"

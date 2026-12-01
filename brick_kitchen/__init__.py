@@ -1,0 +1,1 @@
+"""Brick'kitchen core package."""

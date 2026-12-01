@@ -1,8 +1,10 @@
-node_modules/
-build/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
 dist/
-coverage/
+build/
+*.egg-info/
 .DS_Store
-*.log
-.env*
-!.env.example
+Thumbs.db
