@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildModelFromGrid,
+  buildModelFromRecipe,
+  computeBrickPlasticVolumeMm3,
+  detectOverhangs,
+  ensureConnectivityAndGrounding,
+  hollowVoxels,
+  mergeVoxelsToBricks,
+  normalizeVoxelGrid,
+  parseVoxelKey,
+  rasterizeRecipe,
+  voxelKey,
+} from '../voxelEngine';
+import { PLA_PALETTE, findNearestColor, quantizeGridColors } from '../palette';
+import { PRESET_TEMPLATES } from '../presets';
+import {
+  computeColorPlateSummaries,
+  generateColorPlateStls,
+  generateMonolithicStl,
+  parseStlBuffer,
+} from '../stlEngine';
+import { generateBomCsv, generatePrintableBookletHtml } from '../exporters';
+import { convertImageDataTo2DMosaicGrid } from '../localImageTo3d';
+import type { ModelRecipe, VoxelGrid } from '../types';
+
+test('PLA palette contains 36-40 realistic colors and nearest color matching works', () => {
+  assert.ok(PLA_PALETTE.length >= 36 && PLA_PALETTE.length <= 40);
+  const red = findNearestColor(215, 45, 35);
+  assert.equal(red.id, 'red');
+  const white = findNearestColor(250, 250, 248);
+  assert.equal(white.id, 'white');
+});
+
+test('color quantization respects maxColors economy limit', () => {
+  const voxels = new Map<string, string>();
+  const colors = ['red', 'blue', 'yellow', 'green', 'orange', 'purple', 'pink', 'cyan', 'brown', 'black'];
+  colors.forEach((c, idx) => {
+    for (let k = 0; k < (10 - idx); k++) {
+      voxels.set(voxelKey(idx, 0, k), c);
+    }
+  });
+  const grid: VoxelGrid = { width: 10, height: 1, depth: 10, voxels };
+  const quantized = quantizeGridColors(grid, 5);
+  const uniqueColors = new Set(quantized.voxels.values());
+  assert.ok(uniqueColors.size <= 5, `Expected <= 5 colors, got ${uniqueColors.size}`);
+  assert.ok(uniqueColors.has('black'), 'High-contrast black accent should be preserved');
+});
+
+test('rasterizeRecipe supports add/carve operations and grounds model to y=0', () => {
+  const recipe: ModelRecipe = {
+    title: 'Test Küp',
+    description: 'Test',
+    style: 'minecraft',
+    scale: 'compact',
+    parts: [
+      { x0: 5, x1: 8, y0: 4, y1: 7, z0: 3, z1: 6, colorId: 'blue', operation: 'add' },
+      { x0: 6, x1: 7, y0: 5, y1: 6, z0: 4, z1: 5, colorId: 'blue', operation: 'carve' },
+    ],
+    details: [{ x: 5, y: 7, z: 6, colorId: 'yellow' }],
+  };
+  const grid = rasterizeRecipe(recipe, 6);
+  // 4x4x4 = 64 minus 2x2x2 = 8 -> 56 voxels
+  assert.equal(grid.voxels.size, 56);
+  assert.equal(grid.width, 4);
+  assert.equal(grid.height, 4);
+  assert.equal(grid.depth, 4);
+  assert.equal(grid.voxels.get(voxelKey(0, 3, 3)), 'yellow');
+});
+
+test('ensureConnectivityAndGrounding bridges detached floating clusters', () => {
+  const voxels = new Map<string, string>();
+  // Grounded block at y = 0..1
+  voxels.set(voxelKey(0, 0, 0), 'red');
+  voxels.set(voxelKey(0, 1, 0), 'red');
+  // Floating island at y = 4
+  voxels.set(voxelKey(0, 4, 0), 'yellow');
+  voxels.set(voxelKey(1, 4, 0), 'yellow');
+
+  const grid = normalizeVoxelGrid(voxels);
+  const fixed = ensureConnectivityAndGrounding(grid);
+
+  // Bridge voxels should fill y=2 and y=3 at (0, *, 0)
+  assert.ok(fixed.voxels.has(voxelKey(0, 2, 0)));
+  assert.ok(fixed.voxels.has(voxelKey(0, 3, 0)));
+  assert.ok(fixed.voxels.size >= 6);
+});
+
+test('hollowVoxels significantly reduces solid interior voxels while keeping outer shell', () => {
+  // 8x8x8 solid cube = 512 voxels
+  const voxels = new Map<string, string>();
+  for (let x = 0; x < 8; x++) {
+    for (let y = 0; y < 8; y++) {
+      for (let z = 0; z < 8; z++) {
+        voxels.set(voxelKey(x, y, z), 'white');
+      }
+    }
+  }
+  const solid: VoxelGrid = { width: 8, height: 8, depth: 8, voxels };
+  const hollowed = hollowVoxels(solid);
+
+  assert.ok(hollowed.voxels.size < solid.voxels.size * 0.65, `Expected significant hollow savings, got ${hollowed.voxels.size} / ${solid.voxels.size}`);
+  // Outer corner must still exist
+  assert.ok(hollowed.voxels.has(voxelKey(0, 0, 0)));
+  assert.ok(hollowed.voxels.has(voxelKey(7, 7, 7)));
+  // Deep interior center should be removed
+  assert.equal(hollowed.voxels.has(voxelKey(4, 3, 4)), false);
+});
+
+test('mergeVoxelsToBricks covers every voxel exactly once and alternates orientation per layer', () => {
+  // 4x2x4 solid block (2 layers)
+  const voxels = new Map<string, string>();
+  for (let y = 0; y < 2; y++) {
+    for (let x = 0; x < 4; x++) {
+      for (let z = 0; z < 4; z++) {
+        voxels.set(voxelKey(x, y, z), 'red');
+      }
+    }
+  }
+  const grid: VoxelGrid = { width: 4, height: 2, depth: 4, voxels };
+  const { bricks, layers } = mergeVoxelsToBricks(grid);
+
+  // Layer 0 (even) -> two 4x2 bricks along X
+  assert.equal(layers[0].length, 2);
+  assert.equal(layers[0][0].sizeX, 4);
+  assert.equal(layers[0][0].sizeZ, 2);
+
+  // Layer 1 (odd) -> two 2x4 bricks along Z (cross-interlocking!)
+  assert.equal(layers[1].length, 2);
+  assert.equal(layers[1][0].sizeX, 2);
+  assert.equal(layers[1][0].sizeZ, 4);
+
+  // Verify exact 1:1 voxel coverage with zero overlap
+  const covered = new Set<string>();
+  for (const b of bricks) {
+    for (let dx = 0; dx < b.sizeX; dx++) {
+      for (let dz = 0; dz < b.sizeZ; dz++) {
+        const k = voxelKey(b.x + dx, b.y, b.z + dz);
+        assert.equal(covered.has(k), false, `Overlap at ${k}`);
+        assert.equal(grid.voxels.get(k), b.colorId);
+        covered.add(k);
+      }
+    }
+  }
+  assert.equal(covered.size, grid.voxels.size);
+});
+
+test('all 14 preset templates build cleanly and hollowing strictly saves PLA without ever increasing brick count', () => {
+  assert.equal(PRESET_TEMPLATES.length, 14);
+  for (const preset of PRESET_TEMPLATES) {
+    assert.ok(preset.category.trim().length > 0, `${preset.name} should have a category`);
+    const builtHollow = buildModelFromRecipe(preset.recipe, {
+      hollowEnabled: true,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+      maxColors: 6,
+    });
+    const builtSolid = buildModelFromRecipe(preset.recipe, {
+      hollowEnabled: false,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+      maxColors: 6,
+    });
+    assert.ok(builtHollow.bricks.length > 10, `${preset.name} should have bricks`);
+    assert.ok(builtHollow.stats.layerCount >= 10, `${preset.name} should have real 3D height`);
+    assert.ok(
+      builtHollow.stats.voxelCount < builtSolid.stats.voxelCount,
+      `${preset.name}: hollowing should remove interior voxels`,
+    );
+    assert.ok(
+      builtHollow.stats.brickCount <= builtSolid.stats.brickCount,
+      `${preset.name}: hollowing must NEVER increase brick count (hollow=${builtHollow.stats.brickCount} vs solid=${builtSolid.stats.brickCount})`,
+    );
+    assert.ok(
+      builtHollow.stats.estimatedGramsPla < builtSolid.stats.estimatedGramsPla,
+      `${preset.name}: hollowing must strictly reduce PLA grams (hollow=${builtHollow.stats.estimatedGramsPla}g vs solid=${builtSolid.stats.estimatedGramsPla}g)`,
+    );
+
+    // Verify hollowed shell stays 100% 6-connected (no floating upper shells or mid-air orphans)
+    const visited = new Set<string>();
+    const firstKey = builtHollow.finalGrid.voxels.keys().next().value!;
+    const queue = [firstKey];
+    visited.add(firstKey);
+    while (queue.length > 0) {
+      const curr = queue.pop()!;
+      const [x, y, z] = parseVoxelKey(curr);
+      for (const [dx, dy, dz] of [
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+      ]) {
+        const nk = voxelKey(x + dx, y + dy, z + dz);
+        if (builtHollow.finalGrid.voxels.has(nk) && !visited.has(nk)) {
+          visited.add(nk);
+          queue.push(nk);
+        }
+      }
+    }
+    assert.equal(
+      visited.size,
+      builtHollow.finalGrid.voxels.size,
+      `${preset.name}: hollowed shell must remain a single 6-connected structure`,
+    );
+  }
+});
+
+test('Mode A color plates never include auto-supports and produce valid binary STL', () => {
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, { hollowEnabled: true, pitchMm: 8 });
+  const platesWithoutOpt = generateColorPlateStls(model, { pitchMm: 8, toleranceMm: 0.15 });
+  const platesEvenIfFlagPassed = generateColorPlateStls(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true, // Mode A MUST ignore this!
+  });
+
+  assert.equal(platesWithoutOpt.length, model.stats.colorCount);
+  assert.equal(platesWithoutOpt[0].triangleCount, platesEvenIfFlagPassed[0].triangleCount);
+
+  // Validate binary STL byte size = 84 + 50 * triangleCount
+  const firstPlate = platesWithoutOpt[0];
+  assert.equal(firstPlate.buffer.byteLength, 84 + firstPlate.triangleCount * 50);
+
+  // Round-trip parse via parseStlBuffer
+  const parsed = parseStlBuffer(firstPlate.buffer, 'test-plate.stl');
+  assert.equal(parsed.triangleCount, firstPlate.triangleCount);
+  assert.ok(parsed.sizeXMm > 0 && parsed.sizeYMm > 0 && parsed.sizeZMm > 0);
+});
+
+test('Mode B monolithic STL detects overhangs and adds support pillars only when enabled', () => {
+  // Build an overhanging L-shape
+  const voxels = new Map<string, string>();
+  voxels.set(voxelKey(0, 0, 0), 'gray');
+  voxels.set(voxelKey(0, 1, 0), 'gray');
+  voxels.set(voxelKey(0, 2, 0), 'gray');
+  voxels.set(voxelKey(1, 2, 0), 'gray'); // Overhang at (1, 2, 0)
+  voxels.set(voxelKey(2, 2, 0), 'gray'); // Overhang at (2, 2, 0)
+
+  const grid = normalizeVoxelGrid(voxels);
+  const overhangs = detectOverhangs(grid);
+  assert.equal(overhangs.length, 2);
+
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, { hollowEnabled: true, pitchMm: 8 });
+  assert.ok(model.overhangs.length > 0, 'Minecraft chicken has wing/beak/body overhangs');
+
+  const monoNoSupport = generateMonolithicStl(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: false,
+  });
+  const monoWithSupport = generateMonolithicStl(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+  });
+
+  assert.equal(monoNoSupport.supportPillarCount, 0);
+  assert.ok(monoWithSupport.supportPillarCount > 0);
+  assert.ok(monoWithSupport.triangleCount > monoNoSupport.triangleCount);
+  assert.equal(monoWithSupport.buffer.byteLength, 84 + monoWithSupport.triangleCount * 50);
+});
+
+test('CSV BOM and printable HTML booklet exporters produce valid Turkish outputs with PLA totals', () => {
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[1].recipe, {
+    hollowEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+  });
+  const csv = generateBomCsv(model);
+  assert.ok(
+    csv.startsWith('\uFEFFRenk;Renk Kodu;Parça Ölçüsü;Adet;Parça Başına Çivi;Toplam Çivi;Tahmini PLA (g)'),
+  );
+  const lines = csv.split('\n');
+  assert.equal(lines.length, model.bom.length + 2, 'CSV should include header, BOM rows, and TOPLAM footer');
+  assert.ok(lines[lines.length - 1].startsWith('"TOPLAM";'));
+
+  const html = generatePrintableBookletHtml(model);
+  assert.ok(html.includes('<!doctype html>'));
+  assert.ok(html.includes(model.title));
+  assert.ok(html.includes('Katman 1 /'));
+  assert.ok(html.includes('TOPLAM'));
+  assert.ok(html.includes('<svg'));
+});
+
+test('convertImageDataTo2DMosaicGrid builds strictly flat 1-layer brick mosaic preserving image colors', () => {
+  // 40x40 RGBA image with 4 distinct color quadrants: Red, Blue, Yellow, Green
+  const w = 40;
+  const h = 40;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      let rgb: [number, number, number];
+      if (y < 20 && x < 20) rgb = [215, 40, 30]; // Red (top-left)
+      else if (y < 20 && x >= 20) rgb = [25, 95, 200]; // Blue (top-right)
+      else if (y >= 20 && x < 20) rgb = [245, 205, 30]; // Yellow (bottom-left)
+      else rgb = [35, 145, 55]; // Green (bottom-right)
+      data[idx] = rgb[0];
+      data[idx + 1] = rgb[1];
+      data[idx + 2] = rgb[2];
+      data[idx + 3] = 255;
+    }
+  }
+
+  const grid = convertImageDataTo2DMosaicGrid({ width: w, height: h, data }, 'compact', 6);
+  assert.equal(grid.height, 1, 'Mosaic must be strictly 2D (height === 1)');
+  assert.equal(grid.width, 18);
+  assert.equal(grid.depth, 18);
+  assert.equal(grid.voxels.size, 18 * 18);
+
+  // Every voxel must lie on y = 0
+  for (const key of grid.voxels.keys()) {
+    const [, y] = parseVoxelKey(key);
+    assert.equal(y, 0);
+  }
+
+  // Distinct quadrant colors preserved
+  const topLeft = grid.voxels.get(voxelKey(2, 0, 2));
+  const topRight = grid.voxels.get(voxelKey(15, 0, 2));
+  const bottomLeft = grid.voxels.get(voxelKey(2, 0, 15));
+  const bottomRight = grid.voxels.get(voxelKey(15, 0, 15));
+  assert.equal(new Set([topLeft, topRight, bottomLeft, bottomRight]).size, 4);
+
+  // Full brick build produces 1 layer, merges into larger bricks, and has zero overhangs
+  const built = buildModelFromGrid(
+    grid,
+    { title: 'Test Mozaik', description: '2B test' },
+    { hollowEnabled: true, pitchMm: 8 },
+  );
+  assert.equal(built.stats.layerCount, 1);
+  assert.equal(built.overhangs.length, 0);
+  assert.ok(built.stats.brickCount < built.stats.voxelCount, 'Adjacent same-color studs should merge into bricks');
+});
+
+test('convertImageDataTo2DMosaicGrid skips transparent pixels on transparent PNGs', () => {
+  const w = 36;
+  const h = 36;
+  const data = new Uint8ClampedArray(w * h * 4); // starts all transparent (a = 0)
+  // Draw an opaque orange square in the center (12..24)
+  for (let y = 12; y < 24; y++) {
+    for (let x = 12; x < 24; x++) {
+      const idx = (y * w + x) * 4;
+      data[idx] = 240;
+      data[idx + 1] = 125;
+      data[idx + 2] = 25;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const grid = convertImageDataTo2DMosaicGrid({ width: w, height: h, data }, 'compact', 6);
+  assert.equal(grid.height, 1);
+  assert.ok(grid.width <= 8 && grid.depth <= 8, 'Transparent margin should be trimmed cleanly');
+  assert.ok(grid.voxels.size > 0);
+});
+
+test('BOM, Color Plates, and Model Stats reconcile 100% on brick count, studs, colors, and PLA grams across all 14 presets', () => {
+  const opts = { hollowEnabled: true, pitchMm: 8, toleranceMm: 0.15, maxColors: 6 };
+  for (const preset of PRESET_TEMPLATES) {
+    const model = buildModelFromRecipe(preset.recipe, opts);
+    const plateSummaries = computeColorPlateSummaries(model, {
+      pitchMm: opts.pitchMm,
+      toleranceMm: opts.toleranceMm,
+    });
+
+    const bomBricks = model.bom.reduce((s, r) => s + r.count, 0);
+    const bomStuds = model.bom.reduce((s, r) => s + r.count * r.studsPerBrick, 0);
+    const bomGrams = model.bom.reduce((s, r) => s + r.estimatedGramsPla, 0);
+
+    const plateBricks = plateSummaries.reduce((s, p) => s + p.brickCount, 0);
+    const plateStuds = plateSummaries.reduce((s, p) => s + p.totalStuds, 0);
+    const plateGrams = plateSummaries.reduce((s, p) => s + p.estimatedGramsPla, 0);
+
+    assert.equal(bomBricks, model.stats.brickCount, `${preset.name}: BOM bricks !== model brickCount`);
+    assert.equal(plateBricks, model.stats.brickCount, `${preset.name}: Plate bricks !== model brickCount`);
+    assert.equal(bomStuds, model.stats.voxelCount, `${preset.name}: BOM studs !== model voxelCount`);
+    assert.equal(plateStuds, model.stats.voxelCount, `${preset.name}: Plate studs !== model voxelCount`);
+    assert.equal(plateSummaries.length, model.stats.colorCount, `${preset.name}: Plate count !== colorCount`);
+    assert.ok(model.stats.colorCount <= opts.maxColors, `${preset.name}: exceeded maxColors`);
+    assert.ok(
+      Math.abs(bomGrams - model.stats.estimatedGramsPla) <= 0.6,
+      `${preset.name}: BOM grams (${bomGrams}) drifted from model grams (${model.stats.estimatedGramsPla})`,
+    );
+    assert.ok(
+      Math.abs(plateGrams - model.stats.estimatedGramsPla) <= 0.6,
+      `${preset.name}: Plate grams (${plateGrams}) drifted from model grams (${model.stats.estimatedGramsPla})`,
+    );
+
+    // Every plate's breakdown must sum to its brickCount
+    for (const plate of plateSummaries) {
+      const breakdownCount = plate.breakdown.reduce((s, b) => s + b.count, 0);
+      assert.equal(breakdownCount, plate.brickCount, `${preset.name} ${plate.colorName}: breakdown mismatch`);
+    }
+  }
+});
+
+test('Analytical PLA brick volume matches actual binary STL signed-tetrahedron mesh volume within 3%', () => {
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+  const plates = generateColorPlateStls(model, { pitchMm: 8, toleranceMm: 0.15 });
+  assert.ok(plates.length > 0);
+
+  let totalParsedGrams = 0;
+  for (const plate of plates) {
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}.stl`);
+    // Analytical volume vs actual STL mesh signed volume
+    const relDiff = Math.abs(parsed.volumeCm3 - plate.estimatedVolumeCm3) / plate.estimatedVolumeCm3;
+    assert.ok(
+      relDiff < 0.03,
+      `Plate ${plate.colorName}: analytical ${plate.estimatedVolumeCm3} cm3 vs STL mesh ${parsed.volumeCm3} cm3 (diff ${(relDiff * 100).toFixed(2)}%)`,
+    );
+    // Parsed Mode A plate must not be under-estimated by monolithic infill multiplier
+    const gramsDiff = Math.abs(parsed.estimatedGramsPla - plate.estimatedGramsPla) / plate.estimatedGramsPla;
+    assert.ok(
+      gramsDiff < 0.04,
+      `Plate ${plate.colorName}: parsed PLA ${parsed.estimatedGramsPla}g vs plate PLA ${plate.estimatedGramsPla}g`,
+    );
+    totalParsedGrams += parsed.estimatedGramsPla;
+  }
+
+  assert.ok(
+    Math.abs(totalParsedGrams - model.stats.estimatedGramsPla) / model.stats.estimatedGramsPla < 0.04,
+    `Total parsed STL PLA (${totalParsedGrams.toFixed(1)}g) should match model PLA (${model.stats.estimatedGramsPla}g)`,
+  );
+
+  // Sanity check single 2x4 standard brick weight at 8mm pitch (~2.7–3.2 g in thin-walled printable PLA)
+  const brick2x4Cm3 = computeBrickPlasticVolumeMm3(2, 4, 8, 0.15) / 1000;
+  const brick2x4Grams = brick2x4Cm3 * 1.24;
+  assert.ok(brick2x4Grams >= 2.3 && brick2x4Grams <= 3.5, `Expected realistic 2x4 PLA weight, got ${brick2x4Grams.toFixed(2)}g`);
+});
+
+test('Hollowing a solid cube does not create false exterior overhangs', () => {
+  const voxels = new Map<string, string>();
+  for (let x = 0; x < 8; x++) {
+    for (let y = 0; y < 8; y++) {
+      for (let z = 0; z < 8; z++) {
+        voxels.set(voxelKey(x, y, z), 'white');
+      }
+    }
+  }
+  const solidGrid: VoxelGrid = { width: 8, height: 8, depth: 8, voxels };
+  const built = buildModelFromGrid(
+    solidGrid,
+    { title: 'Dolu Küp', description: 'Küp testi' },
+    { hollowEnabled: true, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  const hollowSavedPct = (built.stats.hollowedSavedCount / built.stats.rawVoxelCount) * 100;
+  assert.ok(hollowSavedPct > 30, 'Hollowing should still save >30% on 8x8x8 cube');
+  assert.equal(built.overhangs.length, 0, 'Hollowed interior ceiling must NOT be reported as exterior overhang');
+});
+
+

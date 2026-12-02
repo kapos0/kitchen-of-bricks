@@ -1,0 +1,391 @@
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
+import { getPalettePromptSummary } from './src/engine/palette.ts';
+import { SCALE_SPECS, STYLE_SPECS } from './src/engine/types.ts';
+import type { DesignStyle, ScalePreset } from './src/engine/types.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load .env and .env.local cleanly (supports local dev without breaking injected env secrets)
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+const envLocalPath = path.resolve(__dirname, '.env.local');
+if (fs.existsSync(envLocalPath)) {
+  dotenv.config({ path: envLocalPath, override: true });
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+app.use(express.json({ limit: '25mb' }));
+
+// Ensure malformed JSON or oversized payloads on /api/* always return JSON (never HTML)
+app.use(
+  (
+    err: { status?: number; type?: string } | null,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      const status = err.status === 413 || err.type === 'entity.too.large' ? 413 : 400;
+      res.status(status).json({
+        error:
+          status === 413
+            ? 'Yüklenen görsel boyutu çok büyük. Lütfen daha küçük bir görsel seçin veya kırpın.'
+            : 'Geçersiz istek verisi gönderildi.',
+      });
+      return;
+    }
+    next(err);
+  },
+);
+
+function getSanitizedApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY;
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+  if (!cleaned || cleaned === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return cleaned;
+}
+
+function createGeminiClient(): GoogleGenAI | null {
+  const apiKey = getSanitizedApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+const RECIPE_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Kısa, akılda kalıcı Türkçe figür adı (örn. "Oturan Turuncu Kedi").',
+    },
+    description: {
+      type: Type.STRING,
+      description: 'Figürün 1 cümlelik Türkçe tasarımı ve renk özeti.',
+    },
+    parts: {
+      type: Type.ARRAY,
+      description:
+        'Anlamlı 3B yapı blokları (ayaklar, bacaklar, gövde, kanat/kol, kafa, kulak/gaga, kuyruk, aksesuar). Her kutu tam sayı koordinatlarla tanımlanır.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING, description: 'Parça adı (örn. Gövde, Kafa, Sol Kanat)' },
+          x0: { type: Type.INTEGER, description: 'Başlangıç X koordinatı (0..24)' },
+          x1: { type: Type.INTEGER, description: 'Bitiş X koordinatı (x1 >= x0)' },
+          y0: { type: Type.INTEGER, description: 'Başlangıç Y katmanı (0 taban)' },
+          y1: { type: Type.INTEGER, description: 'Bitiş Y katmanı (y1 >= y0)' },
+          z0: { type: Type.INTEGER, description: 'Başlangıç Z derinliği (arka = küçük, ön yüz = büyük)' },
+          z1: { type: Type.INTEGER, description: 'Bitiş Z derinliği (z1 >= z0)' },
+          colorId: { type: Type.STRING, description: 'İzin verilen paletten tam renk ID değeri' },
+          operation: {
+            type: Type.STRING,
+            description: '"add" (blok ekle) veya "carve" (oyuk aç / pah kır)',
+          },
+        },
+        required: ['name', 'x0', 'x1', 'y0', 'y1', 'z0', 'z1', 'colorId', 'operation'],
+      },
+    },
+    details: {
+      type: Type.ARRAY,
+      description: 'Yüksek kontrastlı yüzey detay noktaları (gözler, burun, gülümseme, düğmeler).',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          x: { type: Type.INTEGER },
+          y: { type: Type.INTEGER },
+          z: { type: Type.INTEGER },
+          colorId: { type: Type.STRING },
+        },
+        required: ['name', 'x', 'y', 'z', 'colorId'],
+      },
+    },
+  },
+  required: ['title', 'description', 'parts', 'details'],
+};
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    aiConfigured: Boolean(getSanitizedApiKey()),
+  });
+});
+
+app.post('/api/generate-brick-model', async (req, res) => {
+  try {
+    const {
+      prompt = '',
+      imageBase64,
+      imageMimeType = 'image/png',
+      style = 'brickheadz',
+      scale = 'balanced',
+      maxColors = 6,
+      variationSeed,
+    } = req.body as {
+      prompt?: string;
+      imageBase64?: string;
+      imageMimeType?: string;
+      style?: DesignStyle;
+      scale?: ScalePreset;
+      maxColors?: number;
+      variationSeed?: number;
+    };
+
+    const trimmedPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
+    const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 32;
+
+    if (!trimmedPrompt && !hasImage) {
+      res.status(400).json({
+        error: 'Lütfen bir metin tarifi yazın veya bir görsel yükleyin.',
+      });
+      return;
+    }
+
+    const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    const safeMimeType =
+      typeof imageMimeType === 'string' && ALLOWED_IMAGE_MIMES.has(imageMimeType.toLowerCase())
+        ? imageMimeType.toLowerCase()
+        : 'image/png';
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Yapay zeka servisi şu anda yapılandırılmamış görünüyor. Hazır şablonları deneyebilir veya görsel yüklediyseniz AI olmadan 2B Brick Mozaik seçeneğini kullanabilirsiniz.',
+      });
+      return;
+    }
+
+    const safeScale: ScalePreset =
+      typeof scale === 'string' && Object.prototype.hasOwnProperty.call(SCALE_SPECS, scale)
+        ? (scale as ScalePreset)
+        : 'balanced';
+    const safeStyle: DesignStyle =
+      typeof style === 'string' && Object.prototype.hasOwnProperty.call(STYLE_SPECS, style)
+        ? (style as DesignStyle)
+        : 'brickheadz';
+    const scaleSpec = SCALE_SPECS[safeScale];
+    const styleSpec = STYLE_SPECS[safeStyle];
+    const clampedMaxColors = Math.max(4, Math.min(12, Math.round(Number(maxColors) || 6)));
+
+    const systemInstruction = `Sen uzman bir LEGO/Brick 3B heykel tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften 3B yazıcıda az filamentle basılabilecek, gerçek 3B hacme sahip, estetik, tanınabilir ve yapısal olarak sağlam bir brick figür tarifi üretmektir.
+
+KRİTİK TASARIM KURALLARI:
+1. YASSI KABARTMA YASAK: Model kesinlikle düz bir duvar veya tek katmanlı piksel tablosu olmamalı. Önden (+Z), yandan (X), arkadan (-Z) ve 3/4 açıdan gerçek 3B derinliğe sahip olmalı (derinlik genelde genişliğin %60-%100'ü kadar).
+2. FİZİKSEL SAĞLAMLIK: Ayaklar/taban mutlaka y0=0 zeminine tam oturmalı. Gövde, bacaklar, kafa, kollar/kanatlar, kulaklar ve kuyruk birbirine temas etmeli (havada kopuk parça olmamalı).
+3. ÖLÇEK BÜTÇESİ: Toplam boyutlar yaklaşık ${scaleSpec.targetMinStuds} ile ${scaleSpec.targetMaxStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
+4. STİL: ${styleSpec.label} (${styleSpec.hint}).
+5. RENK EKONOMİSİ: En fazla ${clampedMaxColors} temiz ana renk kullan. Sadece şu geçerli colorId değerlerini seç:
+${getPalettePromptSummary()}
+6. YÖN: Figürün ön yüzü (gözler, burun, gaga, göğüs) DAİMA büyük Z (+Z) tarafına baksın.
+7. YAPISAL ANLAMLILIK: 10 ile 24 arasında anlamlı 3B kutu parçası (parts) ve 2 ile 10 arasında yüksek kontrastlı detay noktası (details: gözler, burun, düğmeler vb.) tanımla. details noktaları figürün ön yüzeyindeki (+Z) dolu koordinatlarda yer alsın ki gözler ve yüz ifadesi net görünsün.`;
+
+    const userText = [
+      trimmedPrompt
+        ? `Kullanıcı tarifi: "${trimmedPrompt}"`
+        : 'Yüklenen görseldeki karakteri veya objeyi gerçek 3B brick figürü olarak tasarla.',
+      `Hedef stil: ${styleSpec.label}`,
+      `Hedef ölçek: ${scaleSpec.label} (${scaleSpec.rangeLabel})`,
+      `Maksimum renk sayısı: ${clampedMaxColors}`,
+      variationSeed
+        ? `Varyasyon isteği (#${variationSeed}): Önceki tasarımdan farklı, taze oranlar veya duruş detaylarıyla yeni bir yorum üret.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+
+    if (hasImage) {
+      const cleanBase64 = imageBase64!.includes(',')
+        ? imageBase64!.split(',')[1]
+        : imageBase64!;
+      contentParts.push({
+        inlineData: {
+          mimeType: safeMimeType,
+          data: cleanBase64,
+        },
+      });
+    }
+    contentParts.push({ text: userText });
+
+    const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+    const SERVER_TIMEOUT_MS = 30_000;
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: modelName,
+        contents: { parts: contentParts },
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: RECIPE_RESPONSE_SCHEMA,
+        },
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error('GEMINI_REQUEST_TIMEOUT'));
+        }, SERVER_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    });
+
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      res.status(502).json({
+        error: 'Yapay zeka boş bir tasarım yanıtı döndürdü. Lütfen tekrar deneyin.',
+      });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) {
+      res.status(502).json({
+        error: 'Üretilen 3B modelde geçerli yapı parçaları bulunamadı. Lütfen tarifi biraz daha detaylandırın.',
+      });
+      return;
+    }
+
+    res.json({
+      recipe: {
+        title: parsed.title || 'Özel 3B Brick Modeli',
+        description: parsed.description || 'Yapay zeka ile tasarlanan 3B brick modeli.',
+        style: safeStyle,
+        scale: safeScale,
+        parts: parsed.parts,
+        details: Array.isArray(parsed.details) ? parsed.details : [],
+      },
+    });
+  } catch (err: unknown) {
+    console.error("[Brick'kitchen AI error]", err);
+    if (res.headersSent) return;
+
+    const status = typeof (err as { status?: number })?.status === 'number'
+      ? (err as { status: number }).status
+      : 0;
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+
+    if (msg === 'GEMINI_REQUEST_TIMEOUT') {
+      res.status(504).json({
+        error:
+          'Yapay zeka yanıt süresi doldu. Lütfen tekrar deneyin veya bir görsel yükleyip AI olmadan 2B brick mozaiğe dönüştürün.',
+      });
+      return;
+    }
+    if (
+      status === 401 ||
+      status === 403 ||
+      msg.includes('UNAUTHENTICATED') ||
+      msg.includes('API key not valid') ||
+      msg.includes('API_KEY_INVALID') ||
+      msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
+    ) {
+      res.status(401).json({
+        error:
+          'Gemini API anahtarı geçersiz veya yetkisiz görünüyor. .env dosyasındaki GEMINI_API_KEY değerinin geçerli bir Google AI Studio API anahtarı (AIza...) olduğunu doğrulayın.',
+      });
+      return;
+    }
+    if (status === 404 || msg.includes('NOT_FOUND')) {
+      res.status(404).json({
+        error:
+          'Seçili Gemini modeli bu API anahtarı için bulunamadı. Görsel yükleyerek AI olmadan 2B brick mozaiğe dönüştürebilirsiniz.',
+      });
+      return;
+    }
+    if (status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+      res.status(429).json({
+        error: 'Yapay zeka istek limiti geçici olarak doldu. Lütfen birkaç saniye sonra tekrar deneyin.',
+      });
+      return;
+    }
+    res.status(500).json({
+      error:
+        '3B model üretilirken beklenmeyen bir sorun oluştu. Lütfen tarifi sadeleştirip tekrar deneyin.',
+    });
+  }
+});
+
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({
+    error: 'İstenen API uç noktası bulunamadı.',
+  });
+});
+
+async function startServer() {
+  const PORT = Number(process.env.PORT) || 3000;
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    const indexPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexPath)) {
+      console.error("[Brick'kitchen] Production build bulunamadı. Önce 'npm run build' çalıştırın.");
+      process.exit(1);
+    }
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
+    app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexPath);
+    });
+  }
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Brick'kitchen server running on http://localhost:${PORT}`);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+startServer();

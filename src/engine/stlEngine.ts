@@ -1,0 +1,708 @@
+import { getColorById } from './palette';
+import {
+  PLA_DENSITY_G_PER_CM3,
+  computeBrickPlasticVolumeMm3,
+  parseVoxelKey,
+  voxelKey,
+} from './voxelEngine';
+import type {
+  Brick,
+  BuiltModel,
+  ColorPlateBreakdownItem,
+  ColorPlateResult,
+  ColorPlateSummary,
+  ExternalStlAnalysis,
+  StlExportOptions,
+} from './types';
+
+interface Triangle {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+}
+
+class MeshBuilder {
+  triangles: Triangle[] = [];
+
+  pushTri(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+  ) {
+    this.triangles.push({ ax, ay, az, bx, by, bz, cx, cy, cz });
+  }
+
+  /**
+   * Adds a quad (a -> b -> c -> d CCW from outside) split into 2 triangles.
+   */
+  pushQuad(
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    d: [number, number, number],
+  ) {
+    this.pushTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    this.pushTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+  }
+
+  /**
+   * Axis-aligned solid box in 3D printer coordinates (X right, Y depth, Z up).
+   */
+  addBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) {
+    if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
+    // Top (+Z)
+    this.pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+    // Bottom (-Z)
+    this.pushQuad([x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]);
+    // Front (-Y)
+    this.pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    // Back (+Y)
+    this.pushQuad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]);
+    // Left (-X)
+    this.pushQuad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]);
+    // Right (+X)
+    this.pushQuad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+  }
+
+  /**
+   * Vertical cylinder centered at (cx, cy), from z0 to z1 (Z-up).
+   */
+  addCylinder(
+    cx: number,
+    cy: number,
+    z0: number,
+    z1: number,
+    radiusBottom: number,
+    radiusTop = radiusBottom,
+    segments = 12,
+  ) {
+    if (z1 <= z0) return;
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI * 2;
+      const a1 = ((i + 1) / segments) * Math.PI * 2;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
+
+      const bx0 = cx + c0 * radiusBottom;
+      const by0 = cy + s0 * radiusBottom;
+      const bx1 = cx + c1 * radiusBottom;
+      const by1 = cy + s1 * radiusBottom;
+
+      const tx0 = cx + c0 * radiusTop;
+      const ty0 = cy + s0 * radiusTop;
+      const tx1 = cx + c1 * radiusTop;
+      const ty1 = cy + s1 * radiusTop;
+
+      // Side quad
+      this.pushQuad([bx0, by0, z0], [bx1, by1, z0], [tx1, ty1, z1], [tx0, ty0, z1]);
+      // Top cap
+      this.pushTri(cx, cy, z1, tx0, ty0, z1, tx1, ty1, z1);
+      // Bottom cap
+      this.pushTri(cx, cy, z0, bx1, by1, z0, bx0, by0, z0);
+    }
+  }
+
+  /**
+   * Generates a real, 3D-printable hollow-underside LEGO brick with:
+   * - Outer shell inset by toleranceMm/2
+   * - 4 perimeter walls + solid ceiling deck (genuine underside socket cavity for stud interlocking)
+   * - Inner coupling tubes for 2xN bricks
+   * - Top cylindrical studs with tolerance press-fit clearance
+   */
+  addPrintableBrick(
+    ox: number,
+    oy: number,
+    sizeX: number,
+    sizeY: number,
+    pitchMm: number,
+    toleranceMm: number,
+  ) {
+    const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
+    const heightMm = pitchMm * 1.2;
+    const outerW = sizeX * pitchMm - tol;
+    const outerD = sizeY * pitchMm - tol;
+    const wall = Math.max(1.0, pitchMm * 0.16);
+    const roofThickness = Math.max(1.0, pitchMm * 0.15);
+
+    const x0 = ox + tol * 0.5;
+    const y0 = oy + tol * 0.5;
+    const x1 = x0 + outerW;
+    const y1 = y0 + outerD;
+    const cavityTopZ = heightMm - roofThickness;
+
+    // 1. Solid top ceiling slab
+    this.addBox(x0, y0, cavityTopZ, x1, y1, heightMm);
+
+    // 2. Four perimeter walls down to z = 0 (creating real underside socket cavity!)
+    // Front wall (-Y)
+    this.addBox(x0, y0, 0, x1, y0 + wall, cavityTopZ);
+    // Back wall (+Y)
+    this.addBox(x0, y1 - wall, 0, x1, y1, cavityTopZ);
+    // Left wall (-X)
+    this.addBox(x0, y0 + wall, 0, x0 + wall, y1 - wall, cavityTopZ);
+    // Right wall (+X)
+    this.addBox(x1 - wall, y0 + wall, 0, x1, y1 - wall, cavityTopZ);
+
+    // 3. Underside inner coupling posts (real brick friction fit!)
+    if (sizeX >= 2 && sizeY >= 2) {
+      const tubeRadius = Math.max(0.9, pitchMm * 0.34 - tol * 0.5);
+      for (let ix = 1; ix < sizeX; ix++) {
+        for (let iy = 1; iy < sizeY; iy++) {
+          const cx = ox + ix * pitchMm;
+          const cy = oy + iy * pitchMm;
+          this.addCylinder(cx, cy, 0, cavityTopZ, tubeRadius, tubeRadius, 10);
+        }
+      }
+    } else if (sizeX > 1 && sizeY === 1) {
+      const ribRadius = Math.max(0.65, pitchMm * 0.17);
+      for (let ix = 1; ix < sizeX; ix++) {
+        const cx = ox + ix * pitchMm;
+        const cy = oy + 0.5 * pitchMm;
+        this.addCylinder(cx, cy, 0, cavityTopZ, ribRadius, ribRadius, 8);
+      }
+    } else if (sizeY > 1 && sizeX === 1) {
+      const ribRadius = Math.max(0.65, pitchMm * 0.17);
+      for (let iy = 1; iy < sizeY; iy++) {
+        const cx = ox + 0.5 * pitchMm;
+        const cy = oy + iy * pitchMm;
+        this.addCylinder(cx, cy, 0, cavityTopZ, ribRadius, ribRadius, 8);
+      }
+    }
+
+    // 4. Top cylindrical studs
+    const studRadius = Math.max(1.2, (pitchMm * 0.6) / 2 - tol * 0.25);
+    const studHeight = pitchMm * 0.2125; // 1.7mm at 8mm pitch
+    for (let ix = 0; ix < sizeX; ix++) {
+      for (let iy = 0; iy < sizeY; iy++) {
+        const cx = ox + (ix + 0.5) * pitchMm;
+        const cy = oy + (iy + 0.5) * pitchMm;
+        this.addCylinder(cx, cy, heightMm, heightMm + studHeight, studRadius, studRadius, 12);
+      }
+    }
+  }
+
+  toBinaryStl(headerText = "Brick'kitchen Binary STL"): ArrayBuffer {
+    const count = this.triangles.length;
+    const buffer = new ArrayBuffer(84 + count * 50);
+    const view = new DataView(buffer);
+
+    // 80-byte ASCII header
+    for (let i = 0; i < Math.min(80, headerText.length); i++) {
+      view.setUint8(i, headerText.charCodeAt(i) & 0x7f);
+    }
+
+    view.setUint32(80, count, true);
+
+    let offset = 84;
+    for (let i = 0; i < count; i++) {
+      const t = this.triangles[i];
+      const ux = t.bx - t.ax;
+      const uy = t.by - t.ay;
+      const uz = t.bz - t.az;
+      const vx = t.cx - t.ax;
+      const vy = t.cy - t.ay;
+      const vz = t.cz - t.az;
+
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+
+      view.setFloat32(offset, nx, true);
+      view.setFloat32(offset + 4, ny, true);
+      view.setFloat32(offset + 8, nz, true);
+
+      view.setFloat32(offset + 12, t.ax, true);
+      view.setFloat32(offset + 16, t.ay, true);
+      view.setFloat32(offset + 20, t.az, true);
+
+      view.setFloat32(offset + 24, t.bx, true);
+      view.setFloat32(offset + 28, t.by, true);
+      view.setFloat32(offset + 32, t.bz, true);
+
+      view.setFloat32(offset + 36, t.cx, true);
+      view.setFloat32(offset + 40, t.cy, true);
+      view.setFloat32(offset + 44, t.cz, true);
+
+      view.setUint16(offset + 48, 0, true);
+      offset += 50;
+    }
+
+    return buffer;
+  }
+}
+
+interface PackedPlatePlacement {
+  brick: Brick;
+  x: number;
+  y: number;
+  sx: number;
+  sy: number;
+}
+
+interface PackedPlateLayout {
+  summary: ColorPlateSummary;
+  placements: PackedPlatePlacement[];
+}
+
+function estimatePrintableBrickTriangles(sx: number, sy: number): number {
+  let tris = 5 * 12; // 1 ceiling slab + 4 perimeter walls
+  if (sx >= 2 && sy >= 2) {
+    tris += (sx - 1) * (sy - 1) * 40; // 10-segment cylinders (4 tris/seg)
+  } else if (sx > 1 || sy > 1) {
+    tris += (Math.max(sx, sy) - 1) * 32; // 8-segment cylinders (4 tris/seg)
+  }
+  tris += sx * sy * 48; // 12-segment studs (4 tris/seg)
+  return tris;
+}
+
+function layoutColorPlate(
+  colorId: string,
+  bricks: Brick[],
+  pitchMm: number,
+  toleranceMm: number,
+  gapMm: number,
+): PackedPlateLayout {
+  const col = getColorById(colorId);
+  const sorted = [...bricks].sort((a, b) => {
+    const areaDiff = b.sizeX * b.sizeZ - a.sizeX * a.sizeZ;
+    if (areaDiff !== 0) return areaDiff;
+    return Math.max(b.sizeX, b.sizeZ) - Math.max(a.sizeX, a.sizeZ);
+  });
+
+  const totalArea = sorted.reduce(
+    (s, b) => s + (b.sizeX * pitchMm + gapMm) * (b.sizeZ * pitchMm + gapMm),
+    0,
+  );
+  const maxRowWidth = Math.max(pitchMm * 6, Math.ceil(Math.sqrt(totalArea) * 1.15));
+
+  const placements: PackedPlatePlacement[] = [];
+  const breakdownMap = new Map<
+    string,
+    { typeLabel: string; count: number; studsPerBrick: number; volumeMm3: number }
+  >();
+
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowDepth = 0;
+  let maxUsedX = 0;
+  let totalStuds = 0;
+  let totalVolumeMm3 = 0;
+  let triangleCount = 0;
+
+  for (const b of sorted) {
+    const sx = Math.max(b.sizeX, b.sizeZ);
+    const sy = Math.min(b.sizeX, b.sizeZ);
+    const w = sx * pitchMm;
+    const d = sy * pitchMm;
+
+    if (cursorX > 0 && cursorX + w > maxRowWidth) {
+      cursorX = 0;
+      cursorY += rowDepth + gapMm;
+      rowDepth = 0;
+    }
+
+    placements.push({ brick: b, x: cursorX, y: cursorY, sx, sy });
+
+    const studs = sx * sy;
+    const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm);
+    totalStuds += studs;
+    totalVolumeMm3 += volMm3;
+    triangleCount += estimatePrintableBrickTriangles(sx, sy);
+
+    const existing = breakdownMap.get(b.typeLabel);
+    if (existing) {
+      existing.count += 1;
+      existing.volumeMm3 += volMm3;
+    } else {
+      breakdownMap.set(b.typeLabel, {
+        typeLabel: b.typeLabel,
+        count: 1,
+        studsPerBrick: studs,
+        volumeMm3: volMm3,
+      });
+    }
+
+    cursorX += w + gapMm;
+    if (cursorX - gapMm > maxUsedX) maxUsedX = cursorX - gapMm;
+    if (d > rowDepth) rowDepth = d;
+  }
+
+  const plateDepthMm = Number((cursorY + rowDepth).toFixed(1));
+  const plateWidthMm = Number(maxUsedX.toFixed(1));
+  const rawVolCm3 = totalVolumeMm3 / 1000;
+
+  const breakdown: ColorPlateBreakdownItem[] = [...breakdownMap.values()]
+    .map((item) => ({
+      typeLabel: item.typeLabel,
+      count: item.count,
+      studsPerBrick: item.studsPerBrick,
+      estimatedGramsPla: Number(((item.volumeMm3 / 1000) * PLA_DENSITY_G_PER_CM3).toFixed(1)),
+    }))
+    .sort((a, b) =>
+      b.studsPerBrick !== a.studsPerBrick
+        ? b.studsPerBrick - a.studsPerBrick
+        : a.typeLabel.localeCompare(b.typeLabel),
+    );
+
+  return {
+    summary: {
+      colorId,
+      colorName: col.name,
+      hex: col.hex,
+      brickCount: sorted.length,
+      totalStuds,
+      plateWidthMm,
+      plateDepthMm,
+      estimatedVolumeCm3: Number(rawVolCm3.toFixed(2)),
+      estimatedGramsPla: Number((rawVolCm3 * PLA_DENSITY_G_PER_CM3).toFixed(1)),
+      triangleCount,
+      breakdown,
+    },
+    placements,
+  };
+}
+
+function buildPlateStlFromLayout(
+  layout: PackedPlateLayout,
+  pitchMm: number,
+  toleranceMm: number,
+): ColorPlateResult {
+  const builder = new MeshBuilder();
+  for (const p of layout.placements) {
+    builder.addPrintableBrick(p.x, p.y, p.sx, p.sy, pitchMm, toleranceMm);
+  }
+  return {
+    ...layout.summary,
+    triangleCount: builder.triangles.length,
+    buffer: builder.toBinaryStl(`Brick'kitchen Mode A - ${layout.summary.colorId}`),
+  };
+}
+
+function groupBricksByColor(model: BuiltModel): Map<string, Brick[]> {
+  const byColor = new Map<string, Brick[]>();
+  for (const brick of model.bricks) {
+    const arr = byColor.get(brick.colorId);
+    if (arr) arr.push(brick);
+    else byColor.set(brick.colorId, [brick]);
+  }
+  return byColor;
+}
+
+/**
+ * Lightweight O(N) per-color print plate summary (zero ArrayBuffer allocation).
+ * Ideal for interactive UI display & slider calibration.
+ */
+export function computeColorPlateSummaries(
+  model: BuiltModel,
+  options: StlExportOptions,
+): ColorPlateSummary[] {
+  const gapMm = options.bedGapMm ?? 3.0;
+  const byColor = groupBricksByColor(model);
+  const summaries: ColorPlateSummary[] = [];
+
+  for (const [colorId, bricks] of byColor.entries()) {
+    summaries.push(
+      layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm).summary,
+    );
+  }
+
+  return summaries.sort((a, b) =>
+    b.brickCount !== a.brickCount
+      ? b.brickCount - a.brickCount
+      : a.colorName.localeCompare(b.colorName, 'tr'),
+  );
+}
+
+/**
+ * Generates binary STL for a single color plate on demand (Mode A — zero auto-supports).
+ */
+export function generateSingleColorPlateStl(
+  model: BuiltModel,
+  colorId: string,
+  options: StlExportOptions,
+): ColorPlateResult | null {
+  const gapMm = options.bedGapMm ?? 3.0;
+  const bricks = model.bricks.filter((b) => b.colorId === colorId);
+  if (bricks.length === 0) return null;
+  const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm);
+  return buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm);
+}
+
+/**
+ * MODE A — Parçalı LEGO Brick Baskı:
+ * Groups bricks by color and packs each color onto a flat build plate (Z=0),
+ * with real studs, underside socket cavities, and configurable tolerance.
+ * NEVER adds auto-support pillars (all bricks rest flat on the print bed).
+ */
+export function generateColorPlateStls(
+  model: BuiltModel,
+  options: StlExportOptions,
+): ColorPlateResult[] {
+  const gapMm = options.bedGapMm ?? 3.0;
+  const byColor = groupBricksByColor(model);
+  const results: ColorPlateResult[] = [];
+
+  for (const [colorId, bricks] of byColor.entries()) {
+    const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm);
+    results.push(buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm));
+  }
+
+  return results.sort((a, b) =>
+    b.brickCount !== a.brickCount
+      ? b.brickCount - a.brickCount
+      : a.colorName.localeCompare(b.colorName, 'tr'),
+  );
+}
+
+/**
+ * MODE B — Tek Parça (Monolitik) STL:
+ * Exports the whole sculpture as one unified solid binary STL (culled outer shell + top studs).
+ * Overhang auto-support pillars are ONLY supported here in Mode B.
+ */
+export function generateMonolithicStl(
+  model: BuiltModel,
+  options: StlExportOptions,
+): { buffer: ArrayBuffer; triangleCount: number; supportPillarCount: number } {
+  const pitch = options.pitchMm;
+  const h = pitch * 1.2;
+  const studRadius = (pitch * 0.6) / 2;
+  const studHeight = pitch * 0.2125;
+
+  const builder = new MeshBuilder();
+  // Use rawGrid for monolithic solid interior or finalGrid if hollowed; monolithic uses rawGrid outer shell
+  // so it prints cleanly as one solid slicer-infilled statue!
+  const grid = model.rawGrid;
+  const { voxels } = grid;
+
+  // Note: 3D printer STL coordinate space is Z-up:
+  // voxel x -> STL X, voxel z -> STL Y, voxel y -> STL Z
+  for (const key of voxels.keys()) {
+    const [vx, vy, vz] = parseVoxelKey(key);
+    const x0 = vx * pitch;
+    const x1 = x0 + pitch;
+    const y0 = vz * pitch;
+    const y1 = y0 + pitch;
+    const z0 = vy * h;
+    const z1 = z0 + h;
+
+    // Emit only exposed outer faces (clean culled shell!)
+    // Top (+Z / vy+1)
+    if (!voxels.has(voxelKey(vx, vy + 1, vz))) {
+      builder.pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+      // Exposed top stud
+      builder.addCylinder(x0 + pitch * 0.5, y0 + pitch * 0.5, z1, z1 + studHeight, studRadius, studRadius, 12);
+    }
+    // Bottom (-Z / vy-1)
+    if (!voxels.has(voxelKey(vx, vy - 1, vz))) {
+      builder.pushQuad([x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]);
+    }
+    // -Y (vz-1)
+    if (!voxels.has(voxelKey(vx, vy, vz - 1))) {
+      builder.pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    }
+    // +Y (vz+1)
+    if (!voxels.has(voxelKey(vx, vy, vz + 1))) {
+      builder.pushQuad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]);
+    }
+    // -X (vx-1)
+    if (!voxels.has(voxelKey(vx - 1, vy, vz))) {
+      builder.pushQuad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]);
+    }
+    // +X (vx+1)
+    if (!voxels.has(voxelKey(vx + 1, vy, vz))) {
+      builder.pushQuad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+    }
+  }
+
+  let supportPillarCount = 0;
+  if (options.includeAutoSupports && model.overhangs.length > 0) {
+    const pillarRadius = Math.max(0.9, pitch * 0.16);
+    const tipRadius = Math.max(0.45, pitch * 0.08);
+    const tipHeight = Math.min(1.6, h * 0.22);
+
+    for (const oh of model.overhangs) {
+      const cx = (oh.x + 0.5) * pitch;
+      const cy = (oh.z + 0.5) * pitch;
+      const zBottom = oh.supportBottomY * h;
+      const zTop = oh.y * h;
+      if (zTop - zBottom <= 0.5) continue;
+
+      const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
+      // Base foot pad for bed adhesion
+      if (oh.supportBottomY === 0) {
+        builder.addCylinder(cx, cy, 0, 0.8, pillarRadius * 1.6, pillarRadius, 10);
+      }
+      // Main support column
+      builder.addCylinder(cx, cy, zBottom, shaftTop, pillarRadius, pillarRadius, 8);
+      // Breakaway tapered contact tip
+      builder.addCylinder(cx, cy, shaftTop, zTop, pillarRadius, tipRadius, 8);
+      supportPillarCount += 1;
+    }
+  }
+
+  return {
+    buffer: builder.toBinaryStl("Brick'kitchen Mode B - Monolithic"),
+    triangleCount: builder.triangles.length,
+    supportPillarCount,
+  };
+}
+
+/**
+ * Parses a binary or ASCII STL file into geometry positions + bounding box + volume + PLA cost analysis.
+ */
+export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalStlAnalysis {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+
+  // Detect binary vs ASCII STL cleanly
+  let isBinary = false;
+  if (bytes.byteLength >= 84) {
+    const triCount = view.getUint32(80, true);
+    if (84 + triCount * 50 === bytes.byteLength && triCount > 0) {
+      isBinary = true;
+    }
+  }
+
+  let positions: Float32Array;
+  let triangleCount = 0;
+
+  if (isBinary) {
+    triangleCount = view.getUint32(80, true);
+    positions = new Float32Array(triangleCount * 9);
+    let offset = 84;
+    for (let i = 0; i < triangleCount; i++) {
+      // Skip 12 bytes normal
+      const base = i * 9;
+      positions[base] = view.getFloat32(offset + 12, true);
+      positions[base + 1] = view.getFloat32(offset + 16, true);
+      positions[base + 2] = view.getFloat32(offset + 20, true);
+      positions[base + 3] = view.getFloat32(offset + 24, true);
+      positions[base + 4] = view.getFloat32(offset + 28, true);
+      positions[base + 5] = view.getFloat32(offset + 32, true);
+      positions[base + 6] = view.getFloat32(offset + 36, true);
+      positions[base + 7] = view.getFloat32(offset + 40, true);
+      positions[base + 8] = view.getFloat32(offset + 44, true);
+      offset += 50;
+    }
+  } else {
+    const text = new TextDecoder().decode(bytes);
+    const vertexRegex = /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
+    const coords: number[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = vertexRegex.exec(text)) !== null) {
+      coords.push(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+    }
+    triangleCount = Math.floor(coords.length / 9);
+    positions = new Float32Array(coords.slice(0, triangleCount * 9));
+  }
+
+  if (triangleCount === 0) {
+    throw new Error('Geçerli bir STL üçgen verisi bulunamadı.');
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let signedVolumeMm3 = 0;
+
+  for (let i = 0; i < triangleCount; i++) {
+    const b = i * 9;
+    const ax = positions[b];
+    const ay = positions[b + 1];
+    const az = positions[b + 2];
+    const bx = positions[b + 3];
+    const by = positions[b + 4];
+    const bz = positions[b + 5];
+    const cx = positions[b + 6];
+    const cy = positions[b + 7];
+    const cz = positions[b + 8];
+
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(az) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(bz) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(cz)
+    ) {
+      throw new Error('STL dosyasında geçersiz veya bozuk koordinat verisi bulundu.');
+    }
+
+    minX = Math.min(minX, ax, bx, cx);
+    minY = Math.min(minY, ay, by, cy);
+    minZ = Math.min(minZ, az, bz, cz);
+    maxX = Math.max(maxX, ax, bx, cx);
+    maxY = Math.max(maxY, ay, by, cy);
+    maxZ = Math.max(maxZ, az, bz, cz);
+
+    // Signed tetrahedron volume (v1 . (v2 x v3)) / 6
+    signedVolumeMm3 +=
+      (ax * (by * cz - bz * cy) +
+        ay * (bz * cx - bx * cz) +
+        az * (bx * cy - by * cx)) /
+      6;
+  }
+
+  const sizeXMm = Number((maxX - minX).toFixed(1));
+  const sizeYMm = Number((maxY - minY).toFixed(1));
+  const sizeZMm = Number((maxZ - minZ).toFixed(1));
+  const rawVolumeCm3 = Math.abs(signedVolumeMm3) / 1000;
+  const bboxVolumeCm3 = (sizeXMm * sizeYMm * sizeZMm) / 1000;
+  // Fallback if mesh is non-manifold or zero signed volume
+  const effectiveVolumeCm3 =
+    rawVolumeCm3 > 0.01 ? rawVolumeCm3 : Math.max(0.1, bboxVolumeCm3 * 0.25);
+  const volumeCm3 = Number(effectiveVolumeCm3.toFixed(2));
+
+  // Detect already thin-walled hollow STLs (such as Brick'kitchen Mode A brick plates)
+  // whose 1.0–1.3mm walls print ~100% solid perimeters vs chunky solid statues (~20% infill + 2 walls = ~45%)
+  const headerPrefix = isBinary
+    ? new TextDecoder().decode(bytes.subarray(0, 32))
+    : '';
+  const isThinWalledBrickPlate =
+    headerPrefix.includes("Brick'kitchen Mode A") ||
+    (bboxVolumeCm3 > 1 && effectiveVolumeCm3 / bboxVolumeCm3 < 0.45 && sizeZMm <= 16);
+  const printSolidFactor = isThinWalledBrickPlate ? 1.0 : 0.45;
+
+  const estimatedGramsPla = Number(
+    (effectiveVolumeCm3 * PLA_DENSITY_G_PER_CM3 * printSolidFactor).toFixed(1),
+  );
+  const estimatedPrintMinutes = Math.max(10, Math.round(estimatedGramsPla * 4.8 + 10));
+  const estimatedCostTry = Number((estimatedGramsPla * 0.85).toFixed(1));
+
+  return {
+    fileName,
+    triangleCount,
+    sizeXMm,
+    sizeYMm,
+    sizeZMm,
+    volumeCm3,
+    estimatedGramsPla,
+    estimatedPrintMinutes,
+    estimatedCostTry,
+    positions,
+  };
+}

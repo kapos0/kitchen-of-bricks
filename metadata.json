@@ -1,6 +1,6 @@
 {
   "name": "Brick'kitchen",
-  "description": "Fotoğraflardan ve piksel tasarımlardan 3D yazıcıda basılabilir parçalı brick veya tek parça 3B modeller üreten Türkçe tasarım stüdyosu.",
+  "description": "Fotoğraftan veya metinden 3B yazıcıda basılabilir, ekonomik filamentli LEGO/brick figür tasarımı, katmanlı montaj kılavuzu ve STL üretim atölyesi.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

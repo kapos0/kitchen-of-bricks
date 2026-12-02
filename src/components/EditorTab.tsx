@@ -1,0 +1,415 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Eraser,
+  FlipHorizontal2,
+  PaintBucket,
+  Paintbrush,
+  Pipette,
+  Plus,
+  Redo2,
+  Undo2,
+} from 'lucide-react';
+import { PLA_PALETTE, getColorById } from '../engine/palette';
+import { cloneVoxelGrid, voxelKey } from '../engine/voxelEngine';
+import type { BuiltModel, VoxelGrid } from '../engine/types';
+import { BrickViewport3D } from './BrickViewport3D';
+
+type EditorTool = 'brush' | 'eraser' | 'fill' | 'eyedropper';
+
+interface EditorTabProps {
+  model: BuiltModel;
+  onGridCommit: (nextGrid: VoxelGrid) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+}
+
+export const EditorTab: React.FC<EditorTabProps> = ({
+  model,
+  onGridCommit,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+}) => {
+  const [activeLayer, setActiveLayer] = useState(0);
+  const [tool, setTool] = useState<EditorTool>('brush');
+  const [selectedColorId, setSelectedColorId] = useState<string>(() => {
+    const first = model.bom[0]?.colorId;
+    return first || 'red';
+  });
+  const [symmetryX, setSymmetryX] = useState(false);
+  const isPaintingRef = useRef(false);
+
+  const grid = model.rawGrid;
+  const maxLayerIdx = Math.max(0, grid.height - 1);
+  const safeLayer = Math.min(activeLayer, maxLayerIdx);
+
+  // Colors already used in model shown at top for quick access
+  const modelColors = useMemo(() => {
+    const ids = Array.from(new Set(model.bom.map((b) => b.colorId)));
+    return ids.map(getColorById);
+  }, [model.bom]);
+
+  const applyCellAction = (x: number, z: number) => {
+    const key = voxelKey(x, safeLayer, z);
+
+    if (tool === 'eyedropper') {
+      const picked = grid.voxels.get(key);
+      if (picked) {
+        setSelectedColorId(picked);
+        setTool('brush');
+      }
+      return;
+    }
+
+    const next = cloneVoxelGrid(grid);
+
+    let changed = false;
+    const mutateAt = (cx: number, cz: number) => {
+      if (cx < 0 || cx >= next.width || cz < 0 || cz >= next.depth) return;
+      const k = voxelKey(cx, safeLayer, cz);
+      if (tool === 'brush') {
+        if (next.voxels.get(k) !== selectedColorId) {
+          next.voxels.set(k, selectedColorId);
+          changed = true;
+        }
+      } else if (tool === 'eraser') {
+        if (next.voxels.has(k)) {
+          next.voxels.delete(k);
+          changed = true;
+        }
+      }
+    };
+
+    if (tool === 'fill') {
+      const targetColor = next.voxels.get(key) ?? null;
+      if (targetColor === selectedColorId) return;
+      const queue: Array<[number, number]> = [[x, z]];
+      const visited = new Set<string>([`${x},${z}`]);
+      while (queue.length > 0) {
+        const [cx, cz] = queue.shift()!;
+        next.voxels.set(voxelKey(cx, safeLayer, cz), selectedColorId);
+        const dirs = [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ];
+        for (const [dx, dz] of dirs) {
+          const nx = cx + dx;
+          const nz = cz + dz;
+          if (nx < 0 || nx >= next.width || nz < 0 || nz >= next.depth) continue;
+          const vk = `${nx},${nz}`;
+          if (visited.has(vk)) continue;
+          const cur = next.voxels.get(voxelKey(nx, safeLayer, nz)) ?? null;
+          if (cur === targetColor) {
+            visited.add(vk);
+            queue.push([nx, nz]);
+          }
+        }
+      }
+      onGridCommit(next);
+      return;
+    }
+
+    mutateAt(x, z);
+    if (symmetryX) {
+      const mirrorX = next.width - 1 - x;
+      mutateAt(mirrorX, z);
+    }
+
+    if (changed && next.voxels.size > 0) {
+      onGridCommit(next);
+    }
+  };
+
+  const handleAddTopLayer = () => {
+    const next = cloneVoxelGrid(grid);
+    const newY = next.height;
+    let anchorX = Math.floor(next.width / 2);
+    let anchorZ = Math.floor(next.depth / 2);
+    // Anchor directly above an existing top-layer voxel to prevent floating struts
+    if (newY > 0 && !next.voxels.has(voxelKey(anchorX, newY - 1, anchorZ))) {
+      for (const k of next.voxels.keys()) {
+        const parts = k.split(',');
+        if (Number(parts[1]) === newY - 1) {
+          anchorX = Number(parts[0]);
+          anchorZ = Number(parts[2]);
+          break;
+        }
+      }
+    }
+    next.voxels.set(voxelKey(anchorX, newY, anchorZ), selectedColorId);
+    next.height = newY + 1;
+    onGridCommit(next);
+    setActiveLayer(newY);
+  };
+
+  const activeColorDef = getColorById(selectedColorId);
+
+  const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
+    { id: 'brush', label: 'Fırça', icon: <Paintbrush className="w-3.5 h-3.5" /> },
+    { id: 'eraser', label: 'Silgi', icon: <Eraser className="w-3.5 h-3.5" /> },
+    { id: 'fill', label: 'Doldur', icon: <PaintBucket className="w-3.5 h-3.5" /> },
+    { id: 'eyedropper', label: 'Damlalık', icon: <Pipette className="w-3.5 h-3.5" /> },
+  ];
+
+  return (
+    <div
+      className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]"
+      onPointerUp={() => {
+        isPaintingRef.current = false;
+      }}
+    >
+      {/* Editor Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 bg-white border-b border-[#E4E4DF]">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Tools */}
+          <div className="flex items-center gap-1 p-1 bg-[#F2F2EE] rounded-lg" role="group" aria-label="Çizim araçları">
+            {TOOLS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTool(t.id)}
+                aria-pressed={tool === t.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  tool === t.id
+                    ? 'bg-[#1E2022] text-white'
+                    : 'text-[#5C6166] hover:text-[#1E2022]'
+                }`}
+              >
+                {t.icon}
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Symmetry Toggle */}
+          <button
+            type="button"
+            onClick={() => setSymmetryX((s) => !s)}
+            aria-pressed={symmetryX}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              symmetryX
+                ? 'border-[#D9381E] bg-[#FFF8F6] text-[#D9381E]'
+                : 'border-[#E4E4DF] bg-white text-[#5C6166] hover:text-[#1E2022]'
+            }`}
+          >
+            <FlipHorizontal2 className="w-3.5 h-3.5" />
+            Ayna (X Simetri)
+          </button>
+
+          {/* Undo / Redo */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label="Geri Al"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Geri Al
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              aria-label="İleri Al"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              İleri Al
+            </button>
+          </div>
+        </div>
+
+        {/* Layer Selector */}
+        <div className="flex items-center gap-2">
+          <label htmlFor="editor-layer-select" className="text-xs font-medium text-[#5C6166]">
+            Aktif Katman:
+          </label>
+          <select
+            id="editor-layer-select"
+            value={safeLayer}
+            onChange={(e) => setActiveLayer(Number(e.target.value))}
+            className="rounded-lg border border-[#D8D8D2] bg-white px-2.5 py-1.5 text-xs font-mono font-semibold text-[#1E2022] focus:outline-none focus:border-[#D9381E]"
+          >
+            {Array.from({ length: grid.height }).map((_, idx) => (
+              <option key={idx} value={idx}>
+                Katman {idx + 1} / {grid.height}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={handleAddTopLayer}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Üste Katman
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split: Left 2D Voxel Grid + Palette | Right Live 3D Preview */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+        {/* Left: 2D Grid & Palette */}
+        <div className="w-full lg:w-[54%] flex flex-col min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto p-5 space-y-5">
+          {/* Interactive 2D Grid */}
+          <div>
+            <div className="flex items-baseline justify-between mb-2.5">
+              <h2 className="font-display text-sm font-semibold text-[#1E2022]">
+                Katman {safeLayer + 1} Voksel Izgarası ({grid.width}×{grid.depth})
+              </h2>
+              <span className="text-[11px] text-[#5C6166]">
+                {safeLayer === 0
+                  ? 'Zemin katmanı (baskı tablası)'
+                  : `Silik kareler alt katmanı (Katman ${safeLayer}) gösterir`}
+              </span>
+            </div>
+
+            <div className="w-full overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-4 flex justify-center">
+              <div
+                style={{
+                  gridTemplateColumns: `repeat(${grid.width}, minmax(24px, 30px))`,
+                }}
+                className="grid gap-1 select-none touch-none"
+                data-testid="editor-voxel-grid"
+              >
+                {Array.from({ length: grid.depth }).map((_, z) =>
+                  Array.from({ length: grid.width }).map((__, x) => {
+                    const colorId = grid.voxels.get(voxelKey(x, safeLayer, z));
+                    const belowColorId =
+                      safeLayer > 0 ? grid.voxels.get(voxelKey(x, safeLayer - 1, z)) : undefined;
+                    const col = colorId ? getColorById(colorId) : null;
+                    const belowCol = !col && belowColorId ? getColorById(belowColorId) : null;
+                    const isCenterAxis = symmetryX && x === Math.floor(grid.width / 2);
+
+                    return (
+                      <button
+                        key={`${x}-${z}`}
+                        type="button"
+                        aria-label={`Hücre X ${x + 1}, Z ${z + 1}${col ? `, ${col.name}` : ', boş'}`}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          isPaintingRef.current = true;
+                          applyCellAction(x, z);
+                        }}
+                        onPointerEnter={() => {
+                          if (isPaintingRef.current && (tool === 'brush' || tool === 'eraser')) {
+                            applyCellAction(x, z);
+                          }
+                        }}
+                        style={{
+                          backgroundColor: col
+                            ? col.hex
+                            : belowCol
+                              ? `${belowCol.hex}35`
+                              : '#FFFFFF',
+                        }}
+                        className={`aspect-square rounded-[4px] border transition-transform hover:scale-105 cursor-pointer relative ${
+                          col
+                            ? 'border-black/25 shadow-2xs'
+                            : 'border-[#E0E0D9] hover:border-[#999990]'
+                        } ${isCenterAxis ? 'ring-1 ring-[#D9381E]/50' : ''}`}
+                      >
+                        {col && (
+                          <span className="block w-2.5 h-2.5 mx-auto rounded-full border border-black/15 bg-white/15" />
+                        )}
+                      </button>
+                    );
+                  }),
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Palette Section */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span
+                  style={{ backgroundColor: activeColorDef.hex }}
+                  className="w-5 h-5 rounded-md border border-black/20"
+                />
+                <span className="text-xs font-semibold text-[#1E2022]">
+                  Aktif Renk: {activeColorDef.name}
+                </span>
+                <span className="text-[11px] font-mono text-[#8C9196]">{activeColorDef.hex}</span>
+              </div>
+              <span className="text-[11px] text-[#5C6166] font-mono">
+                {PLA_PALETTE.length} PLA rengi
+              </span>
+            </div>
+
+            {modelColors.length > 0 && (
+              <div className="space-y-1">
+                <span className="text-[11px] font-medium text-[#5C6166]">Modelde Kullanılanlar</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {modelColors.map((c) => (
+                    <button
+                      key={`m-${c.id}`}
+                      type="button"
+                      title={c.name}
+                      aria-label={`Renk seç: ${c.name}`}
+                      onClick={() => {
+                        setSelectedColorId(c.id);
+                        if (tool === 'eraser') setTool('brush');
+                      }}
+                      style={{ backgroundColor: c.hex }}
+                      className={`w-7 h-7 rounded-md border cursor-pointer transition-transform ${
+                        selectedColorId === c.id
+                          ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-105'
+                          : 'border-black/20 hover:scale-105'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <span className="text-[11px] font-medium text-[#5C6166]">Tüm Filament Paleti</span>
+              <div className="grid grid-cols-10 sm:grid-cols-13 gap-1.5">
+                {PLA_PALETTE.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    title={c.name}
+                    aria-label={`Palet rengi: ${c.name}`}
+                    onClick={() => {
+                      setSelectedColorId(c.id);
+                      if (tool === 'eraser') setTool('brush');
+                    }}
+                    style={{ backgroundColor: c.hex }}
+                    className={`aspect-square rounded-[4px] border cursor-pointer transition-transform ${
+                      selectedColorId === c.id
+                        ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-110'
+                        : 'border-black/15 hover:scale-105'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Live 3D Preview */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-[300px] bg-[#EFEFEA]">
+          <div className="flex items-center justify-between px-4 py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
+            <span className="font-display font-semibold text-[#1E2022]">Canlı 3B Önizleme</span>
+            <span className="font-mono tabular-nums text-[#5C6166]">
+              {model.stats.brickCount} tuğla · {model.stats.colorCount} renk · ~{model.stats.estimatedGramsPla} g PLA
+            </span>
+          </div>
+          <div className="flex-1 min-h-0">
+            <BrickViewport3D model={model} mode="studio" testId="editor-viewport-3d" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
