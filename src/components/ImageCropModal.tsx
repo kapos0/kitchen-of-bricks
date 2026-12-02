@@ -12,7 +12,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onApply,
   onClose,
 }) => {
-  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 1, h: 1 });
+  const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   // Normalized crop rectangle [0..1]
   const [crop, setCrop] = useState({ x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -21,12 +21,30 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const dragStartRef = useRef({ mx: 0, my: 0, crop: { x: 0, y: 0, w: 1, h: 1 } });
 
   useEffect(() => {
+    setImgSize(null);
+    let cancelled = false;
     const img = new Image();
     img.onload = () => {
-      setImgSize({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+      if (!cancelled) {
+        setImgSize({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+      }
     };
     img.src = imageDataUrl;
+    return () => {
+      cancelled = true;
+    };
   }, [imageDataUrl]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handlePointerDown = (e: React.PointerEvent, mode: 'move' | 'resize') => {
     e.stopPropagation();
@@ -60,17 +78,22 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const applyCrop = () => {
     const img = imgRef.current;
     if (!img) return;
-    const sx = Math.round(crop.x * imgSize.w);
-    const sy = Math.round(crop.y * imgSize.h);
-    const sw = Math.max(16, Math.round(crop.w * imgSize.w));
-    const sh = Math.max(16, Math.round(crop.h * imgSize.h));
+    const natW = img.naturalWidth || imgSize?.w || 0;
+    const natH = img.naturalHeight || imgSize?.h || 0;
+    if (natW < 2 || natH < 2) return;
+
+    const sx = Math.max(0, Math.min(natW - 1, Math.round(crop.x * natW)));
+    const sy = Math.max(0, Math.min(natH - 1, Math.round(crop.y * natH)));
+    const sw = Math.max(1, Math.min(natW - sx, Math.round(crop.w * natW)));
+    const sh = Math.max(1, Math.min(natH - sy, Math.round(crop.h * natH)));
 
     const maxDim = 768;
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(16, Math.round(sw * scale));
     canvas.height = Math.max(16, Math.round(sh * scale));
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
     onApply(canvas.toDataURL('image/png'));
   };
@@ -81,6 +104,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Görsel Kırpma Aracı"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="bg-white border border-[#E4E4DF] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E4E4DF]">
@@ -158,8 +184,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             </button>
             <button
               type="button"
+              disabled={!imgSize}
               onClick={applyCrop}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#D9381E] hover:bg-[#BD2E17] rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               Kırpmayı Uygula

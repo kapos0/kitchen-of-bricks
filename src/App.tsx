@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { PRESET_TEMPLATES } from './engine/presets';
+import { quantizeGridColors } from './engine/palette';
 import { buildModelFromGrid, cloneVoxelGrid, rasterizeRecipe } from './engine/voxelEngine';
 import { convertImageDataTo2DMosaicGrid } from './engine/localImageTo3d';
 import type { DesignStyle, ModelRecipe, ScalePreset, VoxelGrid } from './engine/types';
@@ -33,6 +34,9 @@ export default function App() {
   });
 
   // Core editable raw voxel grid + Undo/Redo stacks
+  const [sourceUnquantizedGrid, setSourceUnquantizedGrid] = useState<VoxelGrid | null>(() =>
+    rasterizeRecipe(initialPreset.recipe, 16),
+  );
   const [rawGrid, setRawGrid] = useState<VoxelGrid>(() =>
     rasterizeRecipe(initialPreset.recipe, INITIAL_MAX_COLORS),
   );
@@ -74,11 +78,29 @@ export default function App() {
     [rawGrid, modelMeta, hollowEnabled, pitchMm, toleranceMm],
   );
 
-  const commitNewGrid = (nextGrid: VoxelGrid, nextMeta?: { title: string; description: string }) => {
-    setUndoStack((prev) => [...prev.slice(-24), cloneVoxelGrid(rawGrid)]);
-    setRedoStack([]);
+  const commitNewGrid = (
+    nextGrid: VoxelGrid,
+    nextMeta?: { title: string; description: string },
+    options?: { skipUndoPush?: boolean; unquantizedSource?: VoxelGrid | null },
+  ) => {
+    if (!options?.skipUndoPush) {
+      setUndoStack((prev) => [...prev.slice(-24), cloneVoxelGrid(rawGrid)]);
+      setRedoStack([]);
+    }
+    if (options && 'unquantizedSource' in options) {
+      setSourceUnquantizedGrid(options.unquantizedSource ?? null);
+    }
     setRawGrid(nextGrid);
     if (nextMeta) setModelMeta(nextMeta);
+  };
+
+  const abortInFlightAi = () => {
+    activeRequestIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsGenerating(false);
   };
 
   const handleUndo = () => {
@@ -86,6 +108,7 @@ export default function App() {
     const previous = undoStack[undoStack.length - 1];
     setRedoStack((r) => [...r, cloneVoxelGrid(rawGrid)]);
     setUndoStack((u) => u.slice(0, -1));
+    setSourceUnquantizedGrid(null);
     setRawGrid(previous);
   };
 
@@ -94,29 +117,39 @@ export default function App() {
     const next = redoStack[redoStack.length - 1];
     setUndoStack((u) => [...u, cloneVoxelGrid(rawGrid)]);
     setRedoStack((r) => r.slice(0, -1));
+    setSourceUnquantizedGrid(null);
     setRawGrid(next);
   };
 
   const handleSelectPreset = (presetId: string) => {
     const found = PRESET_TEMPLATES.find((p) => p.id === presetId);
     if (!found) return;
+    abortInFlightAi();
     setActivePresetId(found.id);
     setErrorMessage(null);
     setInfoMessage(null);
-    const nextGrid = rasterizeRecipe(found.recipe, maxColors);
-    commitNewGrid(nextGrid, {
-      title: found.recipe.title,
-      description: found.recipe.description,
-    });
+    const fullSource = rasterizeRecipe(found.recipe, 16);
+    const nextGrid = quantizeGridColors(fullSource, maxColors);
+    commitNewGrid(
+      nextGrid,
+      {
+        title: found.recipe.title,
+        description: found.recipe.description,
+      },
+      { unquantizedSource: fullSource },
+    );
   };
 
   const handleMaxColorsChange = (nextLimit: number) => {
     setMaxColors(nextLimit);
-    if (activePresetId) {
+    if (sourceUnquantizedGrid) {
+      setRawGrid(quantizeGridColors(sourceUnquantizedGrid, nextLimit));
+    } else if (activePresetId) {
       const found = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
       if (found) {
-        const nextGrid = rasterizeRecipe(found.recipe, nextLimit);
-        setRawGrid(nextGrid);
+        const fullSource = rasterizeRecipe(found.recipe, 16);
+        setSourceUnquantizedGrid(fullSource);
+        setRawGrid(quantizeGridColors(fullSource, nextLimit));
       }
     }
   };
@@ -156,7 +189,8 @@ export default function App() {
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const grid = convertImageDataTo2DMosaicGrid(imageData, scale, maxColors);
+          const fullSource = convertImageDataTo2DMosaicGrid(imageData, scale, 16);
+          const grid = quantizeGridColors(fullSource, maxColors);
           if (grid.voxels.size === 0) {
             setErrorMessage(
               'Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.',
@@ -167,11 +201,15 @@ export default function App() {
           setActivePresetId(null);
           setErrorMessage(null);
           setInfoMessage(fallbackNotice ?? null);
-          commitNewGrid(grid, {
-            title: promptText.trim() || '2B Brick Mozaik',
-            description:
-              'Yüklenen görselden yerel algoritma ile dönüştürülen düz (2B) brick mozaik tablosu.',
-          });
+          commitNewGrid(
+            grid,
+            {
+              title: promptText.trim() || '2B Brick Mozaik',
+              description:
+                'Yüklenen görselden yerel algoritma ile dönüştürülen düz (2B) brick mozaik tablosu.',
+            },
+            { unquantizedSource: fullSource },
+          );
           finish(true);
         } catch {
           setErrorMessage('Görsel mozaik olarak dönüştürülürken beklenmeyen bir hata oluştu.');
@@ -193,12 +231,7 @@ export default function App() {
   };
 
   const handleCancelGenerate = () => {
-    activeRequestIdRef.current += 1;
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    setIsGenerating(false);
+    abortInFlightAi();
     setInfoMessage('AI üretimi iptal edildi.');
   };
 
@@ -281,7 +314,8 @@ export default function App() {
         return;
       }
 
-      const nextGrid = rasterizeRecipe(data.recipe, maxColors);
+      const fullSource = rasterizeRecipe(data.recipe, 16);
+      const nextGrid = quantizeGridColors(fullSource, maxColors);
       if (nextGrid.voxels.size === 0) {
         if (uploadedImage) {
           await convertUploadedImageTo2DMosaic(
@@ -297,10 +331,14 @@ export default function App() {
       }
 
       setActivePresetId(null);
-      commitNewGrid(nextGrid, {
-        title: data.recipe.title,
-        description: data.recipe.description,
-      });
+      commitNewGrid(
+        nextGrid,
+        {
+          title: data.recipe.title,
+          description: data.recipe.description,
+        },
+        { unquantizedSource: fullSource },
+      );
     } catch (err: unknown) {
       if (activeRequestIdRef.current !== reqId) return;
       const aborted = err instanceof DOMException && err.name === 'AbortError';
@@ -331,6 +369,7 @@ export default function App() {
 
   const handleConvertLocalImage = () => {
     if (!uploadedImage) return;
+    abortInFlightAi();
     setErrorMessage(null);
     void convertUploadedImageTo2DMosaic(
       uploadedImage,
@@ -365,33 +404,35 @@ export default function App() {
         {/* Zone 2: 5 Clean Single-Line Navigation Tabs */}
         <nav
           aria-label="Ana sekmeler"
-          className="flex items-center gap-1 sm:gap-5 overflow-x-auto no-scrollbar h-full"
+          className="flex items-center overflow-x-auto no-scrollbar h-full"
         >
-          {NAV_TABS.map((tab) => {
-            const active = activeTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.key)}
-                className={`relative h-full inline-flex items-center px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'text-[#1E2022] font-semibold'
-                    : 'text-[#5C6166] hover:text-[#1E2022]'
-                }`}
-              >
-                {tab.label}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-1 right-1 bottom-0 h-[2.5px] bg-[#D9381E] rounded-t-full"
-                  />
-                )}
-              </button>
-            );
-          })}
+          <div role="tablist" aria-label="Çalışma sekmeleri" className="flex items-center gap-1 sm:gap-5 h-full">
+            {NAV_TABS.map((tab) => {
+              const active = activeTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`relative h-full inline-flex items-center px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-[#1E2022] font-semibold'
+                      : 'text-[#5C6166] hover:text-[#1E2022]'
+                  }`}
+                >
+                  {tab.label}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-1 right-1 bottom-0 h-[2.5px] bg-[#D9381E] rounded-t-full"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
         {/* Zone 3: 1 Primary Action */}
@@ -444,9 +485,12 @@ export default function App() {
         {activeTab === 'editor' && (
           <EditorTab
             model={builtModel}
-            onGridCommit={(next) => {
+            onGridCommit={(next, isStrokeContinuation) => {
               setActivePresetId(null);
-              commitNewGrid(next);
+              commitNewGrid(next, undefined, {
+                skipUndoPush: Boolean(isStrokeContinuation),
+                unquantizedSource: null,
+              });
             }}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}

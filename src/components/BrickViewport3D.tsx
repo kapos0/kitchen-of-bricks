@@ -145,6 +145,9 @@ function disposeObject3D(root: THREE.Object3D, skipGeometries: Set<THREE.BufferG
         }
       }
     }
+    if (obj instanceof THREE.InstancedMesh) {
+      obj.dispose();
+    }
   });
 }
 
@@ -237,8 +240,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
     // Studio environment map via RoomEnvironment on all devices
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    scene.environment = envRT.texture;
     scene.environmentIntensity = 0.65;
     pmrem.dispose();
 
@@ -328,7 +333,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     controls.minDistance = 4;
     controls.maxDistance = 520;
 
-    let frameId = 0;
+    let rafId = 0;
+    let timerId = 0;
     let renderBusy = false;
     let renderDirty = false;
     let disposed = false;
@@ -338,7 +344,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       if (disposed) return;
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 24);
+        timerId = window.setTimeout(cb, 24);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -351,13 +357,13 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED && performance.now() - startedAt < 180) {
-          frameId = window.setTimeout(poll, 5);
+          timerId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 28);
+          timerId = window.setTimeout(cb, 28);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      timerId = window.setTimeout(poll, 5);
     }
 
     const camTransition = {
@@ -373,7 +379,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         return;
       }
       renderBusy = true;
-      frameId = requestAnimationFrame((now) => {
+      rafId = requestAnimationFrame((now) => {
+        rafId = 0;
         if (disposed) return;
         renderDirty = false;
         const dt = Math.min(0.08, Math.max(0.001, (now - lastTime) / 1000));
@@ -588,8 +595,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) clearTimeout(timerId);
       resizeObserver.disconnect();
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
@@ -615,7 +622,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       seamLineMat.dispose();
       highlightLineMat.dispose();
       shadowTex.dispose();
-      envTex.dispose();
+      envRT.dispose();
       renderer.dispose();
       sceneCtxRef.current = null;
     };
@@ -765,7 +772,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
       studioGrid.visible = false;
       shadowDisc.visible = false;
-      scene.fog = new THREE.Fog('#EFEFEA', 140, 480);
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = 140;
+        scene.fog.far = 480;
+      }
 
       // Build plate slab
       const plateGeo = new THREE.BoxGeometry(bedW, 0.3, bedD);
@@ -861,7 +871,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       const sz = _box3.getSize(_vec3A);
       ctx.lastModelRadius = Math.max(8, sz.length() * 0.58);
 
-      const autoKey = `printer__${printer.id}__${printer.widthMm}x${printer.depthMm}__${
+      const autoKey = `printer__${printer.id}__${printer.widthMm}x${printer.depthMm}x${printer.heightMm}__${
         showExternalStl ? externalStl?.fileName : model.title
       }`;
       if (lastAutoFramedKeyRef.current !== autoKey) {
@@ -876,7 +886,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     // STUDIO OR ASSEMBLY MODE (1 unit = 1 stud)
     studioGrid.visible = true;
     shadowDisc.visible = true;
-    scene.fog = new THREE.Fog('#EFEFEA', 75, 230);
+    if (scene.fog instanceof THREE.Fog) {
+      scene.fog.near = 75;
+      scene.fog.far = 230;
+    }
 
     const gridW = model.finalGrid.width;
     const gridD = model.finalGrid.depth;

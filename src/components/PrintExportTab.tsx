@@ -32,8 +32,10 @@ function downloadBlob(blob: Blob, filename: string) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function slugify(str: string): string {
@@ -56,6 +58,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   const [includeAutoSupports, setIncludeAutoSupports] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
   // Mode A: Lightweight per-color plate summaries (instant O(N), zero heavy ArrayBuffer work on slider drags)
   const colorPlates = useMemo(() => {
@@ -82,6 +85,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   const handleDownloadAllZip = async () => {
     setIsZipping(true);
     setStatusNotice(null);
+    setErrorNotice(null);
     try {
       const platesWithBuffers = generateColorPlateStls(model, {
         pitchMm,
@@ -101,6 +105,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       setStatusNotice(
         `${platesWithBuffers.length} renk STL tablası, CSV parça listesi ve montaj kitapçığı ZIP olarak indirildi.`,
       );
+    } catch {
+      setErrorNotice('ZIP paketi oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.');
     } finally {
       setIsZipping(false);
     }
@@ -268,6 +274,15 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           >
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{statusNotice}</span>
+          </div>
+        )}
+        {errorNotice && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-[#D9381E]/35 bg-[#FFF5F3] px-4 py-2.5 text-xs font-medium text-[#9E2412]"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorNotice}</span>
           </div>
         )}
 

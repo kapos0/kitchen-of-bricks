@@ -183,11 +183,37 @@ export function ensureConnectivityAndGrounding(inputGrid: VoxelGrid): VoxelGrid 
     let bestB: [number, number, number] = parseVoxelKey(components[0][0]);
     let bridgeColor = voxels.get(island[0]) ?? 'light_gray';
 
-    // Sample up to 80 points from mainSet if huge to stay O(N) fast
-    const mainCoords = Array.from(mainSet).map(parseVoxelKey);
-    const islandCoords = island.map(parseVoxelKey);
+    const extractBoundaryCoords = (keys: Iterable<string>, lookup: Set<string> | Map<string, string>) => {
+      const boundary: Array<[number, number, number]> = [];
+      const fallback: Array<[number, number, number]> = [];
+      for (const k of keys) {
+        const coords = parseVoxelKey(k);
+        fallback.push(coords);
+        const [x, y, z] = coords;
+        let isSurface = false;
+        for (const [dx, dy, dz] of NEIGHBORS_6) {
+          if (!lookup.has(voxelKey(x + dx, y + dy, z + dz))) {
+            isSurface = true;
+            break;
+          }
+        }
+        if (isSurface) boundary.push(coords);
+      }
+      const list = boundary.length > 0 ? boundary : fallback;
+      if (list.length <= 160) return list;
+      const stride = Math.ceil(list.length / 160);
+      const sampled: Array<[number, number, number]> = [];
+      for (let idx = 0; idx < list.length; idx += stride) {
+        sampled.push(list[idx]);
+      }
+      return sampled;
+    };
 
-    for (const a of islandCoords) {
+    const mainCoords = extractBoundaryCoords(mainSet, mainSet);
+    const islandSet = new Set<string>(island);
+    const islandCoords = extractBoundaryCoords(island, islandSet);
+
+    outer: for (const a of islandCoords) {
       for (const b of mainCoords) {
         const dist = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
         if (dist < bestDist) {
@@ -195,6 +221,8 @@ export function ensureConnectivityAndGrounding(inputGrid: VoxelGrid): VoxelGrid 
           bestA = a;
           bestB = b;
           bridgeColor = voxels.get(voxelKey(a[0], a[1], a[2])) ?? bridgeColor;
+          // Minimum Manhattan distance between two 6-disconnected components is 2
+          if (bestDist <= 2) break outer;
         }
       }
     }
@@ -282,43 +310,65 @@ function mergeLayerVoxels(
   width: number,
   depth: number,
 ): Brick[] {
+  const cellCount = width * depth;
+  if (cellCount <= 0) return [];
+
+  // Flatten this single Y layer once to eliminate ~100k+ inner-loop string allocations
+  const layerColors = new Array<string | undefined>(cellCount);
+  let remaining = 0;
+  for (let z = 0; z < depth; z++) {
+    const rowOffset = z * width;
+    for (let x = 0; x < width; x++) {
+      const colorId = voxels.get(voxelKey(x, y, z));
+      if (colorId) {
+        layerColors[rowOffset + x] = colorId;
+        remaining++;
+      }
+    }
+  }
+
+  if (remaining === 0) return [];
+
   const shapes = y % 2 === 0 ? EVEN_LAYER_SHAPES : ODD_LAYER_SHAPES;
-  const assigned = new Set<string>();
+  const assigned = new Uint8Array(cellCount);
   const layerBricks: Brick[] = [];
 
-  const hasUnassigned = (x: number, z: number, colorId: string): boolean => {
-    const k = voxelKey(x, y, z);
-    if (assigned.has(k)) return false;
-    return voxels.get(k) === colorId;
-  };
-
-  const canPlace = (x: number, z: number, sx: number, sz: number, colorId: string): boolean => {
-    for (let dx = 0; dx < sx; dx++) {
-      for (let dz = 0; dz < sz; dz++) {
-        if (!hasUnassigned(x + dx, z + dz, colorId)) return false;
-      }
-    }
-    return true;
-  };
-
-  const markPlaced = (x: number, z: number, sx: number, sz: number) => {
-    for (let dx = 0; dx < sx; dx++) {
-      for (let dz = 0; dz < sz; dz++) {
-        assigned.add(voxelKey(x + dx, y, z + dz));
-      }
-    }
-  };
-
   for (const shape of shapes) {
-    for (let z = 0; z < depth; z++) {
-      for (let x = 0; x < width; x++) {
-        const k = voxelKey(x, y, z);
-        if (assigned.has(k)) continue;
-        const colorId = voxels.get(k);
+    if (remaining === 0) break;
+    const { sx, sz } = shape;
+    if (sx > width || sz > depth) continue;
+    const maxZ = depth - sz;
+    const maxX = width - sx;
+
+    for (let z = 0; z <= maxZ; z++) {
+      if (remaining === 0) break;
+      const rowOffset = z * width;
+      for (let x = 0; x <= maxX; x++) {
+        const baseIdx = rowOffset + x;
+        if (assigned[baseIdx]) continue;
+        const colorId = layerColors[baseIdx];
         if (!colorId) continue;
 
-        if (canPlace(x, z, shape.sx, shape.sz, colorId)) {
-          markPlaced(x, z, shape.sx, shape.sz);
+        let fits = true;
+        for (let dz = 0; dz < sz && fits; dz++) {
+          const checkRow = (z + dz) * width + x;
+          for (let dx = 0; dx < sx; dx++) {
+            const idx = checkRow + dx;
+            if (assigned[idx] || layerColors[idx] !== colorId) {
+              fits = false;
+              break;
+            }
+          }
+        }
+
+        if (fits) {
+          for (let dz = 0; dz < sz; dz++) {
+            const markRow = (z + dz) * width + x;
+            for (let dx = 0; dx < sx; dx++) {
+              assigned[markRow + dx] = 1;
+            }
+          }
+          remaining -= sx * sz;
           layerBricks.push({
             id: `b-${y}-${x}-${z}`,
             indexInLayer: 0,
@@ -326,11 +376,12 @@ function mergeLayerVoxels(
             x,
             y,
             z,
-            sizeX: shape.sx,
-            sizeZ: shape.sz,
+            sizeX: sx,
+            sizeZ: sz,
             colorId,
-            typeLabel: formatBrickType(shape.sx, shape.sz),
+            typeLabel: formatBrickType(sx, sz),
           });
+          if (remaining === 0) break;
         }
       }
     }
@@ -417,6 +468,11 @@ export function hollowVoxels(
     } else {
       for (const [k, c] of solidMap.entries()) kept.set(k, c);
     }
+  }
+
+  // Fast path: if no interior voxels were removed, connectivity is unchanged
+  if (kept.size === voxels.size) {
+    return { width, height, depth, voxels: kept };
   }
 
   // Verify 6-connectivity: if any stepped-in shell section became disconnected from the main grounded body,

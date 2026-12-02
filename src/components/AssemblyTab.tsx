@@ -63,7 +63,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
     if (safeBrickIdx > 1) {
       setActiveBrickIdx(safeBrickIdx - 1);
     } else if (safeLayer > 0) {
-      const prevL = safeLayer - 1;
+      let prevL = safeLayer - 1;
+      while (prevL > 0 && (model.layers[prevL]?.length ?? 0) === 0) {
+        prevL--;
+      }
       const prevCount = Math.max(1, model.layers[prevL]?.length ?? 1);
       setActiveLayer(prevL);
       setActiveBrickIdx(prevCount);
@@ -72,7 +75,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
 
   const stepNextLayer = useCallback(() => {
     if (safeLayer < totalLayers - 1) {
-      const nextL = safeLayer + 1;
+      let nextL = safeLayer + 1;
+      while (nextL < totalLayers - 1 && (model.layers[nextL]?.length ?? 0) === 0) {
+        nextL++;
+      }
       setActiveLayer(nextL);
       setActiveBrickIdx(Math.max(1, model.layers[nextL]?.length ?? 1));
     }
@@ -80,7 +86,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
 
   const stepPrevLayer = useCallback(() => {
     if (safeLayer > 0) {
-      const prevL = safeLayer - 1;
+      let prevL = safeLayer - 1;
+      while (prevL > 0 && (model.layers[prevL]?.length ?? 0) === 0) {
+        prevL--;
+      }
       setActiveLayer(prevL);
       setActiveBrickIdx(Math.max(1, model.layers[prevL]?.length ?? 1));
     }
@@ -90,7 +99,15 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepNextBrick();
@@ -104,6 +121,9 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
         e.preventDefault();
         stepPrevLayer();
       } else if (e.key === ' ') {
+        if (target && (target.tagName === 'BUTTON' || target.getAttribute('role') === 'button')) {
+          return;
+        }
         e.preventDefault();
         setIsPlaying((p) => !p);
       }
@@ -132,10 +152,12 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const slug = model.title.toLowerCase().replace(/[^a-z0-9ğüşıöç]+/gi, '-');
+    const slug = model.title.toLowerCase().replace(/[^a-z0-9ğüşıöç]+/gi, '-').replace(/^-+|-+$/g, '');
     a.download = `${slug || 'brick-kitchen'}-montaj-kitapcigi.html`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
   const handleSelectBrickFrom3D = (brick: Brick | null) => {
@@ -152,7 +174,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   const svgH = model.finalGrid.depth * cellSize + pad * 2;
   const prevLayerBricks = safeLayer > 0 ? model.layers[safeLayer - 1] ?? [] : [];
 
-  const placedSoFar = activeBrick ? activeBrick.globalIndex : model.stats.brickCount;
+  const placedSoFar = activeBrick ? activeBrick.globalIndex : 0;
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
@@ -328,7 +350,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                 width={svgW}
                 height={svgH}
                 viewBox={`0 0 ${svgW} ${svgH}`}
-                role="img"
+                role="group"
                 aria-label={`Katman ${safeLayer + 1} üstten 2B yerleşim planı`}
                 className="max-w-full h-auto"
               >

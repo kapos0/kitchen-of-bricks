@@ -25,7 +25,41 @@ app.use((_req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '12mb' }));
+
+// Lightweight per-IP sliding-window rate limiter for AI generation endpoint
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS = 20;
+const ipRequestTimestamps = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const cutoff = now - RATE_WINDOW_MS;
+  const recent = (ipRequestTimestamps.get(ip) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= RATE_MAX_REQUESTS) {
+    ipRequestTimestamps.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  ipRequestTimestamps.set(ip, recent);
+  if (ipRequestTimestamps.size > 500) {
+    for (const [key, list] of ipRequestTimestamps.entries()) {
+      if (list.length === 0 || list[list.length - 1] <= cutoff) {
+        ipRequestTimestamps.delete(key);
+      }
+    }
+  }
+  return false;
+}
+
+function parseAiJsonSafely(rawText: string): unknown {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned);
+}
 
 // Ensure malformed JSON or oversized payloads on /api/* always return JSON (never HTML)
 app.use(
@@ -140,6 +174,27 @@ app.get('/api/health', (_req, res) => {
 
 app.post('/api/generate-brick-model', async (req, res) => {
   try {
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp)) {
+      res.status(429).json({
+        error: 'Çok fazla istek gönderildi. Lütfen kısa bir süre bekleyip tekrar deneyin.',
+      });
+      return;
+    }
+
+    const body =
+      req.body && typeof req.body === 'object'
+        ? (req.body as {
+            prompt?: string;
+            imageBase64?: string;
+            imageMimeType?: string;
+            style?: DesignStyle;
+            scale?: ScalePreset;
+            maxColors?: number;
+            variationSeed?: number;
+          })
+        : {};
+
     const {
       prompt = '',
       imageBase64,
@@ -148,15 +203,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
       scale = 'balanced',
       maxColors = 6,
       variationSeed,
-    } = req.body as {
-      prompt?: string;
-      imageBase64?: string;
-      imageMimeType?: string;
-      style?: DesignStyle;
-      scale?: ScalePreset;
-      maxColors?: number;
-      variationSeed?: number;
-    };
+    } = body;
 
     const trimmedPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
     const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 32;
@@ -166,6 +213,21 @@ app.post('/api/generate-brick-model', async (req, res) => {
         error: 'Lütfen bir metin tarifi yazın veya bir görsel yükleyin.',
       });
       return;
+    }
+
+    let cleanBase64: string | null = null;
+    if (hasImage) {
+      const stripped = imageBase64!.includes(',')
+        ? imageBase64!.split(',')[1]
+        : imageBase64!;
+      // Cap at ~10 MB base64 (~7.5 MB binary)
+      if (!stripped || stripped.length > 10 * 1024 * 1024) {
+        res.status(413).json({
+          error: 'Yüklenen görsel boyutu çok büyük. Lütfen daha küçük bir görsel seçin veya kırpın.',
+        });
+        return;
+      }
+      cleanBase64 = stripped;
     }
 
     const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -225,10 +287,7 @@ ${getPalettePromptSummary()}
       { text: string } | { inlineData: { mimeType: string; data: string } }
     > = [];
 
-    if (hasImage) {
-      const cleanBase64 = imageBase64!.includes(',')
-        ? imageBase64!.split(',')[1]
-        : imageBase64!;
+    if (cleanBase64) {
       contentParts.push({
         inlineData: {
           mimeType: safeMimeType,
@@ -240,26 +299,50 @@ ${getPalettePromptSummary()}
 
     const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
     const SERVER_TIMEOUT_MS = 30_000;
+    const deadline = Date.now() + SERVER_TIMEOUT_MS;
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: modelName,
-        contents: { parts: contentParts },
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: RECIPE_RESPONSE_SCHEMA,
-        },
-      }),
-      new Promise<never>((_resolve, reject) => {
-        timeoutHandle = setTimeout(() => {
-          reject(new Error('GEMINI_REQUEST_TIMEOUT'));
-        }, SERVER_TIMEOUT_MS);
-      }),
-    ]).finally(() => {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-    });
+    const callGeminiWithTimeout = async () => {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 1000) {
+        throw new Error('GEMINI_REQUEST_TIMEOUT');
+      }
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      return Promise.race([
+        ai.models.generateContent({
+          model: modelName,
+          contents: { parts: contentParts },
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: RECIPE_RESPONSE_SCHEMA,
+          },
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(new Error('GEMINI_REQUEST_TIMEOUT'));
+          }, remainingMs);
+        }),
+      ]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      });
+    };
+
+    let response;
+    try {
+      response = await callGeminiWithTimeout();
+    } catch (firstErr: unknown) {
+      const firstStatus =
+        typeof (firstErr as { status?: number })?.status === 'number'
+          ? (firstErr as { status: number }).status
+          : 0;
+      const isTransient = firstStatus === 503 || firstStatus === 500;
+      if (isTransient && deadline - Date.now() > 4000) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        response = await callGeminiWithTimeout();
+      } else {
+        throw firstErr;
+      }
+    }
 
     const rawText = response.text?.trim();
     if (!rawText) {
@@ -269,7 +352,17 @@ ${getPalettePromptSummary()}
       return;
     }
 
-    const parsed = JSON.parse(rawText);
+    let parsed: { title?: string; description?: string; parts?: unknown[]; details?: unknown[] };
+    try {
+      const result = parseAiJsonSafely(rawText);
+      parsed = result && typeof result === 'object' ? (result as typeof parsed) : {};
+    } catch {
+      res.status(502).json({
+        error: 'Yapay zeka yanıtı geçerli bir 3B tasarım formatında okunamadı. Lütfen tekrar deneyin.',
+      });
+      return;
+    }
+
     if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) {
       res.status(502).json({
         error: 'Üretilen 3B modelde geçerli yapı parçaları bulunamadı. Lütfen tarifi biraz daha detaylandırın.',
@@ -279,8 +372,11 @@ ${getPalettePromptSummary()}
 
     res.json({
       recipe: {
-        title: parsed.title || 'Özel 3B Brick Modeli',
-        description: parsed.description || 'Yapay zeka ile tasarlanan 3B brick modeli.',
+        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : 'Özel 3B Brick Modeli',
+        description:
+          typeof parsed.description === 'string' && parsed.description.trim()
+            ? parsed.description.trim()
+            : 'Yapay zeka ile tasarlanan 3B brick modeli.',
         style: safeStyle,
         scale: safeScale,
         parts: parsed.parts,
@@ -313,7 +409,7 @@ ${getPalettePromptSummary()}
     ) {
       res.status(401).json({
         error:
-          'Gemini API anahtarı geçersiz veya yetkisiz görünüyor. .env dosyasındaki GEMINI_API_KEY değerinin geçerli bir Google AI Studio API anahtarı (AIza...) olduğunu doğrulayın.',
+          'Gemini API anahtarı geçersiz veya yetkisiz görünüyor. Lütfen Ayarlar > Sırlar (Settings > Secrets) bölümündeki API anahtarınızı kontrol edin.',
       });
       return;
     }

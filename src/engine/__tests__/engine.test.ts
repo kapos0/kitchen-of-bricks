@@ -455,4 +455,94 @@ test('Hollowing a solid cube does not create false exterior overhangs', () => {
   assert.equal(built.overhangs.length, 0, 'Hollowed interior ceiling must NOT be reported as exterior overhang');
 });
 
+test('parseStlBuffer rejects corrupt NUL-containing buffers cleanly', () => {
+  const corrupt = new Uint8Array(200);
+  corrupt.set(new TextEncoder().encode('solid fake\n'));
+  // Embed NUL bytes so it is neither valid binary length nor valid ASCII text
+  corrupt[20] = 0;
+  corrupt[21] = 0;
+  assert.throws(
+    () => parseStlBuffer(corrupt.buffer, 'corrupt.stl'),
+    /okunamadı|Geçersiz/i,
+  );
+});
 
+test('generatePrintableBookletHtml escapes HTML entities including single quotes', () => {
+  const voxels = new Map<string, string>();
+  voxels.set(voxelKey(0, 0, 0), 'red');
+  const model = buildModelFromGrid(
+    { width: 1, height: 1, depth: 1, voxels },
+    {
+      title: `Brick'kitchen <script>alert("x")</script>`,
+      description: `O'Brien & Co <test>`,
+    },
+    { hollowEnabled: false, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  const html = generatePrintableBookletHtml(model);
+  assert.equal(html.includes('<script>alert'), false);
+  assert.ok(html.includes('Brick&#39;kitchen &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;'));
+  assert.ok(html.includes('O&#39;Brien &amp; Co &lt;test&gt;'));
+});
+
+test('ensureConnectivityAndGrounding unifies multiple floating islands into one 6-connected structure', () => {
+  const voxels = new Map<string, string>();
+  // Grounded 6x6x2 base
+  for (let x = 0; x < 6; x++) {
+    for (let z = 0; z < 6; z++) {
+      voxels.set(voxelKey(x, 0, z), 'gray');
+      voxels.set(voxelKey(x, 1, z), 'gray');
+    }
+  }
+  // Floating island 1
+  for (let x = 0; x < 3; x++) {
+    for (let z = 0; z < 3; z++) {
+      voxels.set(voxelKey(x, 5, z), 'red');
+    }
+  }
+  // Floating island 2
+  for (let x = 4; x < 7; x++) {
+    for (let z = 4; z < 7; z++) {
+      voxels.set(voxelKey(x, 7, z), 'blue');
+    }
+  }
+
+  const fixed = ensureConnectivityAndGrounding(normalizeVoxelGrid(voxels));
+  const visited = new Set<string>();
+  const firstKey = fixed.voxels.keys().next().value!;
+  const stack = [firstKey];
+  visited.add(firstKey);
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    const [x, y, z] = parseVoxelKey(curr);
+    for (const [dx, dy, dz] of [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ]) {
+      const nk = voxelKey(x + dx, y + dy, z + dz);
+      if (fixed.voxels.has(nk) && !visited.has(nk)) {
+        visited.add(nk);
+        stack.push(nk);
+      }
+    }
+  }
+  assert.equal(visited.size, fixed.voxels.size, 'All islands should be merged into a single connected component');
+});
+
+test('Mode B monolithic STL with ground-level supports parses cleanly with finite bounds', () => {
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, { hollowEnabled: true, pitchMm: 8 });
+  const mono = generateMonolithicStl(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+  });
+  const parsed = parseStlBuffer(mono.buffer, 'mono-supported.stl');
+  assert.equal(parsed.triangleCount, mono.triangleCount);
+  assert.ok(Number.isFinite(parsed.sizeXMm) && parsed.sizeXMm > 0);
+  assert.ok(Number.isFinite(parsed.sizeYMm) && parsed.sizeYMm > 0);
+  assert.ok(Number.isFinite(parsed.sizeZMm) && parsed.sizeZMm > 0);
+  assert.ok(parsed.volumeCm3 > 0);
+});

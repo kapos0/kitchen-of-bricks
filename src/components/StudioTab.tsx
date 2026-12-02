@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -96,30 +96,84 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       : PRESET_TEMPLATES.filter((p) => p.category === presetCategory);
   const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
 
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
   // Clamp visible layer if model height changes
   const maxLayerIdx = Math.max(0, model.stats.layerCount - 1);
   const effectiveVisibleLayer = Math.min(visibleMaxLayer, maxLayerIdx);
 
-  // Keep slider synced to top whenever a brand new model loads
-  const lastTitleRef = useRef(model.title);
-  if (lastTitleRef.current !== model.title) {
-    lastTitleRef.current = model.title;
-    if (visibleMaxLayer !== maxLayerIdx) {
-      setVisibleMaxLayer(maxLayerIdx);
-    }
-  }
+  // Sync cutaway slider to top cleanly via effect whenever a different model or height loads
+  useEffect(() => {
+    setVisibleMaxLayer(maxLayerIdx);
+  }, [model.title, maxLayerIdx]);
 
   const handleFileChange = (file: File | null | undefined) => {
     if (!file) return;
+    setUploadError(null);
     if (!file.type.startsWith('image/')) {
+      setUploadError('Lütfen yalnızca PNG, JPG veya WEBP formatında bir görsel dosyası seçin.');
+      return;
+    }
+    const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024;
+    if (file.size > MAX_RAW_IMAGE_BYTES) {
+      setUploadError('Görsel dosyası 20 MB sınırını aşıyor. Lütfen daha küçük bir görsel seçin.');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onUploadedImageChange(reader.result);
-        onClearError();
-      }
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1024;
+          const natW = img.naturalWidth || img.width || 1;
+          const natH = img.naturalHeight || img.height || 1;
+          const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 1_200_000;
+          if (!needsResize) {
+            onUploadedImageChange(rawDataUrl);
+            onClearError();
+            return;
+          }
+          const ratio = Math.min(1, maxDim / Math.max(natW, natH));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(16, Math.round(natW * ratio));
+          canvas.height = Math.max(16, Math.round(natH * ratio));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            onUploadedImageChange(rawDataUrl);
+            onClearError();
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          // Preserve transparency for PNG/WEBP when any translucent pixel exists; otherwise JPEG saves ~80% size
+          let hasAlpha = false;
+          if (file.type === 'image/png' || file.type === 'image/webp') {
+            const sample = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            for (let i = 3; i < sample.length; i += 16) {
+              if (sample[i] < 250) {
+                hasAlpha = true;
+                break;
+              }
+            }
+          }
+          const optimized = hasAlpha
+            ? canvas.toDataURL('image/png')
+            : canvas.toDataURL('image/jpeg', 0.88);
+          onUploadedImageChange(optimized);
+          onClearError();
+        } catch {
+          onUploadedImageChange(rawDataUrl);
+          onClearError();
+        }
+      };
+      img.onerror = () => {
+        setUploadError('Görsel okunamadı. Lütfen geçerli bir PNG, JPG veya WEBP dosyası deneyin.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.onerror = () => {
+      setUploadError('Dosya okunurken bir hata oluştu.');
     };
     reader.readAsDataURL(file);
   };
@@ -226,13 +280,20 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 </div>
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={onConvertLocalImage}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] rounded-md transition-colors cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
                   Görseli 2B Brick Mozaiğe Dönüştür (AI&apos;sız)
                 </button>
               </div>
+            )}
+
+            {uploadError && (
+              <p role="alert" className="text-xs text-[#9E2412]">
+                {uploadError}
+              </p>
             )}
           </section>
 
@@ -514,9 +575,9 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                             {preset.name}
                           </span>
                           <span className="flex items-center gap-1 shrink-0" aria-hidden="true">
-                            {preset.swatchHexes.slice(0, 4).map((hex) => (
+                            {preset.swatchHexes.slice(0, 4).map((hex, idx) => (
                               <span
-                                key={hex}
+                                key={`${preset.id}-${hex}-${idx}`}
                                 style={{ backgroundColor: hex }}
                                 className="w-2.5 h-2.5 rounded-[2px] border border-black/15"
                               />

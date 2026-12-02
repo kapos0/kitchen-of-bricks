@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eraser,
   FlipHorizontal2,
@@ -18,7 +18,7 @@ type EditorTool = 'brush' | 'eraser' | 'fill' | 'eyedropper';
 
 interface EditorTabProps {
   model: BuiltModel;
-  onGridCommit: (nextGrid: VoxelGrid) => void;
+  onGridCommit: (nextGrid: VoxelGrid, isStrokeContinuation?: boolean) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -41,6 +41,48 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   });
   const [symmetryX, setSymmetryX] = useState(false);
   const isPaintingRef = useRef(false);
+  const strokeCommittedRef = useRef(false);
+
+  // Release painting state cleanly even if pointer leaves browser window
+  useEffect(() => {
+    const endStroke = () => {
+      isPaintingRef.current = false;
+      strokeCommittedRef.current = false;
+    };
+    window.addEventListener('pointerup', endStroke);
+    window.addEventListener('pointercancel', endStroke);
+    window.addEventListener('blur', endStroke);
+    return () => {
+      window.removeEventListener('pointerup', endStroke);
+      window.removeEventListener('pointercancel', endStroke);
+      window.removeEventListener('blur', endStroke);
+    };
+  }, []);
+
+  // Keyboard shortcuts for Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (canUndo) {
+          e.preventDefault();
+          onUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (canRedo) {
+          e.preventDefault();
+          onRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canUndo, canRedo, onUndo, onRedo]);
 
   const grid = model.rawGrid;
   const maxLayerIdx = Math.max(0, grid.height - 1);
@@ -52,7 +94,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     return ids.map(getColorById);
   }, [model.bom]);
 
-  const applyCellAction = (x: number, z: number) => {
+  const applyCellAction = (x: number, z: number, isDragStep = false) => {
     const key = voxelKey(x, safeLayer, z);
 
     if (tool === 'eyedropper') {
@@ -88,8 +130,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       if (targetColor === selectedColorId) return;
       const queue: Array<[number, number]> = [[x, z]];
       const visited = new Set<string>([`${x},${z}`]);
-      while (queue.length > 0) {
-        const [cx, cz] = queue.shift()!;
+      let head = 0;
+      while (head < queue.length) {
+        const [cx, cz] = queue[head++];
         next.voxels.set(voxelKey(cx, safeLayer, cz), selectedColorId);
         const dirs = [
           [1, 0],
@@ -110,7 +153,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           }
         }
       }
-      onGridCommit(next);
+      onGridCommit(next, false);
       return;
     }
 
@@ -121,7 +164,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     }
 
     if (changed && next.voxels.size > 0) {
-      onGridCommit(next);
+      const isContinuation = isDragStep && strokeCommittedRef.current;
+      strokeCommittedRef.current = true;
+      onGridCommit(next, isContinuation);
     }
   };
 
@@ -161,6 +206,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]"
       onPointerUp={() => {
         isPaintingRef.current = false;
+        strokeCommittedRef.current = false;
       }}
     >
       {/* Editor Toolbar */}
@@ -296,11 +342,12 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                         onPointerDown={(e) => {
                           e.preventDefault();
                           isPaintingRef.current = true;
-                          applyCellAction(x, z);
+                          strokeCommittedRef.current = false;
+                          applyCellAction(x, z, false);
                         }}
                         onPointerEnter={() => {
                           if (isPaintingRef.current && (tool === 'brush' || tool === 'eraser')) {
-                            applyCellAction(x, z);
+                            applyCellAction(x, z, true);
                           }
                         }}
                         style={{

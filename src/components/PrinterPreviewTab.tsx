@@ -25,21 +25,40 @@ function formatDurationTurkish(totalMinutes: number): string {
 
 export const PrinterPreviewTab: React.FC<PrinterPreviewTabProps> = ({ model }) => {
   const [selectedPrinterId, setSelectedPrinterId] = useState<string>(PRINTER_PRESETS[0].id);
-  const [customSize, setCustomSize] = useState({ widthMm: 200, depthMm: 200, heightMm: 200 });
-  const [plaPricePerKg, setPlaPricePerKg] = useState<number>(850);
+  const [customInputs, setCustomInputs] = useState({ widthMm: '200', depthMm: '200', heightMm: '200' });
+  const [plaPriceInput, setPlaPriceInput] = useState<string>('850');
   const [externalStl, setExternalStl] = useState<ExternalStlAnalysis | null>(null);
   const [sourceMode, setSourceMode] = useState<'model' | 'external'>('model');
   const [stlError, setStlError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const clampDim = (raw: string, fallback = 200) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || raw.trim() === '') return fallback;
+    return Math.min(500, Math.max(60, Math.round(n)));
+  };
+
+  const clampPrice = (raw: string) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || raw.trim() === '') return 850;
+    return Math.min(5000, Math.max(100, Math.round(n)));
+  };
+
+  const customSize = {
+    widthMm: clampDim(customInputs.widthMm),
+    depthMm: clampDim(customInputs.depthMm),
+    heightMm: clampDim(customInputs.heightMm),
+  };
+  const plaPricePerKg = clampPrice(plaPriceInput);
 
   const activePrinter: PrinterPreset =
     selectedPrinterId === 'custom'
       ? {
           id: 'custom',
           name: 'Özel Tabla',
-          widthMm: Math.max(60, customSize.widthMm),
-          depthMm: Math.max(60, customSize.depthMm),
-          heightMm: Math.max(60, customSize.heightMm),
+          widthMm: customSize.widthMm,
+          depthMm: customSize.depthMm,
+          heightMm: customSize.heightMm,
         }
       : PRINTER_PRESETS.find((p) => p.id === selectedPrinterId) ?? PRINTER_PRESETS[0];
 
@@ -149,12 +168,10 @@ export const PrinterPreviewTab: React.FC<PrinterPreviewTabProps> = ({ model }) =
                     type="number"
                     min={60}
                     max={500}
-                    value={customSize.widthMm}
-                    onChange={(e) =>
-                      setCustomSize((s) => ({
-                        ...s,
-                        widthMm: Math.min(500, Math.max(60, Number(e.target.value) || 60)),
-                      }))
+                    value={customInputs.widthMm}
+                    onChange={(e) => setCustomInputs((s) => ({ ...s, widthMm: e.target.value }))}
+                    onBlur={() =>
+                      setCustomInputs((s) => ({ ...s, widthMm: String(clampDim(s.widthMm)) }))
                     }
                     className="w-full rounded-md border border-[#D8D8D2] px-2 py-1.5 text-xs font-mono"
                   />
@@ -168,12 +185,10 @@ export const PrinterPreviewTab: React.FC<PrinterPreviewTabProps> = ({ model }) =
                     type="number"
                     min={60}
                     max={500}
-                    value={customSize.depthMm}
-                    onChange={(e) =>
-                      setCustomSize((s) => ({
-                        ...s,
-                        depthMm: Math.min(500, Math.max(60, Number(e.target.value) || 60)),
-                      }))
+                    value={customInputs.depthMm}
+                    onChange={(e) => setCustomInputs((s) => ({ ...s, depthMm: e.target.value }))}
+                    onBlur={() =>
+                      setCustomInputs((s) => ({ ...s, depthMm: String(clampDim(s.depthMm)) }))
                     }
                     className="w-full rounded-md border border-[#D8D8D2] px-2 py-1.5 text-xs font-mono"
                   />
@@ -187,12 +202,10 @@ export const PrinterPreviewTab: React.FC<PrinterPreviewTabProps> = ({ model }) =
                     type="number"
                     min={60}
                     max={500}
-                    value={customSize.heightMm}
-                    onChange={(e) =>
-                      setCustomSize((s) => ({
-                        ...s,
-                        heightMm: Math.min(500, Math.max(60, Number(e.target.value) || 60)),
-                      }))
+                    value={customInputs.heightMm}
+                    onChange={(e) => setCustomInputs((s) => ({ ...s, heightMm: e.target.value }))}
+                    onBlur={() =>
+                      setCustomInputs((s) => ({ ...s, heightMm: String(clampDim(s.heightMm)) }))
                     }
                     className="w-full rounded-md border border-[#D8D8D2] px-2 py-1.5 text-xs font-mono"
                   />
@@ -280,10 +293,9 @@ export const PrinterPreviewTab: React.FC<PrinterPreviewTabProps> = ({ model }) =
                   min={100}
                   max={5000}
                   step={50}
-                  value={plaPricePerKg}
-                  onChange={(e) =>
-                    setPlaPricePerKg(Math.min(5000, Math.max(100, Number(e.target.value) || 850)))
-                  }
+                  value={plaPriceInput}
+                  onChange={(e) => setPlaPriceInput(e.target.value)}
+                  onBlur={() => setPlaPriceInput(String(clampPrice(plaPriceInput)))}
                   className="mt-1 w-24 rounded-md border border-[#D8D8D2] bg-white px-2 py-1 text-xs font-mono text-right"
                 />
               </div>

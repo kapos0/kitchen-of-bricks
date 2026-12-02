@@ -15,20 +15,27 @@ import type {
   StlExportOptions,
 } from './types';
 
-interface Triangle {
-  ax: number;
-  ay: number;
-  az: number;
-  bx: number;
-  by: number;
-  bz: number;
-  cx: number;
-  cy: number;
-  cz: number;
-}
-
 class MeshBuilder {
-  triangles: Triangle[] = [];
+  private coords: Float32Array;
+  private floatCount = 0;
+
+  constructor(initialTriangles = 256) {
+    this.coords = new Float32Array(Math.max(64, initialTriangles) * 9);
+  }
+
+  get triangleCount(): number {
+    return this.floatCount / 9;
+  }
+
+  private ensureCapacity(extraFloats: number) {
+    const needed = this.floatCount + extraFloats;
+    if (needed <= this.coords.length) return;
+    let nextLen = this.coords.length * 2;
+    while (nextLen < needed) nextLen *= 2;
+    const next = new Float32Array(nextLen);
+    next.set(this.coords.subarray(0, this.floatCount));
+    this.coords = next;
+  }
 
   pushTri(
     ax: number,
@@ -41,20 +48,69 @@ class MeshBuilder {
     cy: number,
     cz: number,
   ) {
-    this.triangles.push({ ax, ay, az, bx, by, bz, cx, cy, cz });
+    this.ensureCapacity(9);
+    const o = this.floatCount;
+    const c = this.coords;
+    c[o] = ax;
+    c[o + 1] = ay;
+    c[o + 2] = az;
+    c[o + 3] = bx;
+    c[o + 4] = by;
+    c[o + 5] = bz;
+    c[o + 6] = cx;
+    c[o + 7] = cy;
+    c[o + 8] = cz;
+    this.floatCount = o + 9;
   }
 
   /**
-   * Adds a quad (a -> b -> c -> d CCW from outside) split into 2 triangles.
+   * Adds a quad (a -> b -> c -> d CCW from outside) split into 2 triangles without tuple allocations.
    */
+  pushQuadCoords(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+  ) {
+    this.ensureCapacity(18);
+    const o = this.floatCount;
+    const arr = this.coords;
+    arr[o] = ax;
+    arr[o + 1] = ay;
+    arr[o + 2] = az;
+    arr[o + 3] = bx;
+    arr[o + 4] = by;
+    arr[o + 5] = bz;
+    arr[o + 6] = cx;
+    arr[o + 7] = cy;
+    arr[o + 8] = cz;
+    arr[o + 9] = ax;
+    arr[o + 10] = ay;
+    arr[o + 11] = az;
+    arr[o + 12] = cx;
+    arr[o + 13] = cy;
+    arr[o + 14] = cz;
+    arr[o + 15] = dx;
+    arr[o + 16] = dy;
+    arr[o + 17] = dz;
+    this.floatCount = o + 18;
+  }
+
   pushQuad(
     a: [number, number, number],
     b: [number, number, number],
     c: [number, number, number],
     d: [number, number, number],
   ) {
-    this.pushTri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    this.pushTri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+    this.pushQuadCoords(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
   }
 
   /**
@@ -63,17 +119,17 @@ class MeshBuilder {
   addBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) {
     if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
     // Top (+Z)
-    this.pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+    this.pushQuadCoords(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);
     // Bottom (-Z)
-    this.pushQuad([x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]);
+    this.pushQuadCoords(x0, y1, z0, x1, y1, z0, x1, y0, z0, x0, y0, z0);
     // Front (-Y)
-    this.pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    this.pushQuadCoords(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);
     // Back (+Y)
-    this.pushQuad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]);
+    this.pushQuadCoords(x1, y1, z0, x0, y1, z0, x0, y1, z1, x1, y1, z1);
     // Left (-X)
-    this.pushQuad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]);
+    this.pushQuadCoords(x0, y1, z0, x0, y0, z0, x0, y0, z1, x0, y1, z1);
     // Right (+X)
-    this.pushQuad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+    this.pushQuadCoords(x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1);
   }
 
   /**
@@ -108,7 +164,7 @@ class MeshBuilder {
       const ty1 = cy + s1 * radiusTop;
 
       // Side quad
-      this.pushQuad([bx0, by0, z0], [bx1, by1, z0], [tx1, ty1, z1], [tx0, ty0, z1]);
+      this.pushQuadCoords(bx0, by0, z0, bx1, by1, z0, tx1, ty1, z1, tx0, ty0, z1);
       // Top cap
       this.pushTri(cx, cy, z1, tx0, ty0, z1, tx1, ty1, z1);
       // Bottom cap
@@ -196,7 +252,7 @@ class MeshBuilder {
   }
 
   toBinaryStl(headerText = "Brick'kitchen Binary STL"): ArrayBuffer {
-    const count = this.triangles.length;
+    const count = this.triangleCount;
     const buffer = new ArrayBuffer(84 + count * 50);
     const view = new DataView(buffer);
 
@@ -207,15 +263,26 @@ class MeshBuilder {
 
     view.setUint32(80, count, true);
 
+    const arr = this.coords;
     let offset = 84;
     for (let i = 0; i < count; i++) {
-      const t = this.triangles[i];
-      const ux = t.bx - t.ax;
-      const uy = t.by - t.ay;
-      const uz = t.bz - t.az;
-      const vx = t.cx - t.ax;
-      const vy = t.cy - t.ay;
-      const vz = t.cz - t.az;
+      const b = i * 9;
+      const ax = arr[b];
+      const ay = arr[b + 1];
+      const az = arr[b + 2];
+      const bx = arr[b + 3];
+      const by = arr[b + 4];
+      const bz = arr[b + 5];
+      const cx = arr[b + 6];
+      const cy = arr[b + 7];
+      const cz = arr[b + 8];
+
+      const ux = bx - ax;
+      const uy = by - ay;
+      const uz = bz - az;
+      const vx = cx - ax;
+      const vy = cy - ay;
+      const vz = cz - az;
 
       let nx = uy * vz - uz * vy;
       let ny = uz * vx - ux * vz;
@@ -229,17 +296,17 @@ class MeshBuilder {
       view.setFloat32(offset + 4, ny, true);
       view.setFloat32(offset + 8, nz, true);
 
-      view.setFloat32(offset + 12, t.ax, true);
-      view.setFloat32(offset + 16, t.ay, true);
-      view.setFloat32(offset + 20, t.az, true);
+      view.setFloat32(offset + 12, ax, true);
+      view.setFloat32(offset + 16, ay, true);
+      view.setFloat32(offset + 20, az, true);
 
-      view.setFloat32(offset + 24, t.bx, true);
-      view.setFloat32(offset + 28, t.by, true);
-      view.setFloat32(offset + 32, t.bz, true);
+      view.setFloat32(offset + 24, bx, true);
+      view.setFloat32(offset + 28, by, true);
+      view.setFloat32(offset + 32, bz, true);
 
-      view.setFloat32(offset + 36, t.cx, true);
-      view.setFloat32(offset + 40, t.cy, true);
-      view.setFloat32(offset + 44, t.cz, true);
+      view.setFloat32(offset + 36, cx, true);
+      view.setFloat32(offset + 40, cy, true);
+      view.setFloat32(offset + 44, cz, true);
 
       view.setUint16(offset + 48, 0, true);
       offset += 50;
@@ -385,13 +452,13 @@ function buildPlateStlFromLayout(
   pitchMm: number,
   toleranceMm: number,
 ): ColorPlateResult {
-  const builder = new MeshBuilder();
+  const builder = new MeshBuilder(layout.summary.triangleCount);
   for (const p of layout.placements) {
     builder.addPrintableBrick(p.x, p.y, p.sx, p.sy, pitchMm, toleranceMm);
   }
   return {
     ...layout.summary,
-    triangleCount: builder.triangles.length,
+    triangleCount: builder.triangleCount,
     buffer: builder.toBinaryStl(`Brick'kitchen Mode A - ${layout.summary.colorId}`),
   };
 }
@@ -546,12 +613,17 @@ export function generateMonolithicStl(
       if (zTop - zBottom <= 0.5) continue;
 
       const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
-      // Base foot pad for bed adhesion
+      let shaftBottom = zBottom;
+      // Base foot pad for bed adhesion (no overlapping shaft inside foot pad)
       if (oh.supportBottomY === 0) {
-        builder.addCylinder(cx, cy, 0, 0.8, pillarRadius * 1.6, pillarRadius, 10);
+        const footTop = Math.min(0.8, shaftTop);
+        builder.addCylinder(cx, cy, 0, footTop, pillarRadius * 1.6, pillarRadius, 10);
+        shaftBottom = footTop;
       }
       // Main support column
-      builder.addCylinder(cx, cy, zBottom, shaftTop, pillarRadius, pillarRadius, 8);
+      if (shaftTop > shaftBottom + 0.05) {
+        builder.addCylinder(cx, cy, shaftBottom, shaftTop, pillarRadius, pillarRadius, 8);
+      }
       // Breakaway tapered contact tip
       builder.addCylinder(cx, cy, shaftTop, zTop, pillarRadius, tipRadius, 8);
       supportPillarCount += 1;
@@ -560,7 +632,7 @@ export function generateMonolithicStl(
 
   return {
     buffer: builder.toBinaryStl("Brick'kitchen Mode B - Monolithic"),
-    triangleCount: builder.triangles.length,
+    triangleCount: builder.triangleCount,
     supportPillarCount,
   };
 }
@@ -603,18 +675,28 @@ export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalS
       offset += 50;
     }
   } else {
+    // Reject obvious binary/corrupt files containing NUL bytes before running regex over huge text
+    const probeLen = Math.min(bytes.byteLength, 2048);
+    for (let i = 0; i < probeLen; i++) {
+      if (bytes[i] === 0) {
+        throw new Error('Geçersiz veya bozuk ikili (binary) STL dosyası.');
+      }
+    }
     const text = new TextDecoder().decode(bytes);
     const vertexRegex = /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
     const coords: number[] = [];
     let match: RegExpExecArray | null;
     while ((match = vertexRegex.exec(text)) !== null) {
       coords.push(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+      if (coords.length > 9 * 1_500_000) {
+        throw new Error('STL dosyası çok fazla üçgen içeriyor.');
+      }
     }
     triangleCount = Math.floor(coords.length / 9);
     positions = new Float32Array(coords.slice(0, triangleCount * 9));
   }
 
-  if (triangleCount === 0) {
+  if (triangleCount === 0 || triangleCount > 1_500_000) {
     throw new Error('Geçerli bir STL üçgen verisi bulunamadı.');
   }
 
