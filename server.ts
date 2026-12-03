@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { getPalettePromptSummary } from './src/engine/palette.ts';
 import { SCALE_SPECS, STYLE_SPECS } from './src/engine/types.ts';
 import type { DesignStyle, ScalePreset } from './src/engine/types.ts';
@@ -95,6 +95,17 @@ function getSanitizedApiKey(): string | null {
     return null;
   }
   return cleaned;
+}
+
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const VALID_MODEL_PATTERN = /^(?:models\/)?gemini-[a-z0-9._-]+$/i;
+
+function getSafeModelName(): string {
+  const raw = process.env.GEMINI_MODEL?.trim();
+  if (raw && VALID_MODEL_PATTERN.test(raw)) {
+    return raw;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 function createGeminiClient(): GoogleGenAI | null {
@@ -240,7 +251,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
     if (!ai) {
       res.status(503).json({
         error:
-          'Yapay zeka servisi şu anda yapılandırılmamış görünüyor. Hazır şablonları deneyebilir veya görsel yüklediyseniz AI olmadan 2B Brick Mozaik seçeneğini kullanabilirsiniz.',
+          'GEMINI_API_KEY tanımlı görünmüyor. Lütfen Ayarlar > Sırlar (Settings > Secrets) menüsünde API anahtarınızın tam olarak GEMINI_API_KEY alanına eklendiğinden emin olun.',
       });
       return;
     }
@@ -297,8 +308,8 @@ ${getPalettePromptSummary()}
     }
     contentParts.push({ text: userText });
 
-    const modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-    const SERVER_TIMEOUT_MS = 30_000;
+    const modelName = getSafeModelName();
+    const SERVER_TIMEOUT_MS = 45_000;
     const deadline = Date.now() + SERVER_TIMEOUT_MS;
 
     const callGeminiWithTimeout = async () => {
@@ -315,6 +326,9 @@ ${getPalettePromptSummary()}
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: RECIPE_RESPONSE_SCHEMA,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.MEDIUM,
+            },
           },
         }),
         new Promise<never>((_resolve, reject) => {

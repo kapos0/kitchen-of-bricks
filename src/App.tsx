@@ -261,7 +261,7 @@ export default function App() {
 
     const clientTimeout = window.setTimeout(() => {
       controller.abort();
-    }, 35_000);
+    }, 50_000);
 
     try {
       const nextVariationSeed = variation ? variationCount + 1 : undefined;
@@ -300,10 +300,9 @@ export default function App() {
 
       if (!response.ok || !data.recipe) {
         if (uploadedImage) {
-          const reason =
-            response.status === 401
-              ? 'AI API anahtarı doğrulanamadığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.'
-              : 'AI şu an kullanılamadığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.';
+          const reason = data.error
+            ? `${data.error} Yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.`
+            : 'AI şu an kullanılamadığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.';
           await convertUploadedImageTo2DMosaic(uploadedImage, reason);
           return;
         }
