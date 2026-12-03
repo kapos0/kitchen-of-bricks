@@ -2,6 +2,7 @@ import { getColorById } from './palette';
 import {
   PLA_DENSITY_G_PER_CM3,
   computeBrickPlasticVolumeMm3,
+  getBomTypeLabel,
   parseVoxelKey,
   voxelKey,
 } from './voxelEngine';
@@ -12,6 +13,8 @@ import type {
   ColorPlateResult,
   ColorPlateSummary,
   ExternalStlAnalysis,
+  SideLockConnector,
+  SideLockDirection,
   StlExportOptions,
 } from './types';
 
@@ -173,9 +176,81 @@ class MeshBuilder {
   }
 
   /**
+   * Extrudes a convex 2D polygon (auto-oriented CCW in XY) vertically from z0 to z1 with outward normals.
+   */
+  addExtrudedConvexPolygon(pts: Array<[number, number]>, z0: number, z1: number) {
+    if (z1 <= z0 || pts.length < 3) return;
+    // Compute signed 2D area to enforce CCW winding
+    let area2 = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [ax, ay] = pts[i];
+      const [bx, by] = pts[(i + 1) % pts.length];
+      area2 += ax * by - bx * ay;
+    }
+    const ccw = area2 >= 0 ? pts : [...pts].reverse();
+    const n = ccw.length;
+
+    // Top cap (+Z) & bottom cap (-Z) via triangle fan from vertex 0
+    const [p0x, p0y] = ccw[0];
+    for (let i = 1; i < n - 1; i++) {
+      const [p1x, p1y] = ccw[i];
+      const [p2x, p2y] = ccw[i + 1];
+      this.pushTri(p0x, p0y, z1, p1x, p1y, z1, p2x, p2y, z1);
+      this.pushTri(p0x, p0y, z0, p2x, p2y, z0, p1x, p1y, z0);
+    }
+
+    // Vertical side quads
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = ccw[i];
+      const [bx, by] = ccw[(i + 1) % n];
+      this.pushQuadCoords(ax, ay, z0, bx, by, z0, bx, by, z1, ax, ay, z1);
+    }
+  }
+
+  /**
+   * Connects two matching convex 2D polygons (bottom at z0, top at z1) into a closed frustum/bevel prism.
+   */
+  addFrustum(botPts: Array<[number, number]>, topPts: Array<[number, number]>, z0: number, z1: number) {
+    if (z1 <= z0 || botPts.length < 3 || botPts.length !== topPts.length) return;
+    let area2 = 0;
+    for (let i = 0; i < topPts.length; i++) {
+      const [ax, ay] = topPts[i];
+      const [bx, by] = topPts[(i + 1) % topPts.length];
+      area2 += ax * by - bx * ay;
+    }
+    const bPts = area2 >= 0 ? botPts : [...botPts].reverse();
+    const tPts = area2 >= 0 ? topPts : [...topPts].reverse();
+    const n = tPts.length;
+
+    for (let i = 1; i < n - 1; i++) {
+      this.pushTri(tPts[0][0], tPts[0][1], z1, tPts[i][0], tPts[i][1], z1, tPts[i + 1][0], tPts[i + 1][1], z1);
+      this.pushTri(bPts[0][0], bPts[0][1], z0, bPts[i + 1][0], bPts[i + 1][1], z0, bPts[i][0], bPts[i][1], z0);
+    }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      this.pushQuadCoords(
+        bPts[i][0],
+        bPts[i][1],
+        z0,
+        bPts[j][0],
+        bPts[j][1],
+        z0,
+        tPts[j][0],
+        tPts[j][1],
+        z1,
+        tPts[i][0],
+        tPts[i][1],
+        z1,
+      );
+    }
+  }
+
+  /**
    * Generates a real, 3D-printable hollow-underside LEGO brick with:
    * - Outer shell inset by toleranceMm/2
    * - 4 perimeter walls + solid ceiling deck (genuine underside socket cavity for stud interlocking)
+   * - Optional vertical sliding dovetail slots ('slot') and support-free 45-deg beveled male tenons ('tab')
+   *   on hidden internal shared faces for overhanging/side-hung bricks
    * - Inner coupling tubes for 2xN bricks
    * - Top cylindrical studs with tolerance press-fit clearance
    */
@@ -186,6 +261,7 @@ class MeshBuilder {
     sizeY: number,
     pitchMm: number,
     toleranceMm: number,
+    sideLocks: SideLockConnector[] = [],
   ) {
     const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
     const heightMm = pitchMm * 1.2;
@@ -193,6 +269,7 @@ class MeshBuilder {
     const outerD = sizeY * pitchMm - tol;
     const wall = Math.max(1.0, pitchMm * 0.16);
     const roofThickness = Math.max(1.0, pitchMm * 0.15);
+    const studHeight = pitchMm * 0.2125; // 1.7mm at 8mm pitch
 
     const x0 = ox + tol * 0.5;
     const y0 = oy + tol * 0.5;
@@ -200,18 +277,216 @@ class MeshBuilder {
     const y1 = y0 + outerD;
     const cavityTopZ = heightMm - roofThickness;
 
-    // 1. Solid top ceiling slab
-    this.addBox(x0, y0, cavityTopZ, x1, y1, heightMm);
+    // Dovetail dimensional constants (100% FDM support-free & stud-clearance safe)
+    const slotDepth = pitchMm * 0.14; // 1.12mm at 8mm pitch
+    const slotBottomZ = Math.min(cavityTopZ - 0.8, studHeight + 0.45); // 2.15mm at 8mm pitch (> 1.7mm stud!)
+    const neckHalf = pitchMm * 0.13; // 1.04mm -> 2.08mm neck opening
+    const headHalf = pitchMm * 0.21; // 1.68mm -> 3.36mm inner flare
+    const bossSpanHalf = Math.min(pitchMm * 0.31, headHalf + 0.8);
+    const bossTotalDepth = Math.max(wall + 0.6, slotDepth + 0.95);
 
-    // 2. Four perimeter walls down to z = 0 (creating real underside socket cavity!)
-    // Front wall (-Y)
-    this.addBox(x0, y0, 0, x1, y0 + wall, cavityTopZ);
-    // Back wall (+Y)
-    this.addBox(x0, y1 - wall, 0, x1, y1, cavityTopZ);
-    // Left wall (-X)
-    this.addBox(x0, y0 + wall, 0, x0 + wall, y1 - wall, cavityTopZ);
-    // Right wall (+X)
-    this.addBox(x1 - wall, y0 + wall, 0, x1, y1 - wall, cavityTopZ);
+    const slotsByDir: Record<SideLockDirection, number[]> = {
+      'x-': [],
+      'x+': [],
+      'z-': [],
+      'z+': [],
+    };
+    const tabs: SideLockConnector[] = [];
+
+    for (const lock of sideLocks) {
+      if (lock.kind === 'slot') {
+        slotsByDir[lock.dir].push(lock.offset);
+      } else {
+        tabs.push(lock);
+      }
+    }
+    for (const dir of ['x-', 'x+', 'z-', 'z+'] as SideLockDirection[]) {
+      slotsByDir[dir].sort((a, b) => a - b);
+    }
+
+    const insetXNeg = slotsByDir['x-'].length > 0 ? slotDepth : 0;
+    const insetXPos = slotsByDir['x+'].length > 0 ? slotDepth : 0;
+    const insetYNeg = slotsByDir['z-'].length > 0 ? slotDepth : 0;
+    const insetYPos = slotsByDir['z+'].length > 0 ? slotDepth : 0;
+
+    // 1. Solid top ceiling slab (inset along any slotted edge so vertical dovetail channel stays open at top)
+    this.addBox(
+      x0 + insetXNeg,
+      y0 + insetYNeg,
+      cavityTopZ,
+      x1 - insetXPos,
+      y1 - insetYPos,
+      heightMm,
+    );
+
+    // Helper: maps local (u = tangent along wall, d = inward depth from outer face) to printer (X, Y)
+    const buildPerimeterWall = (dir: SideLockDirection) => {
+      const slotOffsets = slotsByDir[dir];
+      const isHorizontal = dir === 'z-' || dir === 'z+';
+      const uStart = isHorizontal ? x0 : y0 + wall;
+      const uEnd = isHorizontal ? x1 : y1 - wall;
+      const originBase = isHorizontal ? ox : oy;
+
+      const toXY = (u: number, d: number): [number, number] => {
+        if (dir === 'z-') return [u, y0 + d];
+        if (dir === 'z+') return [u, y1 - d];
+        if (dir === 'x-') return [x0 + d, u];
+        return [x1 - d, u];
+      };
+
+      const addWallBox = (u0: number, u1: number, d0: number, d1: number, z0: number, z1: number) => {
+        if (u1 <= u0 + 0.01 || d1 <= d0 + 0.01 || z1 <= z0 + 0.01) return;
+        const pA = toXY(u0, d0);
+        const pB = toXY(u1, d0);
+        const pC = toXY(u1, d1);
+        const pD = toXY(u0, d1);
+        this.addBox(
+          Math.min(pA[0], pB[0], pC[0], pD[0]),
+          Math.min(pA[1], pB[1], pC[1], pD[1]),
+          z0,
+          Math.max(pA[0], pB[0], pC[0], pD[0]),
+          Math.max(pA[1], pB[1], pC[1], pD[1]),
+          z1,
+        );
+      };
+
+      if (slotOffsets.length === 0) {
+        addWallBox(uStart, uEnd, 0, wall, 0, cavityTopZ);
+        return;
+      }
+
+      // Full-length lower flat wall (z = 0 .. slotBottomZ): clears underside stud & forms vertical stop ledge!
+      addWallBox(uStart, uEnd, 0, wall, 0, slotBottomZ);
+
+      // Build upper wall (z = slotBottomZ .. heightMm) segmented around each trapezoidal dovetail cutout.
+      // Top rim (cavityTopZ .. heightMm) tiles disjointly around the inset ceiling slab;
+      // lower wall (slotBottomZ .. cavityTopZ) stays strictly within [uStart, uEnd] so corners never overlap.
+      const rimStart = isHorizontal ? x0 : y0 + insetYNeg;
+      const rimEnd = isHorizontal ? x1 : y1 - insetYPos;
+      let cursor = rimStart;
+
+      for (const offset of slotOffsets) {
+        const uCenter = originBase + (offset + 0.5) * pitchMm;
+        const cutL = Math.max(uStart + 0.2, uCenter - headHalf);
+        const cutR = Math.min(uEnd - 0.2, uCenter + headHalf);
+        const neckL = Math.max(cutL + 0.15, uCenter - neckHalf);
+        const neckR = Math.min(cutR - 0.15, uCenter + neckHalf);
+
+        // Solid outer rim & wall segment before this slot
+        if (cutL > cursor + 0.02) {
+          addWallBox(cursor, cutL, 0, slotDepth, cavityTopZ, heightMm);
+          const bodyL = Math.max(cursor, uStart);
+          const bodyR = Math.min(cutL, uEnd);
+          if (bodyR > bodyL + 0.02) {
+            addWallBox(bodyL, bodyR, 0, wall, slotBottomZ, cavityTopZ);
+          }
+        }
+
+        // Left angled dovetail cheek (trapezoid narrowing inward so male tab locks horizontally)
+        this.addExtrudedConvexPolygon(
+          [toXY(cutL, 0), toXY(neckL, 0), toXY(cutL, slotDepth)],
+          slotBottomZ,
+          heightMm,
+        );
+
+        // Right angled dovetail cheek
+        this.addExtrudedConvexPolygon(
+          [toXY(neckR, 0), toXY(cutR, 0), toXY(cutR, slotDepth)],
+          slotBottomZ,
+          heightMm,
+        );
+
+        // Thin remaining perimeter wall strip directly behind the slot cutout (slotDepth .. wall)
+        if (wall > slotDepth + 0.01) {
+          addWallBox(cutL, cutR, slotDepth, wall, slotBottomZ, cavityTopZ);
+        }
+
+        // Internal backing reinforcement boss strictly inside d >= wall (zero overlap with perimeter wall!)
+        const bossL = Math.max(uStart, uCenter - bossSpanHalf);
+        const bossR = Math.min(uEnd, uCenter + bossSpanHalf);
+        if (bossR > bossL + 0.02 && bossTotalDepth > wall + 0.05) {
+          addWallBox(bossL, bossR, wall, bossTotalDepth, slotBottomZ, cavityTopZ);
+          const rampZ0 = Math.max(studHeight + 0.08, slotBottomZ - (bossTotalDepth - wall));
+          if (slotBottomZ > rampZ0 + 0.05) {
+            this.addFrustum(
+              [
+                toXY(bossL, wall),
+                toXY(bossR, wall),
+                toXY(bossR, wall + 0.02),
+                toXY(bossL, wall + 0.02),
+              ],
+              [
+                toXY(bossL, wall),
+                toXY(bossR, wall),
+                toXY(bossR, bossTotalDepth),
+                toXY(bossL, bossTotalDepth),
+              ],
+              rampZ0,
+              slotBottomZ,
+            );
+          }
+        }
+
+        cursor = cutR;
+      }
+
+      // Trailing solid outer rim & wall after the last slot
+      if (rimEnd > cursor + 0.02) {
+        addWallBox(cursor, rimEnd, 0, slotDepth, cavityTopZ, heightMm);
+        const bodyL = Math.max(cursor, uStart);
+        const bodyR = Math.min(rimEnd, uEnd);
+        if (bodyR > bodyL + 0.02) {
+          addWallBox(bodyL, bodyR, 0, wall, slotBottomZ, cavityTopZ);
+        }
+      }
+    };
+
+    // 2. Four perimeter walls (standard or dovetail-slotted)
+    buildPerimeterWall('z-');
+    buildPerimeterWall('z+');
+    buildPerimeterWall('x-');
+    buildPerimeterWall('x+');
+
+    // 2b. Protruding male vertical dovetail tenons ('tab') with 45-degree support-free bottom bevel
+    if (tabs.length > 0) {
+      const tabNeckHalf = Math.max(0.55, neckHalf - tol * 0.75);
+      const tabHeadHalf = Math.max(tabNeckHalf + 0.3, headHalf - tol * 0.75);
+      const tabZ0 = slotBottomZ + tol;
+      const tabBaseProtrusion = Math.min(slotDepth * 0.42, tol + 0.32);
+      const tabRampTopZ = Math.min(heightMm - 0.6, tabZ0 + Math.max(0.4, slotDepth - tabBaseProtrusion));
+      const tabTopZ = heightMm - 0.08;
+
+      for (const tab of tabs) {
+        const isHorizontal = tab.dir === 'z-' || tab.dir === 'z+';
+        const uCenter = (isHorizontal ? ox : oy) + (tab.offset + 0.5) * pitchMm;
+
+        // outD > 0 protrudes OUTWARD from the brick's outer wall
+        const toOutXY = (u: number, outD: number): [number, number] => {
+          if (tab.dir === 'z-') return [u, y0 - outD];
+          if (tab.dir === 'z+') return [u, y1 + outD];
+          if (tab.dir === 'x-') return [x0 - outD, u];
+          return [x1 + outD, u];
+        };
+
+        const botQuad: Array<[number, number]> = [
+          toOutXY(uCenter - tabNeckHalf, 0),
+          toOutXY(uCenter + tabNeckHalf, 0),
+          toOutXY(uCenter + tabNeckHalf + (tabHeadHalf - tabNeckHalf) * 0.35, tabBaseProtrusion),
+          toOutXY(uCenter - tabNeckHalf - (tabHeadHalf - tabNeckHalf) * 0.35, tabBaseProtrusion),
+        ];
+        const fullQuad: Array<[number, number]> = [
+          toOutXY(uCenter - tabNeckHalf, 0),
+          toOutXY(uCenter + tabNeckHalf, 0),
+          toOutXY(uCenter + tabHeadHalf, slotDepth),
+          toOutXY(uCenter - tabHeadHalf, slotDepth),
+        ];
+
+        // 45-degree support-free lead-in bevel (also seats squarely onto receiver's bottom stop!)
+        this.addFrustum(botQuad, fullQuad, tabZ0, tabRampTopZ);
+        // Full-depth vertical trapezoidal dovetail prism
+        this.addExtrudedConvexPolygon(fullQuad, tabRampTopZ, tabTopZ);
+      }
+    }
 
     // 3. Underside inner coupling posts (real brick friction fit!)
     if (sizeX >= 2 && sizeY >= 2) {
@@ -241,7 +516,6 @@ class MeshBuilder {
 
     // 4. Top cylindrical studs
     const studRadius = Math.max(1.2, (pitchMm * 0.6) / 2 - tol * 0.25);
-    const studHeight = pitchMm * 0.2125; // 1.7mm at 8mm pitch
     for (let ix = 0; ix < sizeX; ix++) {
       for (let iy = 0; iy < sizeY; iy++) {
         const cx = ox + (ix + 0.5) * pitchMm;
@@ -329,7 +603,11 @@ interface PackedPlateLayout {
   placements: PackedPlatePlacement[];
 }
 
-function estimatePrintableBrickTriangles(sx: number, sy: number): number {
+function estimatePrintableBrickTriangles(
+  sx: number,
+  sy: number,
+  sideLocks: SideLockConnector[] = [],
+): number {
   let tris = 5 * 12; // 1 ceiling slab + 4 perimeter walls
   if (sx >= 2 && sy >= 2) {
     tris += (sx - 1) * (sy - 1) * 40; // 10-segment cylinders (4 tris/seg)
@@ -337,6 +615,9 @@ function estimatePrintableBrickTriangles(sx: number, sy: number): number {
     tris += (Math.max(sx, sy) - 1) * 32; // 8-segment cylinders (4 tris/seg)
   }
   tris += sx * sy * 48; // 12-segment studs (4 tris/seg)
+  for (const lock of sideLocks) {
+    tris += lock.kind === 'tab' ? 24 : 56;
+  }
   return tris;
 }
 
@@ -354,8 +635,11 @@ function layoutColorPlate(
     return Math.max(b.sizeX, b.sizeZ) - Math.max(a.sizeX, a.sizeZ);
   });
 
+  const hasAnyTabs = sorted.some((b) => b.sideLocks.some((l) => l.kind === 'tab'));
+  const effectiveGap = hasAnyTabs ? Math.max(gapMm, pitchMm * 0.45) : gapMm;
+
   const totalArea = sorted.reduce(
-    (s, b) => s + (b.sizeX * pitchMm + gapMm) * (b.sizeZ * pitchMm + gapMm),
+    (s, b) => s + (b.sizeX * pitchMm + effectiveGap) * (b.sizeZ * pitchMm + effectiveGap),
     0,
   );
   const maxRowWidth = Math.max(pitchMm * 6, Math.ceil(Math.sqrt(totalArea) * 1.15));
@@ -375,40 +659,42 @@ function layoutColorPlate(
   let triangleCount = 0;
 
   for (const b of sorted) {
-    const sx = Math.max(b.sizeX, b.sizeZ);
-    const sy = Math.min(b.sizeX, b.sizeZ);
+    // Preserve native (sizeX, sizeZ) orientation whenever a brick has side-locks so dovetail faces never rotate
+    const sx = b.sideLocks.length > 0 ? b.sizeX : Math.max(b.sizeX, b.sizeZ);
+    const sy = b.sideLocks.length > 0 ? b.sizeZ : Math.min(b.sizeX, b.sizeZ);
     const w = sx * pitchMm;
     const d = sy * pitchMm;
 
     if (cursorX > 0 && cursorX + w > maxRowWidth) {
       cursorX = 0;
-      cursorY += rowDepth + gapMm;
+      cursorY += rowDepth + effectiveGap;
       rowDepth = 0;
     }
 
     placements.push({ brick: b, x: cursorX, y: cursorY, sx, sy });
 
     const studs = sx * sy;
-    const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm);
+    const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm, b.sideLocks);
     totalStuds += studs;
     totalVolumeMm3 += volMm3;
-    triangleCount += estimatePrintableBrickTriangles(sx, sy);
+    triangleCount += estimatePrintableBrickTriangles(sx, sy, b.sideLocks);
 
-    const existing = breakdownMap.get(b.typeLabel);
+    const bomLabel = getBomTypeLabel(b);
+    const existing = breakdownMap.get(bomLabel);
     if (existing) {
       existing.count += 1;
       existing.volumeMm3 += volMm3;
     } else {
-      breakdownMap.set(b.typeLabel, {
-        typeLabel: b.typeLabel,
+      breakdownMap.set(bomLabel, {
+        typeLabel: bomLabel,
         count: 1,
         studsPerBrick: studs,
         volumeMm3: volMm3,
       });
     }
 
-    cursorX += w + gapMm;
-    if (cursorX - gapMm > maxUsedX) maxUsedX = cursorX - gapMm;
+    cursorX += w + effectiveGap;
+    if (cursorX - effectiveGap > maxUsedX) maxUsedX = cursorX - effectiveGap;
     if (d > rowDepth) rowDepth = d;
   }
 
@@ -454,7 +740,7 @@ function buildPlateStlFromLayout(
 ): ColorPlateResult {
   const builder = new MeshBuilder(layout.summary.triangleCount);
   for (const p of layout.placements) {
-    builder.addPrintableBrick(p.x, p.y, p.sx, p.sy, pitchMm, toleranceMm);
+    builder.addPrintableBrick(p.x, p.y, p.sx, p.sy, pitchMm, toleranceMm, p.brick.sideLocks);
   }
   return {
     ...layout.summary,

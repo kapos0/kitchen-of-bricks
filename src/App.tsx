@@ -50,6 +50,7 @@ export default function App() {
   const [scale, setScale] = useState<ScalePreset>('balanced');
   const [maxColors, setMaxColors] = useState<number>(INITIAL_MAX_COLORS);
   const [hollowEnabled, setHollowEnabled] = useState<boolean>(true);
+  const [sideLocksEnabled, setSideLocksEnabled] = useState<boolean>(true);
   const [variationCount, setVariationCount] = useState<number>(0);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -67,15 +68,16 @@ export default function App() {
   const [pitchMm, setPitchMm] = useState<number>(8);
   const [toleranceMm, setToleranceMm] = useState<number>(0.15);
 
-  // Derived physical 3D brick model (reactive to grid edits, hollowing toggle, scale pitch & tolerance)
+  // Derived physical 3D brick model (reactive to grid edits, hollowing, side-locks, pitch & tolerance)
   const builtModel = useMemo(
     () =>
       buildModelFromGrid(rawGrid, modelMeta, {
         hollowEnabled,
+        sideLocksEnabled,
         pitchMm,
         toleranceMm,
       }),
-    [rawGrid, modelMeta, hollowEnabled, pitchMm, toleranceMm],
+    [rawGrid, modelMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm],
   );
 
   const commitNewGrid = (
@@ -465,6 +467,8 @@ export default function App() {
             onMaxColorsChange={handleMaxColorsChange}
             hollowEnabled={hollowEnabled}
             onHollowToggle={setHollowEnabled}
+            sideLocksEnabled={sideLocksEnabled}
+            onSideLocksToggle={setSideLocksEnabled}
             isGenerating={isGenerating}
             errorMessage={errorMessage}
             infoMessage={infoMessage}
@@ -505,6 +509,8 @@ export default function App() {
             onPitchMmChange={setPitchMm}
             toleranceMm={toleranceMm}
             onToleranceMmChange={setToleranceMm}
+            sideLocksEnabled={sideLocksEnabled}
+            onSideLocksToggle={setSideLocksEnabled}
           />
         )}
 

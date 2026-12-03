@@ -3,7 +3,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getColorById } from '../engine/palette';
-import type { Brick, BuiltModel, ExternalStlAnalysis, PrinterPreset } from '../engine/types';
+import type {
+  Brick,
+  BuiltModel,
+  ExternalStlAnalysis,
+  PrinterPreset,
+  SideLockConnector,
+} from '../engine/types';
 
 export type CameraPresetKey = 'iso' | 'front' | 'back' | 'side' | 'top' | 'reset';
 
@@ -42,6 +48,72 @@ const BRICK_HEIGHT_RATIO = 1.2; // 9.6mm height / 8mm stud pitch
 const STUD_RADIUS_RATIO = 0.295;
 const STUD_HEIGHT_RATIO = 0.21;
 const BRICK_GAP = 0.025;
+
+/**
+ * Shared unit vertical dovetail prism:
+ * - X in [-0.20, +0.20] (tangent width),
+ * - Y in [0, 1] (vertical height),
+ * - Z in [0, +0.14] (outward protrusion along +Z).
+ */
+function createUnitDovetailGeo(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.125, 0);
+  shape.lineTo(0.125, 0);
+  shape.lineTo(0.205, 0.14);
+  shape.lineTo(-0.205, 0.14);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 1,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  // Rotate so extrusion depth (Z: 0..1) becomes +Y (0..1) and shape Y (0..0.14) protrudes along +Z
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 1, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function getLockWorldTransform(
+  brick: Brick,
+  lock: SideLockConnector,
+  scaleUnit: number,
+  offsetX: number,
+  offsetZ: number,
+  baseY: number,
+): { x: number; y: number; z: number; rotY: number; height: number } {
+  const brickH = BRICK_HEIGHT_RATIO * scaleUnit;
+  const halfGap = (BRICK_GAP * scaleUnit) / 2;
+  const slotBottomH = 0.27 * scaleUnit; // Matches STL slotBottomZ (~2.15mm / 8mm)
+  const lockH = brickH - slotBottomH - 0.02 * scaleUnit;
+  const y = baseY + brick.y * brickH + slotBottomH;
+
+  let x = 0;
+  let z = 0;
+  let rotY = 0;
+
+  if (lock.dir === 'z+') {
+    x = (brick.x + lock.offset + 0.5) * scaleUnit - offsetX;
+    z = (brick.z + brick.sizeZ) * scaleUnit - halfGap - offsetZ;
+    rotY = 0;
+  } else if (lock.dir === 'z-') {
+    x = (brick.x + lock.offset + 0.5) * scaleUnit - offsetX;
+    z = brick.z * scaleUnit + halfGap - offsetZ;
+    rotY = Math.PI;
+  } else if (lock.dir === 'x+') {
+    x = (brick.x + brick.sizeX) * scaleUnit - halfGap - offsetX;
+    z = (brick.z + lock.offset + 0.5) * scaleUnit - offsetZ;
+    rotY = Math.PI / 2;
+  } else {
+    // 'x-'
+    x = brick.x * scaleUnit + halfGap - offsetX;
+    z = (brick.z + lock.offset + 0.5) * scaleUnit - offsetZ;
+    rotY = -Math.PI / 2;
+  }
+
+  return { x, y, z, rotY, height: lockH };
+}
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -183,8 +255,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     unitBoxGeo: THREE.BoxGeometry;
     unitStudGeo: THREE.CylinderGeometry;
     unitEdgeGeo: THREE.EdgesGeometry;
+    unitDovetailGeo: THREE.BufferGeometry;
     sharedGeos: Set<THREE.BufferGeometry>;
     instancedBrickMat: THREE.MeshStandardMaterial;
+    slotMarkerMat: THREE.MeshStandardMaterial;
     seamLineMat: THREE.LineBasicMaterial;
     highlightLineMat: THREE.LineBasicMaterial;
     activeAnimBrick: { group: THREE.Group; targetY: number; currentOffset: number } | null;
@@ -305,7 +379,13 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       14,
     );
     const unitEdgeGeo = new THREE.EdgesGeometry(unitBoxGeo, 20);
-    const sharedGeos = new Set<THREE.BufferGeometry>([unitBoxGeo, unitStudGeo, unitEdgeGeo]);
+    const unitDovetailGeo = createUnitDovetailGeo();
+    const sharedGeos = new Set<THREE.BufferGeometry>([
+      unitBoxGeo,
+      unitStudGeo,
+      unitEdgeGeo,
+      unitDovetailGeo,
+    ]);
 
     const instancedBrickMat = new THREE.MeshStandardMaterial({
       color: '#FFFFFF',
@@ -313,6 +393,13 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       metalness: 0.04,
     });
     instancedBrickMat.userData.shared = true;
+
+    const slotMarkerMat = new THREE.MeshStandardMaterial({
+      color: '#2B2F35',
+      roughness: 0.72,
+      metalness: 0.06,
+    });
+    slotMarkerMat.userData.shared = true;
 
     const seamLineMat = new THREE.LineBasicMaterial({
       color: '#1E2022',
@@ -559,8 +646,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       unitBoxGeo,
       unitStudGeo,
       unitEdgeGeo,
+      unitDovetailGeo,
       sharedGeos,
       instancedBrickMat,
+      slotMarkerMat,
       seamLineMat,
       highlightLineMat,
       activeAnimBrick: null,
@@ -618,7 +707,9 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       unitBoxGeo.dispose();
       unitStudGeo.dispose();
       unitEdgeGeo.dispose();
+      unitDovetailGeo.dispose();
       instancedBrickMat.dispose();
+      slotMarkerMat.dispose();
       seamLineMat.dispose();
       highlightLineMat.dispose();
       shadowTex.dispose();
@@ -643,8 +734,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       unitBoxGeo,
       unitStudGeo,
       unitEdgeGeo,
+      unitDovetailGeo,
       sharedGeos,
       instancedBrickMat,
+      slotMarkerMat,
       seamLineMat,
       highlightLineMat,
       scene,
@@ -698,7 +791,27 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         sz: number;
       }> = [];
 
+      let totalTabs = 0;
+      let totalSlots = 0;
+      for (const { brick } of bricksToRender) {
+        for (const lock of brick.sideLocks) {
+          if (lock.kind === 'tab') totalTabs++;
+          else totalSlots++;
+        }
+      }
+
+      const tabInst =
+        totalTabs > 0
+          ? new THREE.InstancedMesh(unitDovetailGeo, instancedBrickMat, totalTabs)
+          : null;
+      const slotInst =
+        totalSlots > 0
+          ? new THREE.InstancedMesh(unitDovetailGeo, slotMarkerMat, totalSlots)
+          : null;
+
       let studCursor = 0;
+      let tabCursor = 0;
+      let slotCursor = 0;
       const pickMap: Brick[] = [];
 
       bricksToRender.forEach(({ brick, dim }, idx) => {
@@ -734,11 +847,36 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
             const stX = (brick.x + sx + 0.5) * scaleUnit - offsetX;
             const stZ = (brick.z + sz + 0.5) * scaleUnit - offsetZ;
             _dummy.position.set(stX, studY, stZ);
+            _dummy.rotation.set(0, 0, 0);
             _dummy.scale.set(scaleUnit, scaleUnit, scaleUnit);
             _dummy.updateMatrix();
             studInst.setMatrixAt(studCursor, _dummy.matrix);
             studInst.setColorAt(studCursor, _color);
             studCursor++;
+          }
+        }
+
+        // Batched vertical sliding dovetail connectors ('tab' protrusions + 'slot' channel markers)
+        if (brick.sideLocks.length > 0) {
+          for (const lock of brick.sideLocks) {
+            const tr = getLockWorldTransform(brick, lock, scaleUnit, offsetX, offsetZ, baseY);
+            if (lock.kind === 'tab' && tabInst) {
+              _dummy.position.set(tr.x, tr.y, tr.z);
+              _dummy.rotation.set(0, tr.rotY, 0);
+              _dummy.scale.set(scaleUnit, tr.height, scaleUnit);
+              _dummy.updateMatrix();
+              tabInst.setMatrixAt(tabCursor, _dummy.matrix);
+              tabInst.setColorAt(tabCursor, _color);
+              tabCursor++;
+            } else if (lock.kind === 'slot' && slotInst) {
+              _dummy.position.set(tr.x, tr.y, tr.z);
+              _dummy.rotation.set(0, tr.rotY, 0);
+              // Thin flush dark vertical channel indicator on the receiver brick's wall
+              _dummy.scale.set(scaleUnit * 0.92, tr.height, scaleUnit * 0.18);
+              _dummy.updateMatrix();
+              slotInst.setMatrixAt(slotCursor, _dummy.matrix);
+              slotCursor++;
+            }
           }
         }
       });
@@ -753,6 +891,17 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
       modelGroup.add(bodyInst);
       modelGroup.add(studInst);
+      if (tabInst) {
+        tabInst.instanceMatrix.needsUpdate = true;
+        if (tabInst.instanceColor) tabInst.instanceColor.needsUpdate = true;
+        tabInst.computeBoundingSphere();
+        modelGroup.add(tabInst);
+      }
+      if (slotInst) {
+        slotInst.instanceMatrix.needsUpdate = true;
+        slotInst.computeBoundingSphere();
+        modelGroup.add(slotInst);
+      }
       ctx.pickInstancedMesh = bodyInst;
       ctx.pickBrickMap = pickMap;
 
@@ -974,6 +1123,41 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
             sz - (highlightedBrick.sizeZ - 1) / 2,
           );
           bGroup.add(stud);
+        }
+      }
+
+      // Render protruding vertical dovetail tabs & recessed slot markers on the active highlighted brick
+      if (highlightedBrick.sideLocks.length > 0) {
+        const halfGap = BRICK_GAP / 2;
+        const slotBottomH = 0.27;
+        const lockH = BRICK_HEIGHT_RATIO - slotBottomH - 0.02;
+        for (const lock of highlightedBrick.sideLocks) {
+          const isTab = lock.kind === 'tab';
+          const lockMesh = new THREE.Mesh(unitDovetailGeo, isTab ? hlMat : slotMarkerMat);
+          let lx = 0;
+          let lz = 0;
+          let rotY = 0;
+          if (lock.dir === 'z+') {
+            lx = lock.offset + 0.5 - highlightedBrick.sizeX / 2;
+            lz = highlightedBrick.sizeZ / 2 - halfGap;
+            rotY = 0;
+          } else if (lock.dir === 'z-') {
+            lx = lock.offset + 0.5 - highlightedBrick.sizeX / 2;
+            lz = -highlightedBrick.sizeZ / 2 + halfGap;
+            rotY = Math.PI;
+          } else if (lock.dir === 'x+') {
+            lx = highlightedBrick.sizeX / 2 - halfGap;
+            lz = lock.offset + 0.5 - highlightedBrick.sizeZ / 2;
+            rotY = Math.PI / 2;
+          } else {
+            lx = -highlightedBrick.sizeX / 2 + halfGap;
+            lz = lock.offset + 0.5 - highlightedBrick.sizeZ / 2;
+            rotY = -Math.PI / 2;
+          }
+          lockMesh.position.set(lx, slotBottomH, lz);
+          lockMesh.rotation.set(0, rotY, 0);
+          lockMesh.scale.set(isTab ? 1 : 0.92, lockH, isTab ? 1 : 0.18);
+          bGroup.add(lockMesh);
         }
       }
 

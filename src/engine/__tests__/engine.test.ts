@@ -546,3 +546,130 @@ test('Mode B monolithic STL with ground-level supports parses cleanly with finit
   assert.ok(Number.isFinite(parsed.sizeZMm) && parsed.sizeZMm > 0);
   assert.ok(parsed.volumeCm3 > 0);
 });
+
+test('Hybrid cantilever + dovetail side-locks eliminate falling bricks on Minecraft Chicken Layer 5', () => {
+  const chicken = PRESET_TEMPLATES[0];
+  const withLocks = buildModelFromRecipe(chicken.recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+  const withoutLocks = buildModelFromRecipe(chicken.recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: false,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+
+  assert.equal(withLocks.sideLocksEnabled, true);
+  assert.equal(withoutLocks.sideLocksEnabled, false);
+  assert.equal(withoutLocks.stats.sideLockPairCount, 0);
+  assert.ok(withLocks.stats.sideLockPairCount >= 8, 'Expected reciprocal dovetail side-locks on overhanging chicken layers');
+
+  // Layer 5 (index 4): every brick must either be vertically supported (cantilevered on legs) or side-locked!
+  const layer5 = withLocks.layers[4] ?? [];
+  assert.ok(layer5.length >= 4);
+  for (const b of layer5) {
+    assert.ok(
+      b.hasVerticalSupport || b.assemblyRole === 'side-locked',
+      `Layer 5 brick #${b.indexInLayer} (${b.typeLabel}) must be anchored or side-locked, got ${b.assemblyRole}`,
+    );
+  }
+  // Anchored cantilever belly bricks must come FIRST in Layer 5 before side-locked outer rim bricks
+  const firstLockedIdx = layer5.findIndex((b) => b.assemblyRole === 'side-locked');
+  assert.ok(firstLockedIdx >= 2, 'Anchored leg-supported bricks must be placed before side-locked bricks');
+  for (let i = 0; i < firstLockedIdx; i++) {
+    assert.equal(layer5[i].hasVerticalSupport, true);
+  }
+});
+
+test('Reciprocal dovetail side-locks match slot/tab pairs 1:1 and strictly order slots before tabs across all 14 presets', () => {
+  const OPPOSITE: Record<string, string> = { 'x-': 'x+', 'x+': 'x-', 'z-': 'z+', 'z+': 'z-' };
+
+  for (const preset of PRESET_TEMPLATES) {
+    const model = buildModelFromRecipe(preset.recipe, {
+      hollowEnabled: true,
+      sideLocksEnabled: true,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+      maxColors: 6,
+    });
+
+    const byId = new Map(model.bricks.map((b) => [b.id, b]));
+    let totalSlots = 0;
+    let totalTabs = 0;
+
+    for (const brick of model.bricks) {
+      for (const lock of brick.sideLocks) {
+        const partner = byId.get(lock.partnerBrickId);
+        assert.ok(partner, `${preset.name}: missing sideLock partner ${lock.partnerBrickId}`);
+        assert.equal(partner.y, brick.y, `${preset.name}: sideLock partner must be on the same layer`);
+
+        const expectedKind = lock.kind === 'slot' ? 'tab' : 'slot';
+        const expectedDir = OPPOSITE[lock.dir];
+        const reciprocal = partner.sideLocks.find(
+          (pl) => pl.partnerBrickId === brick.id && pl.kind === expectedKind && pl.dir === expectedDir,
+        );
+        assert.ok(
+          reciprocal,
+          `${preset.name}: lock ${lock.kind} on ${brick.id} lacks reciprocal ${expectedKind} on ${partner.id}`,
+        );
+
+        if (lock.kind === 'slot') {
+          totalSlots++;
+          assert.ok(
+            brick.indexInLayer < partner.indexInLayer,
+            `${preset.name} L${brick.y + 1}: anchor slot brick #${brick.indexInLayer} must precede tab brick #${partner.indexInLayer}`,
+          );
+        } else {
+          totalTabs++;
+        }
+      }
+    }
+
+    assert.equal(totalSlots, totalTabs, `${preset.name}: slot count must equal tab count`);
+    assert.equal(totalSlots, model.stats.sideLockPairCount, `${preset.name}: sideLockPairCount mismatch`);
+  }
+});
+
+test('Mode A dovetail STL adds printable lock geometry and reconciles signed-tetrahedron mesh volume within 3%', () => {
+  const chicken = PRESET_TEMPLATES[0];
+  const withLocks = buildModelFromRecipe(chicken.recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+  const withoutLocks = buildModelFromRecipe(chicken.recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: false,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+
+  const platesWith = generateColorPlateStls(withLocks, { pitchMm: 8, toleranceMm: 0.15 });
+  const platesWithout = generateColorPlateStls(withoutLocks, { pitchMm: 8, toleranceMm: 0.15 });
+
+  const trisWith = platesWith.reduce((s, p) => s + p.triangleCount, 0);
+  const trisWithout = platesWithout.reduce((s, p) => s + p.triangleCount, 0);
+  assert.ok(
+    trisWith > trisWithout,
+    `Expected dovetail STL (${trisWith} tris) to have more triangles than plain STL (${trisWithout} tris)`,
+  );
+
+  for (const plate of platesWith) {
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}.stl`);
+    assert.equal(parsed.triangleCount, plate.triangleCount);
+    const relDiff = Math.abs(parsed.volumeCm3 - plate.estimatedVolumeCm3) / plate.estimatedVolumeCm3;
+    assert.ok(
+      relDiff < 0.03,
+      `Locked plate ${plate.colorName}: analytical ${plate.estimatedVolumeCm3}cm3 vs STL ${parsed.volumeCm3}cm3 (diff ${(relDiff * 100).toFixed(2)}%)`,
+    );
+  }
+});
+

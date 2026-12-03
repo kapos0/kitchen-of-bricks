@@ -33,6 +33,8 @@ interface StudioTabProps {
   onMaxColorsChange: (val: number) => void;
   hollowEnabled: boolean;
   onHollowToggle: (val: boolean) => void;
+  sideLocksEnabled: boolean;
+  onSideLocksToggle: (val: boolean) => void;
   isGenerating: boolean;
   errorMessage: string | null;
   infoMessage?: string | null;
@@ -67,6 +69,8 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onMaxColorsChange,
   hollowEnabled,
   onHollowToggle,
+  sideLocksEnabled,
+  onSideLocksToggle,
   isGenerating,
   errorMessage,
   infoMessage = null,
@@ -392,39 +396,80 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             </div>
 
-            {/* Smart Hollowing Toggle (3D models only — hidden for flat 2D mosaics) */}
+            {/* Smart Hollowing & Side-Lock Toggles (3D models only — hidden for flat 2D mosaics) */}
             {model.stats.layerCount > 1 && (
-              <div className="flex items-start justify-between gap-3 pt-1">
-                <div>
-                  <label
-                    htmlFor="hollow-toggle"
-                    className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                  >
-                    İçi Boşalt (Ekonomik Kabuk)
-                  </label>
-                  <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
-                    {hollowEnabled
-                      ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
-                      : 'Dolu gövde aktif (daha fazla filament harcar)'}
-                  </p>
-                </div>
-                <button
-                  id="hollow-toggle"
-                  type="button"
-                  role="switch"
-                  aria-checked={hollowEnabled}
-                  aria-label="İçi Boşalt Ekonomik Kabuk Modu"
-                  onClick={() => onHollowToggle(!hollowEnabled)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                      hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+              <div className="space-y-3.5 pt-1">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <label
+                      htmlFor="hollow-toggle"
+                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                    >
+                      İçi Boşalt (Ekonomik Kabuk)
+                    </label>
+                    <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
+                      {hollowEnabled
+                        ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
+                        : 'Dolu gövde aktif (daha fazla filament harcar)'}
+                    </p>
+                  </div>
+                  <button
+                    id="hollow-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked={hollowEnabled}
+                    aria-label="İçi Boşalt Ekonomik Kabuk Modu"
+                    onClick={() => onHollowToggle(!hollowEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                        hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-start justify-between gap-3 pt-2.5 border-t border-[#F0F0EC]">
+                  <div>
+                    <label
+                      htmlFor="sidelocks-toggle"
+                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                    >
+                      Yandan Geçmeli Kilit (Çıkıntı Tutucu)
+                    </label>
+                    <p
+                      className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
+                      data-testid="studio-sidelocks-summary"
+                    >
+                      {sideLocksEnabled
+                        ? model.stats.sideLockPairCount > 0
+                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · ${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi`
+                          : 'Aktif · Bu modelde ekstra yan kilit gerekmedi'
+                        : 'Kapalı · Çıkıntı parçalarında yan geçme üretilmez'}
+                    </p>
+                  </div>
+                  <button
+                    id="sidelocks-toggle"
+                    data-testid="studio-sidelocks-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked={sideLocksEnabled}
+                    aria-label="Yandan Geçmeli Kilit Çıkıntı Tutucu"
+                    onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                        sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             )}
           </section>

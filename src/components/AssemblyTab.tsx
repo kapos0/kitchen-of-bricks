@@ -1,19 +1,54 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   FileText,
+  Link2,
   Pause,
   Play,
   RotateCcw,
 } from 'lucide-react';
 import { getColorById } from '../engine/palette';
-import { buildBom } from '../engine/voxelEngine';
+import { buildBom, getBomTypeLabel } from '../engine/voxelEngine';
 import { generatePrintableBookletHtml } from '../engine/exporters';
-import type { Brick, BuiltModel } from '../engine/types';
+import type { Brick, BuiltModel, SideLockConnector } from '../engine/types';
 import { BrickViewport3D, type CameraPresetKey } from './BrickViewport3D';
+
+function buildDovetailSvgPolygon(
+  brick: Brick,
+  lock: SideLockConnector,
+  cellSize: number,
+  pad: number,
+): string {
+  const inset = 1.5;
+  const neck = 3.2;
+  const head = 5.4;
+  const depth = lock.kind === 'tab' ? 4.8 : 4.2;
+  const sign = lock.kind === 'tab' ? 1 : -1;
+
+  if (lock.dir === 'z-' || lock.dir === 'z+') {
+    const cx = pad + (brick.x + lock.offset + 0.5) * cellSize;
+    const edgeY =
+      lock.dir === 'z-'
+        ? pad + brick.z * cellSize + inset
+        : pad + (brick.z + brick.sizeZ) * cellSize - inset;
+    const outDir = lock.dir === 'z-' ? -1 : 1;
+    const tipY = edgeY + outDir * sign * depth;
+    return `${cx - neck},${edgeY} ${cx + neck},${edgeY} ${cx + head},${tipY} ${cx - head},${tipY}`;
+  }
+
+  const cy = pad + (brick.z + lock.offset + 0.5) * cellSize;
+  const edgeX =
+    lock.dir === 'x-'
+      ? pad + brick.x * cellSize + inset
+      : pad + (brick.x + brick.sizeX) * cellSize - inset;
+  const outDir = lock.dir === 'x-' ? -1 : 1;
+  const tipX = edgeX + outDir * sign * depth;
+  return `${edgeX},${cy - neck} ${edgeX},${cy + neck} ${tipX},${cy + head} ${tipX},${cy - head}`;
+}
 
 interface AssemblyTabProps {
   model: BuiltModel;
@@ -176,6 +211,74 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
 
   const placedSoFar = activeBrick ? activeBrick.globalIndex : 0;
 
+  const layerSideLockedCount = useMemo(
+    () => layerBricks.filter((b) => b.assemblyRole === 'side-locked').length,
+    [layerBricks],
+  );
+  const layerSubAssemblyCount = useMemo(
+    () => layerBricks.filter((b) => b.assemblyRole === 'sub-assembly').length,
+    [layerBricks],
+  );
+  const layerBrickIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of layerBricks) map.set(b.id, b.indexInLayer);
+    return map;
+  }, [layerBricks]);
+
+  const activeBrickGuidance = useMemo(() => {
+    if (!activeBrick) return null;
+    const tabs = activeBrick.sideLocks.filter((l) => l.kind === 'tab');
+    const slots = activeBrick.sideLocks.filter((l) => l.kind === 'slot');
+
+    const formatPartners = (locks: SideLockConnector[]) => {
+      const nums = Array.from(
+        new Set(
+          locks
+            .map((l) => layerBrickIndexById.get(l.partnerBrickId))
+            .filter((n): n is number => typeof n === 'number'),
+        ),
+      ).sort((a, b) => a - b);
+      return nums.map((n) => `#${n}`).join(', ');
+    };
+
+    if (tabs.length > 0) {
+      const partners = formatPartners(tabs);
+      return {
+        tone: 'lock' as const,
+        title: `Yandan geçmeli kilit (${tabs.length} erkek tırnak)`,
+        detail: partners
+          ? `Bu parçayı üstten dikey olarak ${partners} numaralı tuğlanın yan kanalına kaydırarak oturtun.`
+          : 'Bu parçayı üstten dikey olarak komşu tuğlanın yan kanalına kaydırarak oturtun.',
+      };
+    }
+    if (slots.length > 0) {
+      const partners = formatPartners(slots);
+      return {
+        tone: 'anchor' as const,
+        title: `Kilit taşıyıcı tuğla (${slots.length} dişi kanal)`,
+        detail: partners
+          ? `Önce bu parçayı alt çivilere sağlamca oturtun; ardından ${partners} parçaları yan kanallarına geçecektir.`
+          : 'Önce bu parçayı alt çivilere oturtun; sonraki çıkıntı parçaları yan kanallarına geçecektir.',
+      };
+    }
+    if (activeBrick.assemblyRole === 'cantilever') {
+      return {
+        tone: 'anchor' as const,
+        title: 'Çıkıntı taşıyıcı (konsol)',
+        detail: 'Alt katmandaki çivilere oturarak yan çıkıntıyı düşmeden taşır.',
+      };
+    }
+    if (activeBrick.assemblyRole === 'sub-assembly') {
+      return {
+        tone: 'warn' as const,
+        title: 'Üst katman bağlantılı parça',
+        detail:
+          'Bu parçanın altında doğrudan destek yoktur; bir sonraki katmandaki birleştirici tuğla ile birlikte alt-montaj olarak takın.',
+      };
+    }
+    return null;
+  }, [activeBrick, layerBrickIndexById]);
+
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
       {/* Two-Stage Assembly Step Bar */}
@@ -336,8 +439,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   2B Üstten Katman Planı (Katman {safeLayer + 1})
                 </h2>
                 <p className="text-[11px] text-[#5C6166]">
-                  Bir tuğlaya tıklayarak 3B görünümde vurgulayın · Kilit yönü:{' '}
+                  Tuğlaya tıklayarak 3B&apos;de vurgulayın · Kilit yönü:{' '}
                   {safeLayer % 2 === 0 ? 'X ekseni' : 'Z ekseni'}
+                  {layerSideLockedCount > 0 ? ` · ${layerSideLockedCount} yandan kilitli` : ''}
+                  {layerSubAssemblyCount > 0 ? ` · ${layerSubAssemblyCount} alt-montaj` : ''}
                 </p>
               </div>
               <span className="text-[11px] font-mono tabular-nums text-[#5C6166]">
@@ -458,9 +563,20 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                         height={rh}
                         rx={3.5}
                         fill={col.hex}
-                        stroke={isActive ? '#D9381E' : '#1E2022'}
-                        strokeOpacity={isActive ? 1 : 0.35}
-                        strokeWidth={isActive ? 2.6 : 1.1}
+                        stroke={
+                          isActive
+                            ? '#D9381E'
+                            : brick.assemblyRole === 'sub-assembly'
+                              ? '#D97706'
+                              : '#1E2022'
+                        }
+                        strokeOpacity={
+                          isActive ? 1 : brick.assemblyRole === 'sub-assembly' ? 0.9 : 0.35
+                        }
+                        strokeWidth={isActive ? 2.6 : brick.assemblyRole === 'sub-assembly' ? 1.6 : 1.1}
+                        strokeDasharray={
+                          !isActive && brick.assemblyRole === 'sub-assembly' ? '3 2' : undefined
+                        }
                       />
                       {/* Stud circles */}
                       {Array.from({ length: brick.sizeX }).map((_, sx) =>
@@ -477,6 +593,25 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                           />
                         )),
                       )}
+                      {/* Vertical dovetail lock markers (trapezoidal slots & tabs on shared internal edges) */}
+                      {brick.sideLocks.map((lock, lockIdx) => (
+                        <polygon
+                          key={`${brick.id}-lock-${lockIdx}`}
+                          points={buildDovetailSvgPolygon(brick, lock, cellSize, pad)}
+                          fill={
+                            lock.kind === 'tab'
+                              ? isActive
+                                ? '#D9381E'
+                                : col.hex
+                              : isActive
+                                ? '#D9381E'
+                                : '#1E2022'
+                          }
+                          fillOpacity={lock.kind === 'tab' ? 0.96 : isActive ? 0.85 : 0.55}
+                          stroke={isActive ? '#FFFFFF' : '#1E2022'}
+                          strokeWidth={0.9}
+                        />
+                      ))}
                       <text
                         x={rx + rw / 2}
                         y={ry + rh / 2 + (brick.sizeX >= 2 || brick.sizeZ >= 2 ? 1 : 4)}
@@ -556,7 +691,9 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                       #{activeBrick.indexInLayer} · {getColorById(activeBrick.colorId).name}
                     </p>
                     <p className="text-xs font-mono text-[#5C6166] mt-0.5">
-                      Ölçü: <strong className="text-[#1E2022]">{activeBrick.typeLabel}</strong> · 1 adet
+                      Ölçü:{' '}
+                      <strong className="text-[#1E2022]">{getBomTypeLabel(activeBrick)}</strong> · 1
+                      adet
                     </p>
                   </div>
                 </div>
@@ -580,6 +717,29 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                     </span>
                   </div>
                 </div>
+
+                {activeBrickGuidance && (
+                  <div
+                    data-testid="active-brick-lock-note"
+                    className={`rounded-md border px-3 py-2 text-xs flex items-start gap-2 ${
+                      activeBrickGuidance.tone === 'warn'
+                        ? 'border-[#E6C58D] bg-[#FDF8EF] text-[#6E4F1D]'
+                        : 'border-[#E6D5CF] bg-white text-[#1E2022]'
+                    }`}
+                  >
+                    {activeBrickGuidance.tone === 'warn' ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5 text-[#D9381E] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-semibold leading-snug">{activeBrickGuidance.title}</p>
+                      <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
+                        {activeBrickGuidance.detail}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#ECECE7] border border-[#E4E4DF] rounded-lg bg-[#FAFAF8]">

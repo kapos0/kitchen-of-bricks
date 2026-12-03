@@ -25,6 +25,8 @@ interface PrintExportTabProps {
   onPitchMmChange: (val: number) => void;
   toleranceMm: number;
   onToleranceMmChange: (val: number) => void;
+  sideLocksEnabled: boolean;
+  onSideLocksToggle: (val: boolean) => void;
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -53,6 +55,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   onPitchMmChange,
   toleranceMm,
   onToleranceMmChange,
+  sideLocksEnabled,
+  onSideLocksToggle,
 }) => {
   const [exportMode, setExportMode] = useState<'modular' | 'monolithic'>('modular');
   const [includeAutoSupports, setIncludeAutoSupports] = useState(false);
@@ -289,39 +293,79 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
         {/* MODE A — Modular Brick Plates + ZIP + CSV BOM */}
         {exportMode === 'modular' ? (
           <div className="space-y-6">
-            {/* Primary Export Action Row */}
-            <div className="bg-white border border-[#E4E4DF] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="font-display text-base font-semibold text-[#1E2022]">
-                  Renk Bazlı Baskı Tablaları ({colorPlates.length} renk)
-                </h2>
-                <p className="text-xs text-[#5C6166] mt-0.5">
-                  Her tuğla üst çivili ve alt geçme yuvalı olarak tablaya düz dizilir. Destek direği gerektirmez ve eklenmez.
-                </p>
+            {/* Primary Export Action Row + Synced Mode A Side-Lock Control */}
+            <div className="bg-white border border-[#E4E4DF] rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#1E2022]">
+                    Renk Bazlı Baskı Tablaları ({colorPlates.length} renk)
+                  </h2>
+                  <p className="text-xs text-[#5C6166] mt-0.5">
+                    Her tuğla üst çivili ve alt geçme yuvalı olarak tablaya düz dizilir. Destek direği gerektirmez ve eklenmez.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadCsvBom}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] text-xs font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    CSV Parça Listesi (BOM)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isZipping}
+                    onClick={handleDownloadAllZip}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isZipping ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Archive className="w-3.5 h-3.5" />
+                    )}
+                    Tümünü ZIP İndir (STL + BOM + Kitapçık)
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleDownloadCsvBom}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] text-xs font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  CSV Parça Listesi (BOM)
-                </button>
-                <button
-                  type="button"
-                  disabled={isZipping}
-                  onClick={handleDownloadAllZip}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {isZipping ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Archive className="w-3.5 h-3.5" />
-                  )}
-                  Tümünü ZIP İndir (STL + BOM + Kitapçık)
-                </button>
-              </div>
+
+              {model.stats.layerCount > 1 && (
+                <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-[#F0F0EC]">
+                  <div>
+                    <label
+                      htmlFor="print-sidelocks-toggle"
+                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                    >
+                      Yandan Geçmeli Kilit Geometrisi (Mod A · Desteksiz 45° Pahlı)
+                    </label>
+                    <p className="text-[11px] text-[#5C6166] mt-0.5">
+                      {sideLocksEnabled
+                        ? model.stats.sideLockPairCount > 0
+                          ? `Aktif · ${model.stats.sideLockPairCount} dikey kırlangıç geçme çifti (${model.stats.sideLockedBrickCount} çıkıntı tuğlası) STL dosyalarına işlenir.`
+                          : 'Aktif · Bu modelde ekstra yan kilit gerektiren çıkıntı bulunmuyor.'
+                        : 'Kapalı · Tüm parçalar standart düz yan duvarlı olarak üretilir.'}
+                    </p>
+                  </div>
+                  <button
+                    id="print-sidelocks-toggle"
+                    data-testid="print-sidelocks-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked={sideLocksEnabled}
+                    aria-label="Yandan Geçmeli Kilit Geometrisi"
+                    onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                        sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Per-Color Plate Grid */}

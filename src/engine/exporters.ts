@@ -107,10 +107,43 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
           }
         }
 
+        let lockPolys = '';
+        for (const lock of b.sideLocks) {
+          const inset = 1.5;
+          const neck = 3.0;
+          const head = 5.0;
+          const depth = lock.kind === 'tab' ? 4.4 : 3.8;
+          const sign = lock.kind === 'tab' ? 1 : -1;
+          let pts = '';
+          if (lock.dir === 'z-' || lock.dir === 'z+') {
+            const cx = pad + (b.x + lock.offset + 0.5) * cellSize;
+            const edgeY =
+              lock.dir === 'z-'
+                ? pad + b.z * cellSize + inset
+                : pad + (b.z + b.sizeZ) * cellSize - inset;
+            const outDir = lock.dir === 'z-' ? -1 : 1;
+            const tipY = edgeY + outDir * sign * depth;
+            pts = `${cx - neck},${edgeY} ${cx + neck},${edgeY} ${cx + head},${tipY} ${cx - head},${tipY}`;
+          } else {
+            const cy = pad + (b.z + lock.offset + 0.5) * cellSize;
+            const edgeX =
+              lock.dir === 'x-'
+                ? pad + b.x * cellSize + inset
+                : pad + (b.x + b.sizeX) * cellSize - inset;
+            const outDir = lock.dir === 'x-' ? -1 : 1;
+            const tipX = edgeX + outDir * sign * depth;
+            pts = `${edgeX},${cy - neck} ${edgeX},${cy + neck} ${tipX},${cy + head} ${tipX},${cy - head}`;
+          }
+          const fill = lock.kind === 'tab' ? '#D9381E' : '#1E2022';
+          lockPolys += `<polygon points="${pts}" fill="${fill}" fill-opacity="${lock.kind === 'tab' ? '0.9' : '0.55'}" stroke="#1E2022" stroke-width="0.8"/>`;
+        }
+
+        const isSubAssembly = b.assemblyRole === 'sub-assembly';
         brickSvgs += `
           <g>
-            <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="3" fill="${col.hex}" stroke="#1E2022" stroke-opacity="0.35" stroke-width="1.2"/>
+            <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="3" fill="${col.hex}" stroke="${isSubAssembly ? '#D97706' : '#1E2022'}" stroke-opacity="${isSubAssembly ? '0.95' : '0.35'}" stroke-width="${isSubAssembly ? '1.6' : '1.2'}"${isSubAssembly ? ' stroke-dasharray="3 2"' : ''}/>
             ${studs}
+            ${lockPolys}
             <text x="${rx + rw / 2}" y="${ry + rh / 2 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${textColor}" font-family="sans-serif">${b.indexInLayer}</text>
           </g>
         `;
@@ -121,18 +154,21 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
           (item) => `
           <div class="part-item">
             <span class="swatch" style="background:${item.hex}"></span>
-            <span class="part-name">${escapeHtml(item.colorName)} · <strong>${item.typeLabel}</strong></span>
+            <span class="part-name">${escapeHtml(item.colorName)} · <strong>${escapeHtml(item.typeLabel)}</strong></span>
             <span class="part-qty">×${item.count}</span>
           </div>
         `,
         )
         .join('');
 
+      const sideLockedInLayer = layerBricks.filter((b) => b.assemblyRole === 'side-locked').length;
+      const lockMeta = sideLockedInLayer > 0 ? ` · ${sideLockedInLayer} yandan kilitli` : '';
+
       return `
         <section class="layer-card">
           <div class="layer-head">
             <h2>Katman ${layerIndex + 1} / ${model.layers.length}</h2>
-            <span class="meta">${layerBricks.length} tuğla · Yön: ${layerIndex % 2 === 0 ? 'X ekseni' : 'Z ekseni'}</span>
+            <span class="meta">${layerBricks.length} tuğla · Yön: ${layerIndex % 2 === 0 ? 'X ekseni' : 'Z ekseni'}${lockMeta}</span>
           </div>
           <div class="layer-body">
             <div class="grid-wrap">
@@ -226,6 +262,11 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
       <div class="stat"><div class="stat-label">Filament Rengi</div><div class="stat-val">${model.stats.colorCount}</div></div>
       <div class="stat"><div class="stat-label">Tahmini PLA</div><div class="stat-val">~${model.stats.estimatedGramsPla} g</div></div>
     </div>
+    ${
+      model.stats.sideLockPairCount > 0
+        ? `<p class="desc" style="margin:-14px 0 22px;"><strong>Yandan Geçmeli Kilit Aktif:</strong> ${model.stats.sideLockPairCount} dikey kırlangıç geçme kilidi (${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi). Kırmızı işaretli tırnaklı parçaları üstten dikey olarak koyu kanallı taşıyıcı tuğlalara kaydırın.</p>`
+        : ''
+    }
 
     <h2>Tam Parça Listesi (BOM)</h2>
     <table class="bom-table">

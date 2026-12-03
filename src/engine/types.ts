@@ -47,6 +47,21 @@ export interface VoxelGrid {
   voxels: Map<string, string>;
 }
 
+export type SideLockDirection = 'x-' | 'x+' | 'z-' | 'z+';
+
+export interface SideLockConnector {
+  /** Face normal direction in voxel grid coordinates */
+  dir: SideLockDirection;
+  /** 0-indexed stud offset along the face tangent (along Z for x-/x+, along X for z-/z+) */
+  offset: number;
+  /** 'slot' = female vertical dovetail channel on anchored brick; 'tab' = male sliding tenon on cantilevered brick */
+  kind: 'slot' | 'tab';
+  /** ID of the mated neighbor brick on the same layer */
+  partnerBrickId: string;
+}
+
+export type BrickAssemblyRole = 'grounded' | 'supported' | 'cantilever' | 'side-locked' | 'sub-assembly';
+
 export interface Brick {
   id: string;
   indexInLayer: number;
@@ -59,6 +74,12 @@ export interface Brick {
   colorId: string;
   /** Normalized label like "2x4", "1x2", "2x2" */
   typeLabel: string;
+  /** True when y === 0 or at least one stud rests directly on layer y - 1 */
+  hasVerticalSupport: boolean;
+  /** Structural assembly role used for ordering and step-by-step guidance */
+  assemblyRole: BrickAssemblyRole;
+  /** Vertical sliding dovetail connectors attached to hidden internal shared faces */
+  sideLocks: SideLockConnector[];
 }
 
 export interface BomEntry {
@@ -97,6 +118,10 @@ export interface ModelStats {
   estimatedPrintMinutes: number;
   estimatedCostTry: number;
   overhangCount: number;
+  unsupportedBrickCount: number;
+  sideLockPairCount: number;
+  sideLockedBrickCount: number;
+  subAssemblyBrickCount: number;
 }
 
 export interface BuiltModel {
@@ -110,6 +135,7 @@ export interface BuiltModel {
   overhangs: OverhangCell[];
   stats: ModelStats;
   hollowEnabled: boolean;
+  sideLocksEnabled: boolean;
   pitchMm: number;
   toleranceMm: number;
 }
