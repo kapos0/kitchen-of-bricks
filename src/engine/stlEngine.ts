@@ -418,9 +418,14 @@ class MeshBuilder {
           addWallBox(cutL, cutR, slotDepth, wall, slotBottomZ, cavityTopZ);
         }
 
-        // Internal backing reinforcement boss strictly inside d >= wall (zero overlap with perimeter wall!)
-        const bossL = Math.max(uStart, uCenter - bossSpanHalf);
-        const bossR = Math.min(uEnd, uCenter + bossSpanHalf);
+        // Internal backing reinforcement boss strictly inside d >= wall (zero overlap with perimeter wall or orthogonal bosses!)
+        const bossExtraDepth = Math.max(0, bossTotalDepth - wall);
+        const minBossU =
+          !isHorizontal && slotsByDir['z-'].length > 0 ? uStart + bossExtraDepth : uStart;
+        const maxBossU =
+          !isHorizontal && slotsByDir['z+'].length > 0 ? uEnd - bossExtraDepth : uEnd;
+        const bossL = Math.max(minBossU, uCenter - bossSpanHalf);
+        const bossR = Math.min(maxBossU, uCenter + bossSpanHalf);
         if (bossR > bossL + 0.02 && bossTotalDepth > wall + 0.05) {
           addWallBox(bossL, bossR, wall, bossTotalDepth, slotBottomZ, cavityTopZ);
           const rampZ0 = Math.max(studHeight + 0.08, slotBottomZ - (bossTotalDepth - wall));
@@ -653,7 +658,7 @@ function layoutColorPlate(
   });
 
   const hasAnyTabs = sorted.some((b) => b.sideLocks.some((l) => l.kind === 'tab'));
-  const effectiveGap = hasAnyTabs ? Math.max(gapMm, pitchMm * 0.45) : gapMm;
+  const effectiveGap = hasAnyTabs ? Math.max(gapMm, pitchMm * 0.5) : gapMm;
 
   const totalArea = sorted.reduce(
     (s, b) => s + (b.sizeX * pitchMm + effectiveGap) * (b.sizeZ * pitchMm + effectiveGap),

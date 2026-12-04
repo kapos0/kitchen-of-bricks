@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Box,
   ChevronDown,
   ChevronRight,
   Crop,
+  Grid2x2,
   ImagePlus,
   Layers,
   Loader2,
@@ -40,8 +42,10 @@ interface StudioTabProps {
   infoMessage?: string | null;
   onClearError: () => void;
   onGenerateAi: (variation?: boolean) => void;
+  onGenerateLocal3D: () => void;
   onCancelGenerate?: () => void;
   onConvertLocalImage: () => void;
+  onSwitchDimension: (target: '3d' | '2d') => void;
   onSelectPreset: (presetId: string) => void;
 }
 
@@ -76,8 +80,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   infoMessage = null,
   onClearError,
   onGenerateAi,
+  onGenerateLocal3D,
   onCancelGenerate,
   onConvertLocalImage,
+  onSwitchDimension,
   onSelectPreset,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -282,15 +288,26 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={onConvertLocalImage}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
-                  Görseli 2B Brick Mozaiğe Dönüştür (AI&apos;sız)
-                </button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={onGenerateLocal3D}
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Box className="w-3.5 h-3.5 text-[#D9381E]" />
+                    Yerel 3B (AI&apos;sız)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={onConvertLocalImage}
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Grid2x2 className="w-3.5 h-3.5 text-[#1D5FD6]" />
+                    2B Mozaik (AI&apos;sız)
+                  </button>
+                </div>
               </div>
             )}
 
@@ -396,9 +413,9 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             </div>
 
-            {/* Smart Hollowing & Side-Lock Toggles (3D models only — hidden for flat 2D mosaics) */}
-            {model.stats.layerCount > 1 && (
-              <div className="space-y-3.5 pt-1">
+            {/* Smart Hollowing (3D only) & Side-Lock Toggle (both 3D overhangs and 2D color-separated mosaics) */}
+            <div className="space-y-3.5 pt-1">
+              {model.stats.layerCount > 1 && (
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <label
@@ -433,47 +450,59 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     />
                   </button>
                 </div>
+              )}
 
-                <div className="flex items-start justify-between gap-3 pt-2.5 border-t border-[#F0F0EC]">
-                  <div>
-                    <label
-                      htmlFor="sidelocks-toggle"
-                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                    >
-                      Yandan Geçmeli Kilit (Çıkıntı Tutucu)
-                    </label>
-                    <p
-                      className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
-                      data-testid="studio-sidelocks-summary"
-                    >
-                      {sideLocksEnabled
+              <div
+                className={`flex items-start justify-between gap-3 ${
+                  model.stats.layerCount > 1 ? 'pt-2.5 border-t border-[#F0F0EC]' : ''
+                }`}
+              >
+                <div>
+                  <label
+                    htmlFor="sidelocks-toggle"
+                    className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                  >
+                    {model.stats.layerCount === 1
+                      ? 'Yandan Geçmeli Kilit (2B Parça Birleştirici)'
+                      : 'Yandan Geçmeli Kilit (Çıkıntı Tutucu)'}
+                  </label>
+                  <p
+                    className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
+                    data-testid="studio-sidelocks-summary"
+                  >
+                    {sideLocksEnabled
+                      ? model.stats.layerCount === 1
                         ? model.stats.sideLockPairCount > 0
+                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
+                          : 'Aktif · Tek parçalı 2B model'
+                        : model.stats.sideLockPairCount > 0
                           ? `${model.stats.sideLockPairCount} kırlangıç geçme · ${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi`
                           : 'Aktif · Bu modelde ekstra yan kilit gerekmedi'
+                      : model.stats.layerCount === 1
+                        ? 'Kapalı · 2B renk parçaları birbirine kilitlenmez'
                         : 'Kapalı · Çıkıntı parçalarında yan geçme üretilmez'}
-                    </p>
-                  </div>
-                  <button
-                    id="sidelocks-toggle"
-                    data-testid="studio-sidelocks-toggle"
-                    type="button"
-                    role="switch"
-                    aria-checked={sideLocksEnabled}
-                    aria-label="Yandan Geçmeli Kilit Çıkıntı Tutucu"
-                    onClick={() => onSideLocksToggle(!sideLocksEnabled)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                        sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
+                  </p>
                 </div>
+                <button
+                  id="sidelocks-toggle"
+                  data-testid="studio-sidelocks-toggle"
+                  type="button"
+                  role="switch"
+                  aria-checked={sideLocksEnabled}
+                  aria-label="Yandan Geçmeli Kilit"
+                  onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                      sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
               </div>
-            )}
+            </div>
           </section>
 
           {/* Error / Fallback Info Feedback */}
@@ -495,7 +524,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             </div>
           )}
 
-          {/* Primary AI Action Buttons */}
+          {/* Primary AI + Local 3D Action Buttons */}
           <section className="space-y-2">
             <button
               type="button"
@@ -525,15 +554,27 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 İptal Et
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => onGenerateAi(true)}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-50 text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Yeniden Tasarla / Varyasyon
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={onGenerateLocal3D}
+                  data-testid="studio-local-3d-btn"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-50 text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
+                  Yerel 3B (AI&apos;sız)
+                </button>
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onGenerateAi(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-50 text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Varyasyon
+                </button>
+              </div>
             )}
           </section>
 
@@ -647,11 +688,44 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       {/* Main 3D Stage */}
       <main className="flex-1 flex flex-col min-w-0 min-h-[420px] bg-[#EFEFEA] relative">
         {/* Top Clean Unboxed Summary Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3 bg-white border-b border-[#E4E4DF]">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3 bg-white border-b border-[#E4E4DF]">
+          <div className="flex items-center gap-3 min-w-0">
             <h1 className="font-display text-base font-semibold text-[#1E2022] truncate">
               {model.title}
             </h1>
+            <div
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFEFEA] border border-[#E4E4DF] shrink-0"
+              role="group"
+              aria-label="Model boyut modu"
+              data-testid="dimension-mode-switch"
+            >
+              <button
+                type="button"
+                aria-pressed={model.stats.layerCount > 1}
+                onClick={() => onSwitchDimension('3d')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  model.stats.layerCount > 1
+                    ? 'bg-white text-[#1E2022] shadow-xs'
+                    : 'text-[#5C6166] hover:text-[#1E2022]'
+                }`}
+              >
+                <Box className="w-3 h-3 text-[#D9381E]" />
+                3B Figür
+              </button>
+              <button
+                type="button"
+                aria-pressed={model.stats.layerCount <= 1}
+                onClick={() => onSwitchDimension('2d')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  model.stats.layerCount <= 1
+                    ? 'bg-white text-[#1E2022] shadow-xs'
+                    : 'text-[#5C6166] hover:text-[#1E2022]'
+                }`}
+              >
+                <Grid2x2 className="w-3 h-3 text-[#1D5FD6]" />
+                2B Mozaik
+              </button>
+            </div>
           </div>
 
           <div

@@ -268,27 +268,48 @@ app.post('/api/generate-brick-model', async (req, res) => {
     const styleSpec = STYLE_SPECS[safeStyle];
     const clampedMaxColors = Math.max(4, Math.min(12, Math.round(Number(maxColors) || 6)));
 
-    const systemInstruction = `Sen uzman bir LEGO/Brick 3B heykel tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften 3B yazıcıda az filamentle basılabilecek, gerçek 3B hacme sahip, estetik, tanınabilir ve yapısal olarak sağlam bir brick figür tarifi üretmektir.
+    const styleGuidance: Record<DesignStyle, string> = {
+      brickheadz:
+        'BrickHeadz oranları: Büyük ikonik kare/köşeleri pahlı baş (toplam yüksekliğin ~%45-55i), kompakt gövde, belirgin aksesuar/saç/şapka katmanları ve parlak ifadeli gözler.',
+      minecraft:
+        'Minecraft Voxel estetiği: Keskin kübik anatomi, temiz blok geçişleri, belirgin kollar/bacaklar ve ikonik piksel yüz detayları.',
+      chibi:
+        'Sevimli Chibi oranları: Yuvarlatılmış/köşeleri oyulmuş (carve) büyük kafa, tombul gövde, sevimli küçük patiler/eller ve öne çıkan yanak/burun hacmi.',
+      mini:
+        'Sade Mini Figür: Az parçalı ama ilk bakışta tanınan net silüet, temiz renk blokları ve sağlam masaüstü dengesi.',
+    };
 
-KRİTİK TASARIM KURALLARI:
-1. YASSI KABARTMA YASAK: Model kesinlikle düz bir duvar veya tek katmanlı piksel tablosu olmamalı. Önden (+Z), yandan (X), arkadan (-Z) ve 3/4 açıdan gerçek 3B derinliğe sahip olmalı (derinlik genelde genişliğin %60-%100'ü kadar).
-2. FİZİKSEL SAĞLAMLIK: Ayaklar/taban mutlaka y0=0 zeminine tam oturmalı. Gövde, bacaklar, kafa, kollar/kanatlar, kulaklar ve kuyruk birbirine temas etmeli (havada kopuk parça olmamalı).
-3. ÖLÇEK BÜTÇESİ: Toplam boyutlar yaklaşık ${scaleSpec.targetMinStuds} ile ${scaleSpec.targetMaxStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
-4. STİL: ${styleSpec.label} (${styleSpec.hint}).
-5. RENK EKONOMİSİ: En fazla ${clampedMaxColors} temiz ana renk kullan. Sadece şu geçerli colorId değerlerini seç:
+    const centerX = Math.floor(scaleSpec.targetMaxStuds / 2);
+
+    const systemInstruction = `Sen ödüllü bir LEGO / Brick 3B heykel ve karakter tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften ilk bakışta tanınan, estetik, 360° derinliğe sahip, 3B yazıcıda ekonomik basılabilen ve montajı sağlam bir 3B brick figür tarifi üretmektir.
+
+KRİTİK 3B HEYKEL TASARIM KURALLARI:
+1. GERÇEK 3B HACİM VE SİLÜET: Asla düz duvar veya yassı kabartma yapma. Figür önden (+Z), yandan (±X), arkadan (-Z) ve 3/4 açıdan heykelsi derinliğe sahip olmalı (Z derinliği genelde X genişliğinin %60-%100'ü). Kaba tek bir kutu yerine katmanlı hacimler kur; baş, omuz veya gövde köşelerini yumuşatmak için "carve" (oyma/pah) işlemlerini bilinçli kullan.
+2. SİMETRİ VE ANATOMİK KATMANLAMA: Figürü X=${centerX} ekseni etrafında dengeli kur (asimetrik aksesuar/kuyruk hariç):
+   - Taban & Ayaklar (y0=0): Geniş ve dengeli basan ayaklar veya sergileme kaidesi.
+   - Bacaklar & Alt Gövde: Gövdeye kesintisiz bağlı.
+   - Gövde + Ön Göğüs/Karın Yaması (+Z) + Yan Kollar/Kanatlar (±X) + Arka Kuyruk/Pelerin/Çanta (-Z).
+   - Belirgin 3B Kafa + Öne 1-2 stud çıkıntılı burun/gaga/ağızlık (+Z) + Üst kulaklar/saç/şapka/taç/antenler.
+3. FİZİKSEL SAĞLAMLIK: Her parça mutlaka y0=0 tabanına bağlı ana gövdeye doğrudan temas etmeli (havada kopuk blok bırakma).
+4. ÖLÇEK BÜTÇESİ: Toplam boyutlar ${scaleSpec.targetMinStuds} ile ${scaleSpec.targetMaxStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
+5. STİL KİMLİĞİ (${styleSpec.label}): ${styleGuidance[safeStyle]}
+6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} uyumlu, yüksek kontrastlı ana renk seç (gövde + ikincil karın/kıyafet + parlak vurgu + göz/detay için siyah/beyaz). Sadece şu geçerli colorId değerlerini kullan:
 ${getPalettePromptSummary()}
-6. YÖN: Figürün ön yüzü (gözler, burun, gaga, göğüs) DAİMA büyük Z (+Z) tarafına baksın.
-7. YAPISAL ANLAMLILIK: 10 ile 24 arasında anlamlı 3B kutu parçası (parts) ve 2 ile 10 arasında yüksek kontrastlı detay noktası (details: gözler, burun, düğmeler vb.) tanımla. details noktaları figürün ön yüzeyindeki (+Z) dolu koordinatlarda yer alsın ki gözler ve yüz ifadesi net görünsün.`;
+7. YÖN VE YÜZ İFADESİ: Ön yüz DAİMA büyük Z (+Z) tarafına baksın. Gözler (siyah + isteğe bağlı beyaz parıltı), burun, gaga, düğme ve amblemleri tam olarak ön yüzeydeki (+Z) dolu blok koordinatlarına yerleştir ki yüz ifadesi keskin ve canlı görünsün.
+8. PARÇA ZENGİNLİĞİ: 14 ile 32 arasında anlamlı 3B yapı parçası (parts) ve 4 ile 12 arasında yüksek kontrastlı yüzey detayı (details) üret.`;
 
     const userText = [
       trimmedPrompt
         ? `Kullanıcı tarifi: "${trimmedPrompt}"`
-        : 'Yüklenen görseldeki karakteri veya objeyi gerçek 3B brick figürü olarak tasarla.',
-      `Hedef stil: ${styleSpec.label}`,
+        : 'Yüklenen görseldeki karakteri veya objeyi tüm 3B oranları, renkleri, yüz ifadesi ve karakteristik aksesuarlarıyla birlikte tanınabilir bir 3B brick figürüne dönüştür.',
+      cleanBase64
+        ? 'Görsel analizi: Yüklenen görseldeki ana renkleri, silüeti, baş/gövde oranını, göz/burun/kulak/şapka/kıyafet özelliklerini dikkatle koru ve arka/yan 3B hacmini tutarlı tamamla.'
+        : '',
+      `Hedef stil: ${styleSpec.label} (${styleSpec.hint})`,
       `Hedef ölçek: ${scaleSpec.label} (${scaleSpec.rangeLabel})`,
       `Maksimum renk sayısı: ${clampedMaxColors}`,
       variationSeed
-        ? `Varyasyon isteği (#${variationSeed}): Önceki tasarımdan farklı, taze oranlar veya duruş detaylarıyla yeni bir yorum üret.`
+        ? `Varyasyon isteği (#${variationSeed}): Önceki tasarımdan belirgin şekilde farklı, taze oranlar, duruş veya aksesuar detaylarıyla yeni bir 3B yorum üret.`
         : '',
     ]
       .filter(Boolean)

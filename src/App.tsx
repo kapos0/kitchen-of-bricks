@@ -8,7 +8,12 @@ import {
   ensureConnectivityAndGrounding,
   rasterizeRecipe,
 } from './engine/voxelEngine';
-import { convertImageDataTo2DMosaicGrid } from './engine/localImageTo3d';
+import {
+  convertImageDataTo2DMosaicGrid,
+  convertImageDataTo3DSculptureGrid,
+  project3DGridTo2DMosaicGrid,
+} from './engine/localImageTo3d';
+import { generateLocal3DModelFromPrompt } from './engine/local3dGenerator';
 import type { DesignStyle, ModelRecipe, ScalePreset, VoxelGrid } from './engine/types';
 import { StudioTab } from './components/StudioTab';
 
@@ -145,6 +150,7 @@ export default function App() {
     const found = PRESET_TEMPLATES.find((p) => p.id === presetId);
     if (!found) return;
     abortInFlightAi();
+    saved3DStateRef.current = null;
     setActivePresetId(found.id);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -178,22 +184,27 @@ export default function App() {
     }
   };
 
-  const convertUploadedImageTo2DMosaic = (
-    dataUrl: string,
-    fallbackNotice?: string,
-  ): Promise<boolean> => {
+  // Snapshot of the most recent 3D model so users can toggle 3B <-> 2B cleanly without losing 3D geometry
+  const saved3DStateRef = useRef<{
+    grid: VoxelGrid;
+    unquantized: VoxelGrid | null;
+    meta: { title: string; description: string };
+    presetId: string | null;
+  } | null>(null);
+
+  const loadImageDataFromUrl = (dataUrl: string): Promise<ImageData | null> => {
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (ok: boolean) => {
+      const finish = (imgData: ImageData | null) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(safetyTimer);
-        resolve(ok);
+        resolve(imgData);
       };
 
       const safetyTimer = window.setTimeout(() => {
         setErrorMessage('Görsel dönüştürme zaman aşımına uğradı. Lütfen daha küçük bir görsel deneyin.');
-        finish(false);
+        finish(null);
       }, 8000);
 
       const processLoadedImage = (img: HTMLImageElement) => {
@@ -208,36 +219,14 @@ export default function App() {
           const ctx = canvas.getContext('2d');
           if (!ctx) {
             setErrorMessage('Görsel işlenirken bir sorun oluştu.');
-            finish(false);
+            finish(null);
             return;
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const fullSource = convertImageDataTo2DMosaicGrid(imageData, scale, 16);
-          const grid = quantizeGridColors(fullSource, maxColors);
-          if (grid.voxels.size === 0) {
-            setErrorMessage(
-              'Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.',
-            );
-            finish(false);
-            return;
-          }
-          setActivePresetId(null);
-          setErrorMessage(null);
-          setInfoMessage(fallbackNotice ?? null);
-          commitNewGrid(
-            grid,
-            {
-              title: promptText.trim() || '2B Brick Mozaik',
-              description:
-                'Yüklenen görselden yerel algoritma ile dönüştürülen düz (2B) brick mozaik tablosu.',
-            },
-            { unquantizedSource: fullSource },
-          );
-          finish(true);
+          finish(ctx.getImageData(0, 0, canvas.width, canvas.height));
         } catch {
-          setErrorMessage('Görsel mozaik olarak dönüştürülürken beklenmeyen bir hata oluştu.');
-          finish(false);
+          setErrorMessage('Görsel işlenirken beklenmeyen bir hata oluştu.');
+          finish(null);
         }
       };
 
@@ -245,13 +234,115 @@ export default function App() {
       img.onload = () => processLoadedImage(img);
       img.onerror = () => {
         setErrorMessage('Görsel işlenirken bir sorun oluştu.');
-        finish(false);
+        finish(null);
       };
       img.src = dataUrl;
       if (img.complete && img.naturalWidth > 0) {
         processLoadedImage(img);
       }
     });
+  };
+
+  const convertUploadedImageTo2DMosaic = async (
+    dataUrl: string,
+    fallbackNotice?: string,
+  ): Promise<boolean> => {
+    const imageData = await loadImageDataFromUrl(dataUrl);
+    if (!imageData) return false;
+    try {
+      const fullSource = convertImageDataTo2DMosaicGrid(imageData, scale, 16);
+      const grid = quantizeGridColors(fullSource, maxColors);
+      if (grid.voxels.size === 0) {
+        setErrorMessage('Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.');
+        return false;
+      }
+      setActivePresetId(null);
+      setErrorMessage(null);
+      setInfoMessage(
+        fallbackNotice ??
+          'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü. Her renk ayrı tablada basılır ve yandan kilitlerle birleştirilir.',
+      );
+      commitNewGrid(
+        grid,
+        {
+          title: promptText.trim() || '2B Brick Mozaik',
+          description:
+            'Yüklenen görselden yerel algoritma ile dönüştürülen, renk ayrımlı ve yandan geçmeli kilitli 2B brick mozaik tablosu.',
+        },
+        { unquantizedSource: fullSource },
+      );
+      return true;
+    } catch {
+      setErrorMessage('Görsel mozaik olarak dönüştürülürken beklenmeyen bir hata oluştu.');
+      return false;
+    }
+  };
+
+  const convertUploadedImageTo3DSculpture = async (
+    dataUrl: string,
+    fallbackNotice?: string,
+  ): Promise<boolean> => {
+    const imageData = await loadImageDataFromUrl(dataUrl);
+    if (!imageData) return false;
+    try {
+      const fullSource = convertImageDataTo3DSculptureGrid(imageData, style, scale, 16);
+      const grid = quantizeGridColors(fullSource, maxColors);
+      if (grid.voxels.size === 0) {
+        setErrorMessage('Görselden geçerli 3B brick hacmi çıkarılamadı. Farklı bir görsel deneyin.');
+        return false;
+      }
+      saved3DStateRef.current = null;
+      setActivePresetId(null);
+      setErrorMessage(null);
+      setInfoMessage(
+        fallbackNotice ??
+          'Görsel yerel 3B hacim algoritması ile çok katmanlı 3B brick figüre dönüştürüldü (AI kullanılmadı). İsterseniz üstten 2B Mozaik moduna geçebilirsiniz.',
+      );
+      commitNewGrid(
+        grid,
+        {
+          title: promptText.trim() || 'Yerel 3B Brick Figürü',
+          description:
+            'Yüklenen görselden yerel 3B derinlik algoritması ile oluşturulan çok katmanlı 3B brick heykeli.',
+        },
+        { unquantizedSource: fullSource },
+      );
+      return true;
+    } catch {
+      setErrorMessage('Görsel 3B figüre dönüştürülürken beklenmeyen bir hata oluştu.');
+      return false;
+    }
+  };
+
+  const generateLocal3DFromPrompt = (
+    promptInput: string,
+    variationSeed?: number,
+    notice?: string,
+  ) => {
+    const recipe = generateLocal3DModelFromPrompt({
+      prompt: promptInput,
+      style,
+      scale,
+      maxColors,
+      variationSeed,
+    });
+    const fullSource = rasterizeRecipe(recipe, 16);
+    const nextGrid = quantizeGridColors(fullSource, maxColors);
+    saved3DStateRef.current = null;
+    setActivePresetId(null);
+    setErrorMessage(null);
+    setInfoMessage(
+      notice ??
+        'Yerel 3B motor ile model oluşturuldu (AI kullanılmadı). İsterseniz üstten 2B Mozaik moduna geçebilirsiniz.',
+    );
+    commitNewGrid(
+      nextGrid,
+      {
+        title: recipe.title,
+        description: recipe.description,
+      },
+      { unquantizedSource: fullSource },
+    );
   };
 
   const handleCancelGenerate = () => {
@@ -287,10 +378,10 @@ export default function App() {
       controller.abort();
     }, 50_000);
 
-    try {
-      const nextVariationSeed = variation ? variationCount + 1 : undefined;
-      if (variation) setVariationCount((v) => v + 1);
+    const nextVariationSeed = variation ? variationCount + 1 : undefined;
+    if (variation) setVariationCount((v) => v + 1);
 
+    try {
       let imageMimeType = 'image/png';
       if (uploadedImage && uploadedImage.startsWith('data:')) {
         const mimeMatch = uploadedImage.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
@@ -323,16 +414,20 @@ export default function App() {
       }
 
       if (!response.ok || !data.recipe) {
+        const prefix = data.error
+          ? `${data.error} `
+          : 'AI servisi şu an kullanılamadığı için ';
         if (uploadedImage) {
-          const reason = data.error
-            ? `${data.error} Yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.`
-            : 'AI şu an kullanılamadığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.';
-          await convertUploadedImageTo2DMosaic(uploadedImage, reason);
+          await convertUploadedImageTo3DSculpture(
+            uploadedImage,
+            `${prefix}Yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü. Dilerseniz üstten 2B Mozaik moduna geçebilirsiniz.`,
+          );
           return;
         }
-        setErrorMessage(
-          data.error ||
-            'AI şu an kullanılamıyor. Görsel yüklerseniz AI olmadan doğrudan 2B düz brick mozaiğe dönüştürebilirsiniz.',
+        generateLocal3DFromPrompt(
+          effectivePrompt,
+          nextVariationSeed,
+          `${prefix}Tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü. Dilerseniz üstten 2B Mozaik moduna geçebilirsiniz.`,
         );
         return;
       }
@@ -341,18 +436,21 @@ export default function App() {
       const nextGrid = quantizeGridColors(fullSource, maxColors);
       if (nextGrid.voxels.size === 0) {
         if (uploadedImage) {
-          await convertUploadedImageTo2DMosaic(
+          await convertUploadedImageTo3DSculpture(
             uploadedImage,
-            'AI çıktısı oluşturulamadı; yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.',
+            'AI çıktısı oluşturulamadı; yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.',
           );
           return;
         }
-        setErrorMessage(
-          'Üretilen modelde geçerli yapı blokları oluşturulamadı. Lütfen tekrar deneyin.',
+        generateLocal3DFromPrompt(
+          effectivePrompt,
+          nextVariationSeed,
+          'AI çıktısı oluşturulamadı; tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.',
         );
         return;
       }
 
+      saved3DStateRef.current = null;
       setActivePresetId(null);
       commitNewGrid(
         nextGrid,
@@ -365,19 +463,20 @@ export default function App() {
     } catch (err: unknown) {
       if (activeRequestIdRef.current !== reqId) return;
       const aborted = err instanceof DOMException && err.name === 'AbortError';
+      const fallbackBase = aborted
+        ? 'AI isteği zaman aşımına uğradığı için '
+        : 'AI servisine ulaşılamadığı için ';
       if (uploadedImage) {
-        await convertUploadedImageTo2DMosaic(
+        await convertUploadedImageTo3DSculpture(
           uploadedImage,
-          aborted
-            ? 'AI isteği zaman aşımına uğradığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.'
-            : 'AI servisine ulaşılamadığı için yüklenen görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü.',
+          `${fallbackBase}yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.`,
         );
         return;
       }
-      setErrorMessage(
-        aborted
-          ? 'Yapay zeka yanıt süresi doldu. Tekrar deneyebilir veya bir görsel yükleyerek AI olmadan 2B brick mozaiğe dönüştürebilirsiniz.'
-          : 'AI servisine bağlanılamadı. Bir görsel yükleyerek AI olmadan doğrudan 2B brick mozaiğe dönüştürebilirsiniz.',
+      generateLocal3DFromPrompt(
+        effectivePrompt,
+        nextVariationSeed,
+        `${fallbackBase}tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.`,
       );
     } finally {
       window.clearTimeout(clientTimeout);
@@ -390,14 +489,87 @@ export default function App() {
     }
   };
 
+  const handleGenerateLocal3D = () => {
+    abortInFlightAi();
+    setErrorMessage(null);
+    if (uploadedImage) {
+      void convertUploadedImageTo3DSculpture(uploadedImage);
+      return;
+    }
+    const effectivePrompt = promptText.trim() || modelMeta.title || 'Özel 3B Figür';
+    const nextSeed = variationCount + 1;
+    setVariationCount(nextSeed);
+    generateLocal3DFromPrompt(effectivePrompt, nextSeed);
+  };
+
   const handleConvertLocalImage = () => {
     if (!uploadedImage) return;
     abortInFlightAi();
     setErrorMessage(null);
+    if (rawGrid.height > 1) {
+      saved3DStateRef.current = {
+        grid: cloneVoxelGrid(rawGrid),
+        unquantized: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
+        meta: { ...modelMeta },
+        presetId: activePresetId,
+      };
+    }
     void convertUploadedImageTo2DMosaic(
       uploadedImage,
-      'Görsel yerel algoritma ile 2B düz brick mozaiğe dönüştürüldü (AI kullanılmadı).',
+      'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü (AI kullanılmadı). Mod A baskıda her renk ayrı tablada basılır ve yandan kilitlerle birleştirilir.',
     );
+  };
+
+  const handleSwitchDimension = (target: '3d' | '2d') => {
+    const isCurrently2D = builtModel.stats.layerCount <= 1;
+    if (target === '2d' && !isCurrently2D) {
+      abortInFlightAi();
+      setErrorMessage(null);
+      saved3DStateRef.current = {
+        grid: cloneVoxelGrid(rawGrid),
+        unquantized: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
+        meta: { ...modelMeta },
+        presetId: activePresetId,
+      };
+      if (uploadedImage && !activePresetId) {
+        void convertUploadedImageTo2DMosaic(
+          uploadedImage,
+          '2B mozaik moduna geçildi. Her renk kendi baskı tablasında ayrı basılır ve yandan geçmeli kırlangıç kilitlerle birleştirilir.',
+        );
+        return;
+      }
+      const full2D = project3DGridTo2DMosaicGrid(connectedRawGrid, 16);
+      const quantized2D = quantizeGridColors(full2D, maxColors);
+      setActivePresetId(null);
+      setInfoMessage(
+        'Model 2B mozaik moduna dönüştürüldü. Her renk kendi baskı tablasında ayrı basılır ve yandan geçmeli kırlangıç kilitlerle birbirine kilitlenir.',
+      );
+      commitNewGrid(
+        quantized2D,
+        {
+          title: modelMeta.title.includes('(2B)') ? modelMeta.title : `${modelMeta.title} (2B Mozaik)`,
+          description:
+            'Renk bazlı ayrı baskı ve yandan geçmeli kırlangıç kilit montajı için 2B mozaik görünümü.',
+        },
+        { unquantizedSource: full2D },
+      );
+    } else if (target === '3d' && isCurrently2D) {
+      abortInFlightAi();
+      setErrorMessage(null);
+      if (saved3DStateRef.current) {
+        const restored = saved3DStateRef.current;
+        saved3DStateRef.current = null;
+        setActivePresetId(restored.presetId);
+        setInfoMessage('3B figür görünümüne geri dönüldü.');
+        commitNewGrid(restored.grid, restored.meta, {
+          unquantizedSource: restored.unquantized,
+        });
+      } else if (uploadedImage) {
+        void convertUploadedImageTo3DSculpture(uploadedImage);
+      } else {
+        generateLocal3DFromPrompt(promptText.trim() || modelMeta.title);
+      }
+    }
   };
 
   return (
@@ -499,8 +671,10 @@ export default function App() {
               setInfoMessage(null);
             }}
             onGenerateAi={handleGenerateAi}
+            onGenerateLocal3D={handleGenerateLocal3D}
             onCancelGenerate={handleCancelGenerate}
             onConvertLocalImage={handleConvertLocalImage}
+            onSwitchDimension={handleSwitchDimension}
             onSelectPreset={handleSelectPreset}
           />
         )}

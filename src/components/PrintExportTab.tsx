@@ -343,43 +343,47 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 </div>
               </div>
 
-              {model.stats.layerCount > 1 && (
-                <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-[#F0F0EC]">
-                  <div>
-                    <label
-                      htmlFor="print-sidelocks-toggle"
-                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                    >
-                      Yandan Geçmeli Kilit Geometrisi (Mod A · Desteksiz 45° Pahlı)
-                    </label>
-                    <p className="text-[11px] text-[#5C6166] mt-0.5">
-                      {sideLocksEnabled
+              <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-[#F0F0EC]">
+                <div>
+                  <label
+                    htmlFor="print-sidelocks-toggle"
+                    className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                  >
+                    {model.stats.layerCount === 1
+                      ? '2B Yandan Geçmeli Kilit Geometrisi (Mod A · Renk Ayrımlı Birleştirme)'
+                      : 'Yandan Geçmeli Kilit Geometrisi (Mod A · Desteksiz 45° Pahlı)'}
+                  </label>
+                  <p className="text-[11px] text-[#5C6166] mt-0.5">
+                    {sideLocksEnabled
+                      ? model.stats.layerCount === 1
                         ? model.stats.sideLockPairCount > 0
+                          ? `Aktif · Her renk kendi STL tablasında ayrı basılır (ör. önce kırmızı, sonra beyaz) ve ${model.stats.sideLockPairCount} dikey kırlangıç geçme kilidi ile birbirine geçer.`
+                          : 'Aktif · Tek parçalı 2B modelde ek yan kilide gerek yok.'
+                        : model.stats.sideLockPairCount > 0
                           ? `Aktif · ${model.stats.sideLockPairCount} dikey kırlangıç geçme çifti (${model.stats.sideLockedBrickCount} çıkıntı tuğlası) STL dosyalarına işlenir.`
                           : 'Aktif · Bu modelde ekstra yan kilit gerektiren çıkıntı bulunmuyor.'
-                        : 'Kapalı · Tüm parçalar standart düz yan duvarlı olarak üretilir.'}
-                    </p>
-                  </div>
-                  <button
-                    id="print-sidelocks-toggle"
-                    data-testid="print-sidelocks-toggle"
-                    type="button"
-                    role="switch"
-                    aria-checked={sideLocksEnabled}
-                    aria-label="Yandan Geçmeli Kilit Geometrisi"
-                    onClick={() => onSideLocksToggle(!sideLocksEnabled)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                        sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
+                      : 'Kapalı · Tüm parçalar standart düz yan duvarlı olarak üretilir.'}
+                  </p>
                 </div>
-              )}
+                <button
+                  id="print-sidelocks-toggle"
+                  data-testid="print-sidelocks-toggle"
+                  type="button"
+                  role="switch"
+                  aria-checked={sideLocksEnabled}
+                  aria-label="Yandan Geçmeli Kilit Geometrisi"
+                  onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                      sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             {/* Per-Color Plate Grid */}

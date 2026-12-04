@@ -1106,7 +1106,126 @@ export function mergeVoxelsToBricks(
     const depthMap = new Map<string, number>();
 
     if (y === 0) {
-      for (const b of layerBricks) depthMap.set(b.id, 0);
+      if (grid.height === 1 && sideLocksEnabled && layerBricks.length > 1) {
+        // 2D Mosaic Mode (single layer): interlock all adjacent bricks (across & within colors)
+        // with a strictly acyclic DAG of vertical sliding dovetail side-locks so each color can be
+        // 3D-printed separately on its own plate and snapped together into a rigid 2D sheet.
+        const layerMap = layerCellMaps[0];
+        const neighborsOf = (brick: Brick): Array<{ brick: Brick; match: SharedFaceMatch }> => {
+          const seen = new Set<string>([brick.id]);
+          const found: Array<{ brick: Brick; match: SharedFaceMatch }> = [];
+          const consider = (x: number, z: number) => {
+            if (x < 0 || x >= grid.width || z < 0 || z >= grid.depth) return;
+            const other = layerMap[z * grid.width + x];
+            if (!other || seen.has(other.id)) return;
+            seen.add(other.id);
+            const match = findSharedFaceBetweenBricks(brick, other);
+            if (match) found.push({ brick: other, match });
+          };
+          for (let dx = 0; dx < brick.sizeX; dx++) {
+            consider(brick.x + dx, brick.z - 1);
+            consider(brick.x + dx, brick.z + brick.sizeZ);
+          }
+          for (let dz = 0; dz < brick.sizeZ; dz++) {
+            consider(brick.x - 1, brick.z + dz);
+            consider(brick.x + brick.sizeX, brick.z + dz);
+          }
+          return found;
+        };
+
+        const visitOrder = new Map<string, number>();
+        let nextOrder = 0;
+
+        // Pick largest top-left brick as primary anchor in each 2D component
+        const remainingRoots = [...layerBricks].sort((a, b) => {
+          const areaDiff = b.sizeX * b.sizeZ - a.sizeX * a.sizeZ;
+          if (areaDiff !== 0) return areaDiff;
+          return a.z !== b.z ? a.z - b.z : a.x - b.x;
+        });
+
+        for (const root of remainingRoots) {
+          if (visitOrder.has(root.id)) continue;
+          visitOrder.set(root.id, nextOrder++);
+          depthMap.set(root.id, 0);
+          root.assemblyRole = 'grounded';
+
+          const queue: Brick[] = [root];
+          let head = 0;
+          while (head < queue.length) {
+            const current = queue[head++];
+            const adj = neighborsOf(current)
+              .filter((n) => !visitOrder.has(n.brick.id))
+              .sort((a, b) => b.match.coords.length - a.match.coords.length);
+
+            for (const cand of adj) {
+              if (visitOrder.has(cand.brick.id)) continue;
+              const childOrder = nextOrder++;
+              visitOrder.set(cand.brick.id, childOrder);
+
+              // Find all already-placed neighbors of cand.brick (strictly lower visitOrder -> DAG)
+              const placedParents: Array<{ parent: Brick; match: SharedFaceMatch; score: number }> = [];
+              for (const nb of neighborsOf(cand.brick)) {
+                const pOrder = visitOrder.get(nb.brick.id);
+                if (pOrder === undefined || pOrder >= childOrder) continue;
+                const pMatch = findSharedFaceBetweenBricks(nb.brick, cand.brick);
+                if (!pMatch) continue;
+                const pDepth = depthMap.get(nb.brick.id) ?? 0;
+                const crossColorBonus = nb.brick.colorId !== cand.brick.colorId ? 4 : 0;
+                const score = pMatch.coords.length * 10 + crossColorBonus - pDepth * 2;
+                placedParents.push({ parent: nb.brick, match: pMatch, score });
+              }
+
+              placedParents.sort((a, b) => b.score - a.score);
+              if (placedParents.length > 0) {
+                const primary = placedParents[0];
+                const added = attachSideLockPair(primary.parent, cand.brick, primary.match);
+                let maxParentDepth = depthMap.get(primary.parent.id) ?? 0;
+
+                // Reinforce with one perpendicular already-placed neighbor so the 2D sheet cannot flex/hinge
+                const primaryIsX = primary.match.targetDir === 'x-' || primary.match.targetDir === 'x+';
+                for (let pi = 1; pi < placedParents.length; pi++) {
+                  const sec = placedParents[pi];
+                  const secIsX = sec.match.targetDir === 'x-' || sec.match.targetDir === 'x+';
+                  if (secIsX !== primaryIsX) {
+                    const secAdded = attachSideLockPair(sec.parent, cand.brick, sec.match);
+                    if (secAdded > 0) {
+                      maxParentDepth = Math.max(maxParentDepth, depthMap.get(sec.parent.id) ?? 0);
+                      break;
+                    }
+                  }
+                }
+
+                if (added > 0) {
+                  cand.brick.assemblyRole = 'side-locked';
+                }
+                depthMap.set(cand.brick.id, maxParentDepth + 1);
+              } else {
+                depthMap.set(cand.brick.id, 0);
+              }
+              queue.push(cand.brick);
+            }
+          }
+        }
+
+        // Relax topological depth across all slot -> tab edges so every slot brick precedes its tab brick
+        let changed = true;
+        for (let iter = 0; iter < layerBricks.length && changed; iter++) {
+          changed = false;
+          for (const b of layerBricks) {
+            const db = depthMap.get(b.id) ?? 0;
+            for (const lock of b.sideLocks) {
+              if (lock.kind !== 'slot') continue;
+              const partnerDepth = depthMap.get(lock.partnerBrickId) ?? 0;
+              if (partnerDepth <= db) {
+                depthMap.set(lock.partnerBrickId, db + 1);
+                changed = true;
+              }
+            }
+          }
+        }
+      } else {
+        for (const b of layerBricks) depthMap.set(b.id, 0);
+      }
     } else {
       // Initial anchored set: bricks that have vertical support from y - 1
       const anchoredIds = new Set<string>();

@@ -22,7 +22,12 @@ import {
   parseStlBuffer,
 } from '../stlEngine';
 import { generateBomCsv, generatePrintableBookletHtml } from '../exporters';
-import { convertImageDataTo2DMosaicGrid } from '../localImageTo3d';
+import {
+  convertImageDataTo2DMosaicGrid,
+  convertImageDataTo3DSculptureGrid,
+  project3DGridTo2DMosaicGrid,
+} from '../localImageTo3d';
+import { generateLocal3DModelFromPrompt } from '../local3dGenerator';
 import type { ModelRecipe, VoxelGrid } from '../types';
 
 test('PLA palette contains 36-40 realistic colors and nearest color matching works', () => {
@@ -749,5 +754,156 @@ test('buildModelFromGrid with skipConnectivity matches full pipeline on already-
   assert.equal(fast.stats.estimatedGramsPla, full.stats.estimatedGramsPla);
   assert.equal(fast.stats.sideLockPairCount, full.stats.sideLockPairCount);
 });
+
+test('2D mosaic separates every color onto its own Mode A STL plate and interlocks all pieces via acyclic dovetail side-locks', () => {
+  // 2-color flag-like 2D mosaic: left half red, right half white (12x8)
+  const voxels = new Map<string, string>();
+  for (let z = 0; z < 8; z++) {
+    for (let x = 0; x < 12; x++) {
+      voxels.set(voxelKey(x, 0, z), x < 6 ? 'red' : 'white');
+    }
+  }
+  const grid: VoxelGrid = { width: 12, height: 1, depth: 8, voxels };
+  const locked = buildModelFromGrid(
+    grid,
+    { title: 'Kırmızı Beyaz 2B Bayrak', description: '2B kilit testi' },
+    { hollowEnabled: true, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  const unlocked = buildModelFromGrid(
+    grid,
+    { title: 'Kırmızı Beyaz 2B Bayrak', description: '2B kilitsiz testi' },
+    { hollowEnabled: true, sideLocksEnabled: false, pitchMm: 8, toleranceMm: 0.15 },
+  );
+
+  assert.equal(locked.stats.layerCount, 1);
+  assert.equal(unlocked.stats.sideLockPairCount, 0);
+  assert.ok(locked.stats.sideLockPairCount >= locked.bricks.length - 1, 'Every 2D brick after anchor must be side-locked');
+
+  const OPPOSITE: Record<string, string> = { 'x-': 'x+', 'x+': 'x-', 'z-': 'z+', 'z+': 'z-' };
+  const byId = new Map(locked.bricks.map((b) => [b.id, b]));
+  let crossColorPairs = 0;
+
+  for (const brick of locked.bricks) {
+    assert.ok(brick.sideLocks.length > 0, `2D brick ${brick.id} should be connected by at least one side-lock`);
+    for (const lock of brick.sideLocks) {
+      const partner = byId.get(lock.partnerBrickId);
+      assert.ok(partner, `Missing partner ${lock.partnerBrickId}`);
+      const expectedKind = lock.kind === 'slot' ? 'tab' : 'slot';
+      const reciprocal = partner.sideLocks.find(
+        (pl) => pl.partnerBrickId === brick.id && pl.kind === expectedKind && pl.dir === OPPOSITE[lock.dir],
+      );
+      assert.ok(reciprocal, `Lock ${lock.kind} on ${brick.id} missing reciprocal on ${partner.id}`);
+      if (lock.kind === 'slot') {
+        assert.ok(
+          brick.indexInLayer < partner.indexInLayer,
+          `2D slot brick #${brick.indexInLayer} must precede tab brick #${partner.indexInLayer}`,
+        );
+        if (brick.colorId !== partner.colorId) crossColorPairs++;
+      }
+    }
+  }
+  assert.ok(crossColorPairs >= 2, `Expected cross-color red<->white dovetail locks, got ${crossColorPairs}`);
+
+  // Mode A STL plates must separate red and white cleanly and parse with accurate mesh volume
+  const plates = generateColorPlateStls(locked, { pitchMm: 8, toleranceMm: 0.15 });
+  assert.equal(plates.length, 2, 'Red and white must export as 2 separate color plates');
+  const plateColors = new Set(plates.map((p) => p.colorId));
+  assert.ok(plateColors.has('red') && plateColors.has('white'));
+
+  for (const plate of plates) {
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}.stl`);
+    assert.equal(parsed.triangleCount, plate.triangleCount);
+    const relDiff = Math.abs(parsed.volumeCm3 - plate.estimatedVolumeCm3) / plate.estimatedVolumeCm3;
+    assert.ok(
+      relDiff < 0.04,
+      `2D locked plate ${plate.colorId}: analytical ${plate.estimatedVolumeCm3}cm3 vs STL ${parsed.volumeCm3}cm3 (${(relDiff * 100).toFixed(2)}%)`,
+    );
+  }
+});
+
+test('convertImageDataTo3DSculptureGrid generates grounded volumetric 3D brick sculpture from image without AI', () => {
+  // 48x48 opaque image with white studio backdrop and a centered orange character with black eyes
+  const w = 48;
+  const h = 48;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const inSubject = x >= 12 && x < 36 && y >= 8 && y < 42;
+      const isEye = (y >= 16 && y <= 19) && ((x >= 17 && x <= 19) || (x >= 28 && x <= 30));
+      let rgb: [number, number, number] = [250, 250, 248]; // white backdrop
+      if (inSubject) rgb = [240, 120, 30]; // orange body
+      if (isEye) rgb = [20, 20, 22]; // black eyes
+      data[idx] = rgb[0];
+      data[idx + 1] = rgb[1];
+      data[idx + 2] = rgb[2];
+      data[idx + 3] = 255;
+    }
+  }
+
+  const grid3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'chibi', 'balanced', 6);
+  assert.ok(grid3d.height >= 10, `Expected real 3D height >= 10, got ${grid3d.height}`);
+  assert.ok(grid3d.depth >= 4, `Expected real 3D depth >= 4, got ${grid3d.depth}`);
+  assert.ok(grid3d.width >= 8, `Expected width >= 8, got ${grid3d.width}`);
+
+  const built = buildModelFromGrid(
+    grid3d,
+    { title: 'Yerel 3B Test', description: 'Görselden 3B' },
+    { hollowEnabled: true, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  assert.ok(built.stats.layerCount >= 10);
+  assert.ok(built.stats.brickCount >= 20);
+  assert.ok(built.stats.colorCount <= 6);
+});
+
+test('project3DGridTo2DMosaicGrid converts any 3D model into a color-separated side-locked 2D mosaic', () => {
+  const raw3d = rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 6);
+  const mosaic2d = project3DGridTo2DMosaicGrid(raw3d, 6);
+  assert.equal(mosaic2d.height, 1);
+  assert.equal(mosaic2d.width, raw3d.width);
+  assert.equal(mosaic2d.depth, raw3d.height);
+
+  const built2d = buildModelFromGrid(
+    mosaic2d,
+    { title: 'Tavuk 2B', description: '2B projeksiyon' },
+    { hollowEnabled: true, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  assert.equal(built2d.stats.layerCount, 1);
+  assert.ok(built2d.stats.colorCount >= 3);
+  assert.ok(built2d.stats.sideLockPairCount >= built2d.bricks.length - 1);
+});
+
+test('generateLocal3DModelFromPrompt creates valid grounded 3D models offline for matched, extra, and arbitrary Turkish prompts', () => {
+  const prompts = [
+    { prompt: 'mavi kedi', expectColor: 'blue' },
+    { prompt: 'kırmızı yarış arabası', expectColor: 'red' },
+    { prompt: 'sevimli yavru köpek', expectColor: 'tan' },
+    { prompt: 'mor gitar çalan kahraman', expectColor: 'purple' },
+  ];
+
+  for (const tc of prompts) {
+    const recipe = generateLocal3DModelFromPrompt({
+      prompt: tc.prompt,
+      style: 'brickheadz',
+      scale: 'balanced',
+      maxColors: 6,
+    });
+    const model = buildModelFromRecipe(recipe, {
+      hollowEnabled: true,
+      sideLocksEnabled: true,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+      maxColors: 6,
+    });
+    assert.ok(model.stats.layerCount >= 7, `${tc.prompt}: expected multi-layer 3D height, got ${model.stats.layerCount}`);
+    assert.ok(model.stats.depthStuds >= 4, `${tc.prompt}: expected real 3D depth, got ${model.stats.depthStuds}`);
+    assert.ok(model.bricks.length >= 15, `${tc.prompt}: expected >= 15 bricks`);
+    assert.ok(
+      model.bom.some((b) => b.colorId === tc.expectColor),
+      `${tc.prompt}: expected color ${tc.expectColor} in BOM`,
+    );
+  }
+});
+
 
 
