@@ -556,6 +556,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
 
       const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);

@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import JSZip from 'jszip';
 import {
   AlertTriangle,
   Archive,
@@ -40,11 +39,23 @@ function downloadBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+const TURKISH_ASCII_MAP: Record<string, string> = {
+  ğ: 'g',
+  ü: 'u',
+  ş: 's',
+  ı: 'i',
+  ö: 'o',
+  ç: 'c',
+};
+
 function slugify(str: string): string {
   return (
     str
-      .toLowerCase()
-      .replace(/[^a-z0-9ğüşıöç]+/gi, '-')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/[ğüşıöç]/g, (ch) => TURKISH_ASCII_MAP[ch] ?? ch)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'brick-kitchen-model'
   );
 }
@@ -91,6 +102,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     setStatusNotice(null);
     setErrorNotice(null);
     try {
+      // Yield a tick so the loading spinner paints before CPU-intensive STL generation
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      const { default: JSZip } = await import('jszip');
       const platesWithBuffers = generateColorPlateStls(model, {
         pitchMm,
         toleranceMm,
@@ -140,7 +154,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-[#F7F7F5]">
+    <main className="h-full overflow-y-auto bg-[#F7F7F5]">
       <div className="max-w-6xl mx-auto px-5 py-7 space-y-6">
         {/* Page Header + Mode Switcher */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E4E4DF] pb-5">
@@ -572,6 +586,6 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 };

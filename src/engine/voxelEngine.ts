@@ -17,8 +17,9 @@ export function voxelKey(x: number, y: number, z: number): string {
 }
 
 export function parseVoxelKey(key: string): [number, number, number] {
-  const parts = key.split(',');
-  return [Number(parts[0]), Number(parts[1]), Number(parts[2])];
+  const c1 = key.indexOf(',');
+  const c2 = key.indexOf(',', c1 + 1);
+  return [Number(key.slice(0, c1)), Number(key.slice(c1 + 1, c2)), Number(key.slice(c2 + 1))];
 }
 
 export function cloneVoxelGrid(grid: VoxelGrid): VoxelGrid {
@@ -56,9 +57,15 @@ export function normalizeVoxelGrid(voxels: Map<string, string>): VoxelGrid {
   }
 
   const shifted = new Map<string, string>();
+  const needsShift = minX !== 0 || minY !== 0 || minZ !== 0;
   for (const [key, colorId] of voxels.entries()) {
-    const [x, y, z] = parseVoxelKey(key);
-    shifted.set(voxelKey(x - minX, y - minY, z - minZ), isValidColorId(colorId) ? colorId : 'light_gray');
+    const validColor = isValidColorId(colorId) ? colorId : 'light_gray';
+    if (!needsShift) {
+      shifted.set(key, validColor);
+    } else {
+      const [x, y, z] = parseVoxelKey(key);
+      shifted.set(voxelKey(x - minX, y - minY, z - minZ), validColor);
+    }
   }
 
   return {
@@ -78,23 +85,36 @@ export function rasterizeRecipe(recipe: ModelRecipe, maxColors = 8): VoxelGrid {
   // Clamp coordinates to safe bounds (max 32 per axis)
   const clampCoord = (n: number) => Math.max(-4, Math.min(30, Math.round(n)));
 
-  for (const part of recipe.parts) {
-    const x0 = clampCoord(Math.min(part.x0, part.x1));
-    const x1 = clampCoord(Math.max(part.x0, part.x1));
-    const y0 = clampCoord(Math.min(part.y0, part.y1));
-    const y1 = clampCoord(Math.max(part.y0, part.y1));
-    const z0 = clampCoord(Math.min(part.z0, part.z1));
-    const z1 = clampCoord(Math.max(part.z0, part.z1));
-    const colorId = isValidColorId(part.colorId) ? part.colorId : 'light_gray';
+  if (Array.isArray(recipe.parts)) {
+    for (const part of recipe.parts) {
+      if (
+        !part ||
+        !Number.isFinite(part.x0) ||
+        !Number.isFinite(part.x1) ||
+        !Number.isFinite(part.y0) ||
+        !Number.isFinite(part.y1) ||
+        !Number.isFinite(part.z0) ||
+        !Number.isFinite(part.z1)
+      ) {
+        continue;
+      }
+      const x0 = clampCoord(Math.min(part.x0, part.x1));
+      const x1 = clampCoord(Math.max(part.x0, part.x1));
+      const y0 = clampCoord(Math.min(part.y0, part.y1));
+      const y1 = clampCoord(Math.max(part.y0, part.y1));
+      const z0 = clampCoord(Math.min(part.z0, part.z1));
+      const z1 = clampCoord(Math.max(part.z0, part.z1));
+      const colorId = isValidColorId(part.colorId) ? part.colorId : 'light_gray';
 
-    for (let x = x0; x <= x1; x++) {
-      for (let y = y0; y <= y1; y++) {
-        for (let z = z0; z <= z1; z++) {
-          const key = voxelKey(x, y, z);
-          if (part.operation === 'carve') {
-            raw.delete(key);
-          } else {
-            raw.set(key, colorId);
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) {
+          for (let z = z0; z <= z1; z++) {
+            const key = voxelKey(x, y, z);
+            if (part.operation === 'carve') {
+              raw.delete(key);
+            } else {
+              raw.set(key, colorId);
+            }
           }
         }
       }
@@ -103,6 +123,9 @@ export function rasterizeRecipe(recipe: ModelRecipe, maxColors = 8): VoxelGrid {
 
   if (Array.isArray(recipe.details)) {
     for (const d of recipe.details) {
+      if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.z)) {
+        continue;
+      }
       const x = clampCoord(d.x);
       const y = clampCoord(d.y);
       const z = clampCoord(d.z);
@@ -123,6 +146,93 @@ const NEIGHBORS_6: ReadonlyArray<[number, number, number]> = [
   [0, 0, 1],
   [0, 0, -1],
 ];
+
+/**
+ * Fast zero-string-allocation 6-connected component counter over flat per-layer occupancy masks.
+ */
+function countComponentsFromLayerOcc(
+  occByLayer: Uint8Array[],
+  width: number,
+  height: number,
+  depth: number,
+): number {
+  const layerSize = width * depth;
+  const totalCells = layerSize * height;
+  if (totalCells <= 0) return 0;
+
+  const visited = new Uint8Array(totalCells);
+  const queue = new Int32Array(totalCells);
+  let compCount = 0;
+
+  for (let y = 0; y < height; y++) {
+    const layerOcc = occByLayer[y];
+    const yBase = y * layerSize;
+    for (let xz = 0; xz < layerSize; xz++) {
+      if (!layerOcc[xz]) continue;
+      const start = yBase + xz;
+      if (visited[start]) continue;
+
+      compCount++;
+      visited[start] = 1;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+
+      while (head < tail) {
+        const curr = queue[head++];
+        const cy = (curr / layerSize) | 0;
+        const rem = curr - cy * layerSize;
+        const cz = (rem / width) | 0;
+        const cx = rem - cz * width;
+
+        if (cx + 1 < width) {
+          const n = curr + 1;
+          if (!visited[n] && occByLayer[cy][rem + 1]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+        if (cx > 0) {
+          const n = curr - 1;
+          if (!visited[n] && occByLayer[cy][rem - 1]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+        if (cz + 1 < depth) {
+          const n = curr + width;
+          if (!visited[n] && occByLayer[cy][rem + width]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+        if (cz > 0) {
+          const n = curr - width;
+          if (!visited[n] && occByLayer[cy][rem - width]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+        if (cy + 1 < height) {
+          const n = curr + layerSize;
+          if (!visited[n] && occByLayer[cy + 1][rem]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+        if (cy > 0) {
+          const n = curr - layerSize;
+          if (!visited[n] && occByLayer[cy - 1][rem]) {
+            visited[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+    }
+  }
+
+  return compCount;
+}
 
 function findConnectedComponents(voxels: Map<string, string>): string[][] {
   const visited = new Set<string>();
@@ -159,10 +269,26 @@ function findConnectedComponents(voxels: Map<string, string>): string[][] {
  */
 export function ensureConnectivityAndGrounding(inputGrid: VoxelGrid): VoxelGrid {
   const normalized = normalizeVoxelGrid(inputGrid.voxels);
-  if (normalized.voxels.size === 0) return normalized;
+  if (normalized.voxels.size <= 1) return normalized;
+
+  const { width, height, depth } = normalized;
+  const layerSize = width * depth;
+  const totalCells = layerSize * height;
+  if (totalCells > 0 && totalCells <= 1_000_000) {
+    const occByLayer: Uint8Array[] = Array.from({ length: height }, () => new Uint8Array(layerSize));
+    for (const key of normalized.voxels.keys()) {
+      const [x, y, z] = parseVoxelKey(key);
+      if (x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth) {
+        occByLayer[y][z * width + x] = 1;
+      }
+    }
+    if (countComponentsFromLayerOcc(occByLayer, width, height, depth) <= 1) {
+      return normalized;
+    }
+  }
 
   const voxels = new Map(normalized.voxels);
-  let components = findConnectedComponents(voxels);
+  const components = findConnectedComponents(voxels);
 
   if (components.length <= 1) {
     return normalized;
@@ -307,57 +433,59 @@ export function formatBrickType(sizeX: number, sizeZ: number): string {
   return `${a}x${b}`;
 }
 
-function buildLayerOccupancyMask(
-  voxels: Map<string, string>,
-  y: number,
-  width: number,
-  depth: number,
-): Uint8Array {
-  const mask = new Uint8Array(width * depth);
-  if (y < 0) return mask;
-  for (let z = 0; z < depth; z++) {
-    const rowOffset = z * width;
-    for (let x = 0; x < width; x++) {
-      if (voxels.has(voxelKey(x, y, z))) {
-        mask[rowOffset + x] = 1;
-      }
-    }
-  }
-  return mask;
+interface FlatLayerGrid {
+  colorsByLayer: Array<Array<string | undefined>>;
+  occByLayer: Uint8Array[];
+  counts: Int32Array;
 }
 
-function mergeLayerVoxels(
+function buildFlatLayerGrid(
   voxels: Map<string, string>,
+  width: number,
+  height: number,
+  depth: number,
+): FlatLayerGrid {
+  const cellCount = width * depth;
+  const colorsByLayer: Array<Array<string | undefined>> = Array.from(
+    { length: height },
+    () => new Array<string | undefined>(cellCount),
+  );
+  const occByLayer: Uint8Array[] = Array.from({ length: height }, () => new Uint8Array(cellCount));
+  const counts = new Int32Array(height);
+
+  for (const [key, colorId] of voxels.entries()) {
+    const [x, y, z] = parseVoxelKey(key);
+    if (x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= depth) continue;
+    const idx = z * width + x;
+    colorsByLayer[y][idx] = colorId;
+    occByLayer[y][idx] = 1;
+    counts[y]++;
+  }
+
+  return { colorsByLayer, occByLayer, counts };
+}
+
+function mergeLayerFromFlat(
+  layerColors: Array<string | undefined>,
+  remaining: number,
   y: number,
   width: number,
   depth: number,
   belowOccupied: Uint8Array | null = null,
 ): Brick[] {
   const cellCount = width * depth;
-  if (cellCount <= 0) return [];
+  if (cellCount <= 0 || remaining <= 0) return [];
 
-  // Flatten this single Y layer once to eliminate ~100k+ inner-loop string allocations
-  const layerColors = new Array<string | undefined>(cellCount);
-  let remaining = 0;
-  let hasUnsupported = false;
-  let hasSupported = false;
-  for (let z = 0; z < depth; z++) {
-    const rowOffset = z * width;
-    for (let x = 0; x < width; x++) {
-      const colorId = voxels.get(voxelKey(x, y, z));
-      if (colorId) {
-        const idx = rowOffset + x;
-        layerColors[idx] = colorId;
-        remaining++;
-        if (belowOccupied) {
-          if (belowOccupied[idx]) hasSupported = true;
-          else hasUnsupported = true;
-        }
+  let totalSupported = 0;
+  let totalUnsupported = 0;
+  if (belowOccupied) {
+    for (let idx = 0; idx < cellCount; idx++) {
+      if (layerColors[idx]) {
+        if (belowOccupied[idx]) totalSupported++;
+        else totalUnsupported++;
       }
     }
   }
-
-  if (remaining === 0) return [];
 
   const shapes = y % 2 === 0 ? EVEN_LAYER_SHAPES : ODD_LAYER_SHAPES;
 
@@ -365,6 +493,7 @@ function mergeLayerVoxels(
     const assigned = new Uint8Array(cellCount);
     const layerBricks: Brick[] = [];
     let rem = remaining;
+    let unsupRem = totalUnsupported;
 
     const commitBrick = (x: number, z: number, sx: number, sz: number, colorId: string) => {
       let supportedCells = 0;
@@ -378,8 +507,11 @@ function mergeLayerVoxels(
           }
         }
       }
-      rem -= sx * sz;
       const area = sx * sz;
+      rem -= area;
+      if (belowOccupied) {
+        unsupRem -= area - supportedCells;
+      }
       const hasVerticalSupport = y === 0 || !belowOccupied || supportedCells > 0;
       const assemblyRole: BrickAssemblyRole =
         y === 0
@@ -408,7 +540,7 @@ function mergeLayerVoxels(
     };
 
     if (useCantileverPass && belowOccupied) {
-      while (rem > 0) {
+      while (rem > 0 && unsupRem > 0) {
         let bestScore = -1;
         let best: { x: number; z: number; sx: number; sz: number; colorId: string } | null = null;
 
@@ -501,7 +633,7 @@ function mergeLayerVoxels(
 
   // Standard greedy interlocking merge first; only engage cantilever pass when it strictly reduces unsupported bricks!
   const standardBricks = runMerge(false);
-  if (!(y > 0 && belowOccupied && hasSupported && hasUnsupported)) {
+  if (!(y > 0 && belowOccupied && totalSupported > 0 && totalUnsupported > 0)) {
     return standardBricks;
   }
 
@@ -548,33 +680,70 @@ export function hollowVoxels(
   const { voxels, width, height, depth } = grid;
   if (voxels.size < 16 || height <= 1) return cloneVoxelGrid(grid);
 
+  const cellCount = width * depth;
+  const solidFlat = buildFlatLayerGrid(voxels, width, height, depth);
   const byLayerSolid = Array.from({ length: height }, () => new Map<string, string>());
   const byLayerShell = Array.from({ length: height }, () => new Map<string, string>());
+  const shellColorsByLayer: Array<Array<string | undefined>> = Array.from(
+    { length: height },
+    () => new Array<string | undefined>(cellCount),
+  );
+  const shellOccByLayer: Uint8Array[] = Array.from({ length: height }, () => new Uint8Array(cellCount));
+  const shellCounts = new Int32Array(height);
 
   for (const [key, colorId] of voxels.entries()) {
     const [x, y, z] = parseVoxelKey(key);
-    if (y < 0 || y >= height) continue;
+    if (x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= depth) continue;
+    const idx = z * width + x;
     byLayerSolid[y].set(key, colorId);
 
-    if (y === 0) {
-      byLayerShell[y].set(key, colorId);
-      continue;
-    }
-
-    let isExposed = false;
-    for (const [dx, dy, dz] of NEIGHBORS_6) {
-      if (!voxels.has(voxelKey(x + dx, y + dy, z + dz))) {
+    let isExposed = y === 0;
+    if (!isExposed) {
+      if (
+        x === 0 ||
+        x === width - 1 ||
+        z === 0 ||
+        z === depth - 1 ||
+        y === height - 1 ||
+        !solidFlat.occByLayer[y][idx - 1] ||
+        !solidFlat.occByLayer[y][idx + 1] ||
+        !solidFlat.occByLayer[y][idx - width] ||
+        !solidFlat.occByLayer[y][idx + width] ||
+        !solidFlat.occByLayer[y - 1][idx] ||
+        !solidFlat.occByLayer[y + 1][idx]
+      ) {
         isExposed = true;
-        break;
       }
     }
     if (isExposed) {
       byLayerShell[y].set(key, colorId);
+      shellColorsByLayer[y][idx] = colorId;
+      shellOccByLayer[y][idx] = 1;
+      shellCounts[y]++;
     }
   }
 
-  const solidLayerBrickCounts = new Array<number>(height).fill(0);
+  const solidLayerBrickCounts = new Int32Array(height).fill(-1);
+  const getSolidBrickCount = (y: number): number => {
+    if (solidLayerBrickCounts[y] >= 0) return solidLayerBrickCounts[y];
+    const belowMask = y > 0 ? solidFlat.occByLayer[y - 1] : null;
+    const bricks = mergeLayerFromFlat(
+      solidFlat.colorsByLayer[y],
+      solidFlat.counts[y],
+      y,
+      width,
+      depth,
+      belowMask,
+    );
+    solidLayerBrickCounts[y] = bricks.length;
+    return bricks.length;
+  };
+
   const kept = new Map<string, string>();
+  const keptColorsByLayer: Array<Array<string | undefined>> = new Array(height);
+  const keptOccByLayer: Uint8Array[] = new Array(height);
+  const keptCounts = new Int32Array(height);
+  const layerModified = new Uint8Array(height);
 
   const sumLayerPla = (bricks: Brick[]): number => {
     let g = 0;
@@ -587,19 +756,41 @@ export function hollowVoxels(
   for (let y = 0; y < height; y++) {
     const solidMap = byLayerSolid[y];
     const shellMap = byLayerShell[y];
-    if (solidMap.size === 0) continue;
-
-    const solidBelowMask = y > 0 ? buildLayerOccupancyMask(voxels, y - 1, width, depth) : null;
-    const solidBricks = mergeLayerVoxels(solidMap, y, width, depth, solidBelowMask);
-    solidLayerBrickCounts[y] = solidBricks.length;
-
-    if (shellMap.size === solidMap.size) {
-      for (const [k, c] of solidMap.entries()) kept.set(k, c);
+    if (solidMap.size === 0) {
+      keptColorsByLayer[y] = solidFlat.colorsByLayer[y];
+      keptOccByLayer[y] = solidFlat.occByLayer[y];
+      keptCounts[y] = 0;
       continue;
     }
 
-    const keptBelowMask = y > 0 ? buildLayerOccupancyMask(kept, y - 1, width, depth) : null;
-    const shellBricks = mergeLayerVoxels(shellMap, y, width, depth, keptBelowMask);
+    if (shellMap.size === solidMap.size) {
+      for (const [k, c] of solidMap.entries()) kept.set(k, c);
+      keptColorsByLayer[y] = solidFlat.colorsByLayer[y];
+      keptOccByLayer[y] = solidFlat.occByLayer[y];
+      keptCounts[y] = solidFlat.counts[y];
+      continue;
+    }
+
+    const solidBelowMask = y > 0 ? solidFlat.occByLayer[y - 1] : null;
+    const solidBricks = mergeLayerFromFlat(
+      solidFlat.colorsByLayer[y],
+      solidFlat.counts[y],
+      y,
+      width,
+      depth,
+      solidBelowMask,
+    );
+    solidLayerBrickCounts[y] = solidBricks.length;
+
+    const keptBelowMask = y > 0 ? keptOccByLayer[y - 1] : null;
+    const shellBricks = mergeLayerFromFlat(
+      shellColorsByLayer[y],
+      shellCounts[y],
+      y,
+      width,
+      depth,
+      keptBelowMask,
+    );
 
     const solidPla = sumLayerPla(solidBricks);
     const shellPla = sumLayerPla(shellBricks);
@@ -607,8 +798,15 @@ export function hollowVoxels(
     // Only hollow this layer if it does NOT increase brick count AND strictly saves PLA
     if (shellBricks.length <= solidBricks.length && shellPla < solidPla) {
       for (const [k, c] of shellMap.entries()) kept.set(k, c);
+      keptColorsByLayer[y] = shellColorsByLayer[y];
+      keptOccByLayer[y] = shellOccByLayer[y];
+      keptCounts[y] = shellCounts[y];
+      layerModified[y] = 1;
     } else {
       for (const [k, c] of solidMap.entries()) kept.set(k, c);
+      keptColorsByLayer[y] = solidFlat.colorsByLayer[y];
+      keptOccByLayer[y] = solidFlat.occByLayer[y];
+      keptCounts[y] = solidFlat.counts[y];
     }
   }
 
@@ -619,9 +817,11 @@ export function hollowVoxels(
 
   // Verify 6-connectivity: if any stepped-in shell section became disconnected from the main grounded body,
   // restore the shortest path of original raw voxels connecting it back.
-  const rawCompCount = findConnectedComponents(voxels).length;
-  const keptComps = findConnectedComponents(kept);
-  if (keptComps.length > rawCompCount) {
+  const keptCompCount = countComponentsFromLayerOcc(keptOccByLayer, width, height, depth);
+  const rawCompCount =
+    keptCompCount <= 1 ? 1 : countComponentsFromLayerOcc(solidFlat.occByLayer, width, height, depth);
+  if (keptCompCount > rawCompCount) {
+    const keptComps = findConnectedComponents(kept);
     keptComps.sort((a, b) => {
       const aGrounded = a.some((k) => parseVoxelKey(k)[1] === 0) ? 1 : 0;
       const bGrounded = b.some((k) => parseVoxelKey(k)[1] === 0) ? 1 : 0;
@@ -660,7 +860,18 @@ export function hollowVoxels(
         let cur: string | null = hit;
         while (cur) {
           if (!kept.has(cur)) {
-            kept.set(cur, voxels.get(cur)!);
+            const col = voxels.get(cur)!;
+            kept.set(cur, col);
+            const [rx, ry, rz] = parseVoxelKey(cur);
+            if (rx >= 0 && rx < width && ry >= 0 && ry < height && rz >= 0 && rz < depth) {
+              const idx = rz * width + rx;
+              keptColorsByLayer[ry][idx] = col;
+              if (!keptOccByLayer[ry][idx]) {
+                keptOccByLayer[ry][idx] = 1;
+                keptCounts[ry]++;
+              }
+              layerModified[ry] = 1;
+            }
           }
           mainSet.add(cur);
           cur = parent.get(cur) ?? null;
@@ -670,22 +881,42 @@ export function hollowVoxels(
     }
   }
 
+  const restoreLayerToSolid = (y: number) => {
+    for (const [k, c] of byLayerSolid[y].entries()) {
+      kept.set(k, c);
+    }
+    keptColorsByLayer[y] = solidFlat.colorsByLayer[y];
+    keptOccByLayer[y] = solidFlat.occByLayer[y];
+    keptCounts[y] = solidFlat.counts[y];
+    layerModified[y] = 0;
+  };
+
   // Final economy guard: if hollowing a layer (or removing support under an upper cap layer)
   // caused any layer to require more bricks than the solid baseline, revert that layer (or y-1) to solid.
   for (let y = 0; y < height; y++) {
     if (byLayerSolid[y].size === 0) continue;
-    const belowMask = y > 0 ? buildLayerOccupancyMask(kept, y - 1, width, depth) : null;
-    const currentCount = mergeLayerVoxels(kept, y, width, depth, belowMask).length;
-    if (currentCount > solidLayerBrickCounts[y]) {
-      for (const [k, c] of byLayerSolid[y].entries()) {
-        kept.set(k, c);
-      }
-      if (y > 0) {
-        const recheckMask = buildLayerOccupancyMask(kept, y - 1, width, depth);
-        if (mergeLayerVoxels(kept, y, width, depth, recheckMask).length > solidLayerBrickCounts[y]) {
-          for (const [k, c] of byLayerSolid[y - 1].entries()) {
-            kept.set(k, c);
-          }
+    // Skip re-merge when neither this layer nor the supporting layer below was modified
+    if (!layerModified[y] && (y === 0 || !layerModified[y - 1])) continue;
+
+    const solidCount = getSolidBrickCount(y);
+    const belowMask = y > 0 ? keptOccByLayer[y - 1] : null;
+    const currentCount = mergeLayerFromFlat(
+      keptColorsByLayer[y],
+      keptCounts[y],
+      y,
+      width,
+      depth,
+      belowMask,
+    ).length;
+    if (currentCount > solidCount) {
+      restoreLayerToSolid(y);
+      if (y > 0 && layerModified[y - 1]) {
+        const recheckMask = keptOccByLayer[y - 1];
+        if (
+          mergeLayerFromFlat(keptColorsByLayer[y], keptCounts[y], y, width, depth, recheckMask)
+            .length > solidCount
+        ) {
+          restoreLayerToSolid(y - 1);
         }
       }
     }
@@ -812,11 +1043,19 @@ export function mergeVoxelsToBricks(
   const layers: Brick[][] = [];
   const allBricks: Brick[] = [];
 
+  const flat = buildFlatLayerGrid(grid.voxels, grid.width, grid.height, grid.depth);
+
   // Pre-build raw layers first
   for (let y = 0; y < grid.height; y++) {
-    const belowMask =
-      y > 0 ? buildLayerOccupancyMask(grid.voxels, y - 1, grid.width, grid.depth) : null;
-    const layerBricks = mergeLayerVoxels(grid.voxels, y, grid.width, grid.depth, belowMask);
+    const belowMask = y > 0 ? flat.occByLayer[y - 1] : null;
+    const layerBricks = mergeLayerFromFlat(
+      flat.colorsByLayer[y],
+      flat.counts[y],
+      y,
+      grid.width,
+      grid.depth,
+      belowMask,
+    );
     layers.push(layerBricks);
   }
 
@@ -1038,15 +1277,47 @@ export function mergeVoxelsToBricks(
  * Detects overhang cells (voxels at y > 0 with empty space directly below) for Mode B monolithic printing.
  */
 export function detectOverhangs(grid: VoxelGrid): OverhangCell[] {
+  const { width, height, depth, voxels } = grid;
   const overhangs: OverhangCell[] = [];
-  for (const key of grid.voxels.keys()) {
+  if (height <= 1 || voxels.size === 0) return overhangs;
+
+  const layerSize = width * depth;
+  const totalCells = layerSize * height;
+  if (totalCells > 0 && totalCells <= 1_000_000) {
+    const occ = new Uint8Array(totalCells);
+    const coords: Array<[number, number, number]> = [];
+    for (const key of voxels.keys()) {
+      const c = parseVoxelKey(key);
+      const [x, y, z] = c;
+      if (x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth) {
+        occ[y * layerSize + z * width + x] = 1;
+        if (y > 0) coords.push(c);
+      }
+    }
+    for (const [x, y, z] of coords) {
+      const xz = z * width + x;
+      if (!occ[(y - 1) * layerSize + xz]) {
+        let supportBottomY = 0;
+        for (let sy = y - 2; sy >= 0; sy--) {
+          if (occ[sy * layerSize + xz]) {
+            supportBottomY = sy + 1;
+            break;
+          }
+        }
+        overhangs.push({ x, y, z, supportBottomY });
+      }
+    }
+    return overhangs;
+  }
+
+  for (const key of voxels.keys()) {
     const [x, y, z] = parseVoxelKey(key);
     if (y === 0) continue;
-    if (!grid.voxels.has(voxelKey(x, y - 1, z))) {
+    if (!voxels.has(voxelKey(x, y - 1, z))) {
       // Find lowest solid surface or build plate y = 0 directly below
       let supportBottomY = 0;
       for (let sy = y - 2; sy >= 0; sy--) {
-        if (grid.voxels.has(voxelKey(x, sy, z))) {
+        if (voxels.has(voxelKey(x, sy, z))) {
           supportBottomY = sy + 1;
           break;
         }

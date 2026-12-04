@@ -409,7 +409,9 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     </label>
                     <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
                       {hollowEnabled
-                        ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
+                        ? hollowSavingsPct > 0
+                          ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
+                          : 'İnce kabuk olduğu için ek iç boşaltma gerekmedi'
                         : 'Dolu gövde aktif (daha fazla filament harcar)'}
                     </p>
                   </div>

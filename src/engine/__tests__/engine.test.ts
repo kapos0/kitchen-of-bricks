@@ -673,3 +673,81 @@ test('Mode A dovetail STL adds printable lock geometry and reconciles signed-tet
   }
 });
 
+test('rasterizeRecipe ignores malformed non-finite part and detail coordinates cleanly', () => {
+  const recipe: ModelRecipe = {
+    title: 'Bozuk Tarif Testi',
+    description: 'NaN koruma testi',
+    style: 'minecraft',
+    scale: 'compact',
+    parts: [
+      { x0: 0, x1: 2, y0: 0, y1: 1, z0: 0, z1: 2, colorId: 'red', operation: 'add' },
+      { x0: Number.NaN, x1: 4, y0: 0, y1: 2, z0: 0, z1: 2, colorId: 'blue', operation: 'add' },
+      { x0: 0, x1: Number.POSITIVE_INFINITY, y0: 0, y1: 1, z0: 0, z1: 1, colorId: 'green', operation: 'add' },
+    ],
+    details: [
+      { x: 1, y: 1, z: 2, colorId: 'black' },
+      { x: Number.NaN, y: 1, z: 2, colorId: 'yellow' },
+    ],
+  };
+
+  const grid = rasterizeRecipe(recipe, 6);
+  assert.equal(grid.width, 3);
+  assert.equal(grid.height, 2);
+  assert.equal(grid.depth, 3);
+  assert.equal(grid.voxels.size, 18);
+  assert.equal(grid.voxels.get(voxelKey(1, 1, 2)), 'black');
+  for (const key of grid.voxels.keys()) {
+    assert.equal(key.includes('NaN'), false, `Unexpected NaN key: ${key}`);
+  }
+});
+
+test('parseStlBuffer parses valid ASCII STL cube with accurate bounding box and volume', () => {
+  // 10mm x 10mm x 10mm cube (12 triangles, 1.0 cm³)
+  const tris: Array<[[number, number, number], [number, number, number], [number, number, number]]> = [
+    [[0, 0, 10], [10, 0, 10], [10, 10, 10]],
+    [[0, 0, 10], [10, 10, 10], [0, 10, 10]],
+    [[0, 10, 0], [10, 10, 0], [10, 0, 0]],
+    [[0, 10, 0], [10, 0, 0], [0, 0, 0]],
+    [[0, 0, 0], [10, 0, 0], [10, 0, 10]],
+    [[0, 0, 0], [10, 0, 10], [0, 0, 10]],
+    [[10, 10, 0], [0, 10, 0], [0, 10, 10]],
+    [[10, 10, 0], [0, 10, 10], [10, 10, 10]],
+    [[0, 10, 0], [0, 0, 0], [0, 0, 10]],
+    [[0, 10, 0], [0, 0, 10], [0, 10, 10]],
+    [[10, 0, 0], [10, 10, 0], [10, 10, 10]],
+    [[10, 0, 0], [10, 10, 10], [10, 0, 10]],
+  ];
+  const ascii = [
+    'solid cube',
+    ...tris.map(
+      ([a, b, c]) =>
+        `facet normal 0 0 0\n  outer loop\n    vertex ${a.join(' ')}\n    vertex ${b.join(' ')}\n    vertex ${c.join(' ')}\n  endloop\nendfacet`,
+    ),
+    'endsolid cube',
+  ].join('\n');
+
+  const bytes = new TextEncoder().encode(ascii);
+  const parsed = parseStlBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), 'cube.stl');
+  assert.equal(parsed.triangleCount, 12);
+  assert.equal(parsed.sizeXMm, 10);
+  assert.equal(parsed.sizeYMm, 10);
+  assert.equal(parsed.sizeZMm, 10);
+  assert.ok(Math.abs(parsed.volumeCm3 - 1.0) < 0.01, `Expected 1.0 cm3, got ${parsed.volumeCm3}`);
+});
+
+test('buildModelFromGrid with skipConnectivity matches full pipeline on already-connected grids', () => {
+  const raw = rasterizeRecipe(PRESET_TEMPLATES[2].recipe, 6);
+  const connected = ensureConnectivityAndGrounding(raw);
+  const full = buildModelFromGrid(raw, { title: 'Test', description: 'Desc' }, { hollowEnabled: true, sideLocksEnabled: true });
+  const fast = buildModelFromGrid(
+    connected,
+    { title: 'Test', description: 'Desc' },
+    { hollowEnabled: true, sideLocksEnabled: true, skipConnectivity: true },
+  );
+  assert.equal(fast.stats.brickCount, full.stats.brickCount);
+  assert.equal(fast.stats.voxelCount, full.stats.voxelCount);
+  assert.equal(fast.stats.estimatedGramsPla, full.stats.estimatedGramsPla);
+  assert.equal(fast.stats.sideLockPairCount, full.stats.sideLockPairCount);
+});
+
+

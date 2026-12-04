@@ -18,6 +18,23 @@ import type {
   StlExportOptions,
 } from './types';
 
+const CIRCLE_TRIG_CACHE = new Map<number, { cos: Float64Array; sin: Float64Array }>();
+
+function getCircleTrig(segments: number): { cos: Float64Array; sin: Float64Array } {
+  let cached = CIRCLE_TRIG_CACHE.get(segments);
+  if (cached) return cached;
+  const cos = new Float64Array(segments + 1);
+  const sin = new Float64Array(segments + 1);
+  for (let i = 0; i <= segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    cos[i] = Math.cos(a);
+    sin[i] = Math.sin(a);
+  }
+  cached = { cos, sin };
+  CIRCLE_TRIG_CACHE.set(segments, cached);
+  return cached;
+}
+
 class MeshBuilder {
   private coords: Float32Array;
   private floatCount = 0;
@@ -148,13 +165,13 @@ class MeshBuilder {
     segments = 12,
   ) {
     if (z1 <= z0) return;
+    const { cos, sin } = getCircleTrig(segments);
+    this.ensureCapacity(segments * 36);
     for (let i = 0; i < segments; i++) {
-      const a0 = (i / segments) * Math.PI * 2;
-      const a1 = ((i + 1) / segments) * Math.PI * 2;
-      const c0 = Math.cos(a0);
-      const s0 = Math.sin(a0);
-      const c1 = Math.cos(a1);
-      const s1 = Math.sin(a1);
+      const c0 = cos[i];
+      const s0 = sin[i];
+      const c1 = cos[i + 1];
+      const s1 = sin[i + 1];
 
       const bx0 = cx + c0 * radiusBottom;
       const by0 = cy + s0 * radiusBottom;
@@ -839,16 +856,38 @@ export function generateMonolithicStl(
   const studRadius = (pitch * 0.6) / 2;
   const studHeight = pitch * 0.2125;
 
-  const builder = new MeshBuilder();
   // Use rawGrid for monolithic solid interior or finalGrid if hollowed; monolithic uses rawGrid outer shell
   // so it prints cleanly as one solid slicer-infilled statue!
   const grid = model.rawGrid;
-  const { voxels } = grid;
+  const { width, height, depth, voxels } = grid;
+  const builder = new MeshBuilder(Math.max(256, voxels.size * 18));
 
-  // Note: 3D printer STL coordinate space is Z-up:
-  // voxel x -> STL X, voxel z -> STL Y, voxel y -> STL Z
-  for (const key of voxels.keys()) {
-    const [vx, vy, vz] = parseVoxelKey(key);
+  const layerSize = width * depth;
+  const totalCells = layerSize * height;
+  const useFlat = totalCells > 0 && totalCells <= 1_000_000;
+  let occ: Uint8Array | null = null;
+  const parsedCoords: Array<[number, number, number]> = [];
+  if (useFlat) {
+    occ = new Uint8Array(totalCells);
+    for (const key of voxels.keys()) {
+      const c = parseVoxelKey(key);
+      const [vx, vy, vz] = c;
+      if (vx >= 0 && vx < width && vy >= 0 && vy < height && vz >= 0 && vz < depth) {
+        occ[vy * layerSize + vz * width + vx] = 1;
+        parsedCoords.push(c);
+      }
+    }
+  }
+
+  const hasNeighbor = (vx: number, vy: number, vz: number): boolean => {
+    if (occ) {
+      if (vx < 0 || vx >= width || vy < 0 || vy >= height || vz < 0 || vz >= depth) return false;
+      return occ[vy * layerSize + vz * width + vx] === 1;
+    }
+    return voxels.has(voxelKey(vx, vy, vz));
+  };
+
+  const emitVoxelShell = (vx: number, vy: number, vz: number) => {
     const x0 = vx * pitch;
     const x1 = x0 + pitch;
     const y0 = vz * pitch;
@@ -858,30 +897,43 @@ export function generateMonolithicStl(
 
     // Emit only exposed outer faces (clean culled shell!)
     // Top (+Z / vy+1)
-    if (!voxels.has(voxelKey(vx, vy + 1, vz))) {
-      builder.pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+    if (!hasNeighbor(vx, vy + 1, vz)) {
+      builder.pushQuadCoords(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);
       // Exposed top stud
       builder.addCylinder(x0 + pitch * 0.5, y0 + pitch * 0.5, z1, z1 + studHeight, studRadius, studRadius, 12);
     }
     // Bottom (-Z / vy-1)
-    if (!voxels.has(voxelKey(vx, vy - 1, vz))) {
-      builder.pushQuad([x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]);
+    if (!hasNeighbor(vx, vy - 1, vz)) {
+      builder.pushQuadCoords(x0, y1, z0, x1, y1, z0, x1, y0, z0, x0, y0, z0);
     }
     // -Y (vz-1)
-    if (!voxels.has(voxelKey(vx, vy, vz - 1))) {
-      builder.pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    if (!hasNeighbor(vx, vy, vz - 1)) {
+      builder.pushQuadCoords(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);
     }
     // +Y (vz+1)
-    if (!voxels.has(voxelKey(vx, vy, vz + 1))) {
-      builder.pushQuad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]);
+    if (!hasNeighbor(vx, vy, vz + 1)) {
+      builder.pushQuadCoords(x1, y1, z0, x0, y1, z0, x0, y1, z1, x1, y1, z1);
     }
     // -X (vx-1)
-    if (!voxels.has(voxelKey(vx - 1, vy, vz))) {
-      builder.pushQuad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]);
+    if (!hasNeighbor(vx - 1, vy, vz)) {
+      builder.pushQuadCoords(x0, y1, z0, x0, y0, z0, x0, y0, z1, x0, y1, z1);
     }
     // +X (vx+1)
-    if (!voxels.has(voxelKey(vx + 1, vy, vz))) {
-      builder.pushQuad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+    if (!hasNeighbor(vx + 1, vy, vz)) {
+      builder.pushQuadCoords(x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1);
+    }
+  };
+
+  // Note: 3D printer STL coordinate space is Z-up:
+  // voxel x -> STL X, voxel z -> STL Y, voxel y -> STL Z
+  if (occ) {
+    for (const [vx, vy, vz] of parsedCoords) {
+      emitVoxelShell(vx, vy, vz);
+    }
+  } else {
+    for (const key of voxels.keys()) {
+      const [vx, vy, vz] = parseVoxelKey(key);
+      emitVoxelShell(vx, vy, vz);
     }
   }
 
@@ -979,7 +1031,8 @@ export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalS
       }
     }
     triangleCount = Math.floor(coords.length / 9);
-    positions = new Float32Array(coords.slice(0, triangleCount * 9));
+    coords.length = triangleCount * 9;
+    positions = new Float32Array(coords);
   }
 
   if (triangleCount === 0 || triangleCount > 1_500_000) {

@@ -187,7 +187,14 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const slug = model.title.toLowerCase().replace(/[^a-z0-9ğüşıöç]+/gi, '-').replace(/^-+|-+$/g, '');
+    const trMap: Record<string, string> = { ğ: 'g', ü: 'u', ş: 's', ı: 'i', ö: 'o', ç: 'c' };
+    const slug = model.title
+      .toLocaleLowerCase('tr-TR')
+      .replace(/[ğüşıöç]/g, (ch) => trMap[ch] ?? ch)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
     a.download = `${slug || 'brick-kitchen'}-montaj-kitapcigi.html`;
     document.body.appendChild(a);
     a.click();
@@ -396,7 +403,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
       {/* Main Split Workspace: Left 3D Highlighted View + Right 2D Layer Plan & Parts Box */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* 3D Highlighted Assembly Viewport */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-[320px] relative">
+        <main className="flex-1 flex flex-col min-w-0 min-h-[320px] relative">
           <div className="flex-1 min-h-0 relative">
             <BrickViewport3D
               model={model}
@@ -427,7 +434,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
               ))}
             </div>
           </div>
-        </div>
+        </main>
 
         {/* Right Panel: 2D Top-Down Plan + Active Step Parts Box */}
         <aside className="w-full lg:w-[420px] xl:w-[460px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E4E4DF] flex flex-col min-h-0 overflow-y-auto">

@@ -301,7 +301,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       </div>
 
       {/* Main Split: Left 2D Voxel Grid + Palette | Right Live 3D Preview */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left: 2D Grid & Palette */}
         <div className="w-full lg:w-[54%] flex flex-col min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto p-5 space-y-5">
           {/* Interactive 2D Grid */}
@@ -456,7 +456,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             <BrickViewport3D model={model} mode="studio" testId="editor-viewport-3d" />
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 };

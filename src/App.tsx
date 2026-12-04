@@ -1,15 +1,29 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Loader2 } from 'lucide-react';
 import { PRESET_TEMPLATES } from './engine/presets';
 import { quantizeGridColors } from './engine/palette';
-import { buildModelFromGrid, cloneVoxelGrid, rasterizeRecipe } from './engine/voxelEngine';
+import {
+  buildModelFromGrid,
+  cloneVoxelGrid,
+  ensureConnectivityAndGrounding,
+  rasterizeRecipe,
+} from './engine/voxelEngine';
 import { convertImageDataTo2DMosaicGrid } from './engine/localImageTo3d';
 import type { DesignStyle, ModelRecipe, ScalePreset, VoxelGrid } from './engine/types';
 import { StudioTab } from './components/StudioTab';
-import { AssemblyTab } from './components/AssemblyTab';
-import { EditorTab } from './components/EditorTab';
-import { PrintExportTab } from './components/PrintExportTab';
-import { PrinterPreviewTab } from './components/PrinterPreviewTab';
+
+const AssemblyTab = lazy(() =>
+  import('./components/AssemblyTab').then((m) => ({ default: m.AssemblyTab })),
+);
+const EditorTab = lazy(() =>
+  import('./components/EditorTab').then((m) => ({ default: m.EditorTab })),
+);
+const PrintExportTab = lazy(() =>
+  import('./components/PrintExportTab').then((m) => ({ default: m.PrintExportTab })),
+);
+const PrinterPreviewTab = lazy(() =>
+  import('./components/PrinterPreviewTab').then((m) => ({ default: m.PrinterPreviewTab })),
+);
 
 type TabKey = 'studio' | 'assembly' | 'editor' | 'print' | 'printer';
 
@@ -68,16 +82,20 @@ export default function App() {
   const [pitchMm, setPitchMm] = useState<number>(8);
   const [toleranceMm, setToleranceMm] = useState<number>(0.15);
 
+  // Memoize connectivity + grounding separately so calibration sliders and shell toggles avoid re-running it
+  const connectedRawGrid = useMemo(() => ensureConnectivityAndGrounding(rawGrid), [rawGrid]);
+
   // Derived physical 3D brick model (reactive to grid edits, hollowing, side-locks, pitch & tolerance)
   const builtModel = useMemo(
     () =>
-      buildModelFromGrid(rawGrid, modelMeta, {
+      buildModelFromGrid(connectedRawGrid, modelMeta, {
         hollowEnabled,
         sideLocksEnabled,
         pitchMm,
         toleranceMm,
+        skipConnectivity: true,
       }),
-    [rawGrid, modelMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm],
+    [connectedRawGrid, modelMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm],
   );
 
   const commitNewGrid = (
@@ -153,6 +171,10 @@ export default function App() {
         setSourceUnquantizedGrid(fullSource);
         setRawGrid(quantizeGridColors(fullSource, nextLimit));
       }
+    } else {
+      const snapshot = cloneVoxelGrid(rawGrid);
+      setSourceUnquantizedGrid(snapshot);
+      setRawGrid(quantizeGridColors(snapshot, nextLimit));
     }
   };
 
@@ -483,38 +505,49 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'assembly' && <AssemblyTab model={builtModel} />}
+        {activeTab !== 'studio' && (
+          <Suspense
+            fallback={
+              <div className="h-full w-full flex items-center justify-center bg-[#F7F7F5] text-xs font-medium text-[#5C6166] gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-[#D9381E]" />
+                <span>Sekme yükleniyor...</span>
+              </div>
+            }
+          >
+            {activeTab === 'assembly' && <AssemblyTab model={builtModel} />}
 
-        {activeTab === 'editor' && (
-          <EditorTab
-            model={builtModel}
-            onGridCommit={(next, isStrokeContinuation) => {
-              setActivePresetId(null);
-              commitNewGrid(next, undefined, {
-                skipUndoPush: Boolean(isStrokeContinuation),
-                unquantizedSource: null,
-              });
-            }}
-            canUndo={undoStack.length > 0}
-            canRedo={redoStack.length > 0}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-          />
+            {activeTab === 'editor' && (
+              <EditorTab
+                model={builtModel}
+                onGridCommit={(next, isStrokeContinuation) => {
+                  setActivePresetId(null);
+                  commitNewGrid(next, undefined, {
+                    skipUndoPush: Boolean(isStrokeContinuation),
+                    unquantizedSource: null,
+                  });
+                }}
+                canUndo={undoStack.length > 0}
+                canRedo={redoStack.length > 0}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+              />
+            )}
+
+            {activeTab === 'print' && (
+              <PrintExportTab
+                model={builtModel}
+                pitchMm={pitchMm}
+                onPitchMmChange={setPitchMm}
+                toleranceMm={toleranceMm}
+                onToleranceMmChange={setToleranceMm}
+                sideLocksEnabled={sideLocksEnabled}
+                onSideLocksToggle={setSideLocksEnabled}
+              />
+            )}
+
+            {activeTab === 'printer' && <PrinterPreviewTab model={builtModel} />}
+          </Suspense>
         )}
-
-        {activeTab === 'print' && (
-          <PrintExportTab
-            model={builtModel}
-            pitchMm={pitchMm}
-            onPitchMmChange={setPitchMm}
-            toleranceMm={toleranceMm}
-            onToleranceMmChange={setToleranceMm}
-            sideLocksEnabled={sideLocksEnabled}
-            onSideLocksToggle={setSideLocksEnabled}
-          />
-        )}
-
-        {activeTab === 'printer' && <PrinterPreviewTab model={builtModel} />}
       </div>
     </div>
   );

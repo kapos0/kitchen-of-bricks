@@ -12,10 +12,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Load .env and .env.local cleanly (supports local dev without breaking injected env secrets)
-dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config({ path: path.resolve(__dirname, '.env'), quiet: true });
 const envLocalPath = path.resolve(__dirname, '.env.local');
 if (fs.existsSync(envLocalPath)) {
-  dotenv.config({ path: envLocalPath, override: true });
+  dotenv.config({ path: envLocalPath, override: true, quiet: true });
 }
 
 const app = express();
@@ -311,40 +311,69 @@ ${getPalettePromptSummary()}
     const modelName = getSafeModelName();
     const SERVER_TIMEOUT_MS = 45_000;
     const deadline = Date.now() + SERVER_TIMEOUT_MS;
+    let clientDisconnected = false;
+    let activeAbortController: AbortController | null = null;
+    const onClientClose = () => {
+      clientDisconnected = true;
+      activeAbortController?.abort();
+    };
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        onClientClose();
+      }
+    });
 
     const callGeminiWithTimeout = async () => {
+      if (clientDisconnected) {
+        throw new Error('CLIENT_ABORTED');
+      }
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 1000) {
         throw new Error('GEMINI_REQUEST_TIMEOUT');
       }
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      return Promise.race([
-        ai.models.generateContent({
+      const controller = new AbortController();
+      activeAbortController = controller;
+      let timedOut = false;
+      const timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, remainingMs);
+
+      try {
+        return await ai.models.generateContent({
           model: modelName,
           contents: { parts: contentParts },
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: RECIPE_RESPONSE_SCHEMA,
+            abortSignal: controller.signal,
             thinkingConfig: {
               thinkingLevel: ThinkingLevel.MEDIUM,
             },
           },
-        }),
-        new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error('GEMINI_REQUEST_TIMEOUT'));
-          }, remainingMs);
-        }),
-      ]).finally(() => {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-      });
+        });
+      } catch (err) {
+        if (timedOut) {
+          throw new Error('GEMINI_REQUEST_TIMEOUT');
+        }
+        if (clientDisconnected) {
+          throw new Error('CLIENT_ABORTED');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutHandle);
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+        }
+      }
     };
 
     let response;
     try {
       response = await callGeminiWithTimeout();
     } catch (firstErr: unknown) {
+      if (clientDisconnected) return;
       const firstStatus =
         typeof (firstErr as { status?: number })?.status === 'number'
           ? (firstErr as { status: number }).status
@@ -352,11 +381,14 @@ ${getPalettePromptSummary()}
       const isTransient = firstStatus === 503 || firstStatus === 500;
       if (isTransient && deadline - Date.now() > 4000) {
         await new Promise((resolve) => setTimeout(resolve, 650));
+        if (clientDisconnected) return;
         response = await callGeminiWithTimeout();
       } else {
         throw firstErr;
       }
     }
+
+    if (clientDisconnected || res.headersSent) return;
 
     const rawText = response.text?.trim();
     if (!rawText) {
@@ -377,27 +409,86 @@ ${getPalettePromptSummary()}
       return;
     }
 
-    if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) {
+    const toFiniteInt = (val: unknown): number | null => {
+      const n = typeof val === 'number' ? val : Number(val);
+      return Number.isFinite(n) ? Math.round(n) : null;
+    };
+
+    const sanitizedParts = Array.isArray(parsed.parts)
+      ? parsed.parts
+          .slice(0, 120)
+          .map((rawPart) => {
+            if (!rawPart || typeof rawPart !== 'object') return null;
+            const p = rawPart as Record<string, unknown>;
+            const x0 = toFiniteInt(p.x0);
+            const x1 = toFiniteInt(p.x1);
+            const y0 = toFiniteInt(p.y0);
+            const y1 = toFiniteInt(p.y1);
+            const z0 = toFiniteInt(p.z0);
+            const z1 = toFiniteInt(p.z1);
+            if (x0 === null || x1 === null || y0 === null || y1 === null || z0 === null || z1 === null) {
+              return null;
+            }
+            return {
+              name: typeof p.name === 'string' ? p.name.trim().slice(0, 80) : undefined,
+              x0,
+              x1,
+              y0,
+              y1,
+              z0,
+              z1,
+              colorId: typeof p.colorId === 'string' ? p.colorId.trim() : 'light_gray',
+              operation: p.operation === 'carve' ? ('carve' as const) : ('add' as const),
+            };
+          })
+          .filter((p): p is NonNullable<typeof p> => p !== null)
+      : [];
+
+    if (sanitizedParts.length === 0) {
       res.status(502).json({
         error: 'Üretilen 3B modelde geçerli yapı parçaları bulunamadı. Lütfen tarifi biraz daha detaylandırın.',
       });
       return;
     }
 
+    const sanitizedDetails = Array.isArray(parsed.details)
+      ? parsed.details
+          .slice(0, 120)
+          .map((rawDetail) => {
+            if (!rawDetail || typeof rawDetail !== 'object') return null;
+            const d = rawDetail as Record<string, unknown>;
+            const x = toFiniteInt(d.x);
+            const y = toFiniteInt(d.y);
+            const z = toFiniteInt(d.z);
+            if (x === null || y === null || z === null) return null;
+            return {
+              name: typeof d.name === 'string' ? d.name.trim().slice(0, 80) : undefined,
+              x,
+              y,
+              z,
+              colorId: typeof d.colorId === 'string' ? d.colorId.trim() : 'black',
+            };
+          })
+          .filter((d): d is NonNullable<typeof d> => d !== null)
+      : [];
+
     res.json({
       recipe: {
-        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : 'Özel 3B Brick Modeli',
+        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 120) : 'Özel 3B Brick Modeli',
         description:
           typeof parsed.description === 'string' && parsed.description.trim()
-            ? parsed.description.trim()
+            ? parsed.description.trim().slice(0, 320)
             : 'Yapay zeka ile tasarlanan 3B brick modeli.',
         style: safeStyle,
         scale: safeScale,
-        parts: parsed.parts,
-        details: Array.isArray(parsed.details) ? parsed.details : [],
+        parts: sanitizedParts,
+        details: sanitizedDetails,
       },
     });
   } catch (err: unknown) {
+    if (err instanceof Error && err.message === 'CLIENT_ABORTED') {
+      return;
+    }
     console.error("[Brick'kitchen AI error]", err);
     if (res.headersSent) return;
 
@@ -456,6 +547,7 @@ app.all('/api/*', (_req, res) => {
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
+  let viteServer: { close: () => Promise<void> } | null = null;
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -463,6 +555,7 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -491,8 +584,20 @@ async function startServer() {
     console.log(`Brick'kitchen server running on http://localhost:${PORT}`);
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close(async () => {
+      if (viteServer) {
+        try {
+          await viteServer.close();
+        } catch {
+          // ignore close errors during exit
+        }
+      }
+      process.exit(0);
+    });
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
