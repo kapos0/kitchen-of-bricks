@@ -8,7 +8,9 @@ import {
   Eye,
   FileSpreadsheet,
   Layers,
+  Leaf,
   Loader2,
+  X,
 } from 'lucide-react';
 import {
   computeColorPlateSummaries,
@@ -17,13 +19,16 @@ import {
   generateMonolithicStl,
   generateSingleColorPlateStl,
 } from '../engine/stlEngine';
+import { getBrickPhysicalDims } from '../engine/voxelEngine';
 import { generateBomCsv, generatePrintableBookletHtml } from '../engine/exporters';
-import type { BuiltModel, ExportMode } from '../engine/types';
+import type { BuiltModel, ExportMode, PrintProfile } from '../engine/types';
 
 interface PrintExportTabProps {
   model: BuiltModel;
   exportMode: ExportMode;
   onExportModeChange: (mode: ExportMode) => void;
+  printProfile: PrintProfile;
+  onPrintProfileChange: (profile: PrintProfile) => void;
   pitchMm: number;
   onPitchMmChange: (val: number) => void;
   toleranceMm: number;
@@ -75,6 +80,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   model,
   exportMode,
   onExportModeChange,
+  printProfile,
+  onPrintProfileChange,
   pitchMm,
   onPitchMmChange,
   toleranceMm,
@@ -93,6 +100,11 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
+  const physDims = useMemo(
+    () => getBrickPhysicalDims(pitchMm, toleranceMm, printProfile),
+    [pitchMm, toleranceMm, printProfile],
+  );
+
   // Mode A: Lightweight per-color plate summaries (instant O(N), zero heavy ArrayBuffer work on slider drags)
   const colorPlates = useMemo(() => {
     if (exportMode !== 'modular') return [];
@@ -100,8 +112,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       pitchMm,
       toleranceMm,
       bedGapMm,
+      printProfile,
     });
-  }, [model, pitchMm, toleranceMm, bedGapMm, exportMode]);
+  }, [model, pitchMm, toleranceMm, bedGapMm, printProfile, exportMode]);
 
   // Mode B: Accurate monolithic dimensions, infill-adjusted PLA weight, and support pillar stats
   const monoMetrics = useMemo(() => {
@@ -110,18 +123,84 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       pitchMm,
       toleranceMm,
       includeAutoSupports,
+      printProfile,
     });
-  }, [model, pitchMm, toleranceMm, includeAutoSupports, exportMode]);
+  }, [model, pitchMm, toleranceMm, includeAutoSupports, printProfile, exportMode]);
+
+  // Standard profile baseline grams so the user sees exact real filament savings from Eco mode
+  const ecoSavings = useMemo(() => {
+    if (exportMode === 'modular') {
+      const ecoPlates =
+        printProfile === 'eco'
+          ? colorPlates
+          : computeColorPlateSummaries(model, {
+              pitchMm,
+              toleranceMm,
+              bedGapMm,
+              printProfile: 'eco',
+            });
+      const stdPlates =
+        printProfile === 'standard'
+          ? colorPlates
+          : computeColorPlateSummaries(model, {
+              pitchMm,
+              toleranceMm,
+              bedGapMm,
+              printProfile: 'standard',
+            });
+      const ecoGrams = ecoPlates.reduce((sum, p) => sum + p.estimatedGramsPla, 0);
+      const stdGrams = stdPlates.reduce((sum, p) => sum + p.estimatedGramsPla, 0);
+      const savedGrams = Math.max(0, Number((stdGrams - ecoGrams).toFixed(1)));
+      const savedPct = stdGrams > 0 ? Math.round(((stdGrams - ecoGrams) / stdGrams) * 100) : 0;
+      return { ecoGrams: Number(ecoGrams.toFixed(1)), stdGrams: Number(stdGrams.toFixed(1)), savedGrams, savedPct };
+    }
+    const ecoMono =
+      printProfile === 'eco' && monoMetrics
+        ? monoMetrics
+        : computeMonolithicPrintMetrics(model, {
+            pitchMm,
+            toleranceMm,
+            includeAutoSupports,
+            printProfile: 'eco',
+          });
+    const stdMono =
+      printProfile === 'standard' && monoMetrics
+        ? monoMetrics
+        : computeMonolithicPrintMetrics(model, {
+            pitchMm,
+            toleranceMm,
+            includeAutoSupports,
+            printProfile: 'standard',
+          });
+    const savedGrams = Math.max(0, Number((stdMono.estimatedGramsPla - ecoMono.estimatedGramsPla).toFixed(1)));
+    const savedPct =
+      stdMono.estimatedGramsPla > 0
+        ? Math.round(((stdMono.estimatedGramsPla - ecoMono.estimatedGramsPla) / stdMono.estimatedGramsPla) * 100)
+        : 0;
+    return {
+      ecoGrams: ecoMono.estimatedGramsPla,
+      stdGrams: stdMono.estimatedGramsPla,
+      savedGrams,
+      savedPct,
+    };
+  }, [exportMode, printProfile, colorPlates, monoMetrics, model, pitchMm, toleranceMm, bedGapMm, includeAutoSupports]);
+
+  const activeGramsPla =
+    exportMode === 'monolithic' && monoMetrics
+      ? monoMetrics.estimatedGramsPla
+      : model.stats.estimatedGramsPla;
 
   const handleDownloadPlateStl = (colorId: string) => {
     const plate = generateSingleColorPlateStl(model, colorId, {
       pitchMm,
       toleranceMm,
       bedGapMm,
+      printProfile,
     });
     if (!plate) return;
     const blob = new Blob([plate.buffer], { type: 'model/stl' });
-    downloadBlob(blob, `${slugify(model.title)}-${plate.colorId}-${pitchMm}mm.stl`);
+    const profileTag = printProfile === 'eco' ? 'eco' : 'std';
+    downloadBlob(blob, `${slugify(model.title)}-${plate.colorId}-${profileTag}-${pitchMm}mm.stl`);
     setStatusNotice(
       `${plate.colorName} baskı tablası indirildi (${plate.brickCount} tuğla · ~${plate.estimatedGramsPla} g PLA).`,
     );
@@ -139,12 +218,14 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
         pitchMm,
         toleranceMm,
         bedGapMm,
+        printProfile,
       });
       const zip = new JSZip();
       const baseSlug = slugify(model.title);
+      const profileTag = printProfile === 'eco' ? 'eco' : 'std';
       const platesFolder = zip.folder('renk-tablalari-stl');
       for (const plate of platesWithBuffers) {
-        platesFolder?.file(`${baseSlug}-${plate.colorId}-${pitchMm}mm.stl`, plate.buffer);
+        platesFolder?.file(`${baseSlug}-${plate.colorId}-${profileTag}-${pitchMm}mm.stl`, plate.buffer);
       }
       zip.file(`${baseSlug}-parca-listesi-bom.csv`, generateBomCsv(model));
       zip.file(`${baseSlug}-montaj-kitapcigi.html`, generatePrintableBookletHtml(model));
@@ -173,16 +254,20 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       pitchMm,
       toleranceMm,
       includeAutoSupports,
+      printProfile,
     });
     const blob = new Blob([result.buffer], { type: 'model/stl' });
-    const suffix = includeAutoSupports ? 'monolitik-destekli' : 'monolitik';
-    downloadBlob(blob, `${slugify(model.title)}-${suffix}-${pitchMm}mm.stl`);
+    const suffix = includeAutoSupports && model.stats.overhangCount > 0 ? 'monolitik-destekli' : 'monolitik';
+    const profileTag = printProfile === 'eco' ? 'eco' : 'std';
+    downloadBlob(blob, `${slugify(model.title)}-${suffix}-${profileTag}-${pitchMm}mm.stl`);
     setStatusNotice(
       `Tek parça binary STL indirildi (${result.triangleCount.toLocaleString('tr-TR')} üçgen${
         result.supportPillarCount > 0 ? `, ${result.supportPillarCount} destek direği` : ''
       }).`,
     );
   };
+
+  const showModeAGeometryRow = model.stats.needsSideLocks || model.stats.layerCount > 1;
 
   return (
     <main className="h-full overflow-y-auto bg-[#F7F7F5]">
@@ -195,10 +280,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             </h1>
             <p className="text-sm text-[#5C6166] mt-1">
               {model.title} · {model.stats.brickCount} tuğla · {model.stats.colorCount} filament rengi · ~
-              {exportMode === 'monolithic' && monoMetrics
-                ? monoMetrics.estimatedGramsPla
-                : model.stats.estimatedGramsPla}{' '}
-              g PLA
+              {activeGramsPla} g PLA
             </p>
           </div>
 
@@ -248,52 +330,123 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           </div>
         </div>
 
+        {/* Filament Economy Profile Selector */}
+        <div className="bg-white border border-[#E4E4DF] rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <span className="w-9 h-9 rounded-lg bg-[#F3FAF5] border border-[#2E8B47]/20 inline-flex items-center justify-center shrink-0">
+              <Leaf className="w-4 h-4 text-[#2E8B47]" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#1E2022]">
+                  Filament Optimizasyon Profili
+                </h2>
+                {ecoSavings.savedPct > 0 && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F3FAF5] border border-[#2E8B47]/25 text-[11px] font-mono font-semibold text-[#1B5A32]">
+                    {printProfile === 'eco'
+                      ? `-%${ecoSavings.savedPct} PLA · ${ecoSavings.savedGrams} g tasarruf aktif`
+                      : `Ekonomik profil ile %${ecoSavings.savedPct} (${ecoSavings.savedGrams} g) tasarruf`}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#5C6166] mt-0.5">
+                {printProfile === 'eco'
+                  ? 'İnce 2 duvar (0,84 mm), hafif tavan ve içi boş bağlantı halkalarıyla yüksek filament tasarrufu.'
+                  : 'Klasik 1,2× LEGO blok yüksekliği ve kalın yan duvarlar (içi boş alt bağlantı halkalı).'}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#EFEFEA] shrink-0"
+            role="group"
+            aria-label="Baskı filament profili"
+          >
+            <button
+              type="button"
+              onClick={() => onPrintProfileChange('eco')}
+              aria-pressed={printProfile === 'eco'}
+              className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                printProfile === 'eco'
+                  ? 'bg-white text-[#1E2022] shadow-xs'
+                  : 'text-[#5C6166] hover:text-[#1E2022]'
+              }`}
+            >
+              <span className="block text-xs font-semibold text-[#1B5A32]">Ekonomik Profil</span>
+              <span className="block text-[11px] font-mono tabular-nums text-[#5C6166]">
+                ~{ecoSavings.ecoGrams} g PLA
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onPrintProfileChange('standard')}
+              aria-pressed={printProfile === 'standard'}
+              className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                printProfile === 'standard'
+                  ? 'bg-white text-[#1E2022] shadow-xs'
+                  : 'text-[#5C6166] hover:text-[#1E2022]'
+              }`}
+            >
+              <span className="block text-xs font-semibold">Standart LEGO</span>
+              <span className="block text-[11px] font-mono tabular-nums text-[#5C6166]">
+                ~{ecoSavings.stdGrams} g PLA
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* Shared Print Scale & Calibration Bar */}
         <div className="bg-white border border-[#E4E4DF] rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Scale Selection */}
-          <div className="space-y-2">
-            <span className="block text-xs font-semibold text-[#1E2022]">
-              Fiziksel Tuğla Ölçeği (Çivi Aralığı)
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onPitchMmChange(8)}
-                aria-pressed={pitchMm === 8}
-                className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                  pitchMm === 8
-                    ? 'border-[#1E2022] bg-[#1E2022] text-white'
-                    : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
-                }`}
-              >
-                <span className="block text-xs font-semibold">Standart (8 mm)</span>
-                <span
-                  className={`block text-[11px] font-mono mt-0.5 ${
-                    pitchMm === 8 ? 'text-white/75' : 'text-[#5C6166]'
-                  }`}
-                >
-                  9,6 mm katman
-                </span>
-              </button>
+          {/* Scale Selection (Quick buttons + 5-10mm fine slider) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="print-pitch-slider" className="text-xs font-semibold text-[#1E2022]">
+                Fiziksel Çivi (Stud) Ölçeği
+              </label>
+              <span className="text-xs font-mono tabular-nums font-semibold text-[#D9381E]">
+                {pitchMm} mm · {physDims.heightMm.toFixed(1)} mm katman
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => onPitchMmChange(6)}
                 aria-pressed={pitchMm === 6}
-                className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg border text-center text-xs font-semibold transition-colors cursor-pointer ${
                   pitchMm === 6
                     ? 'border-[#1E2022] bg-[#1E2022] text-white'
                     : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
                 }`}
               >
-                <span className="block text-xs font-semibold">Mini (6 mm)</span>
-                <span
-                  className={`block text-[11px] font-mono mt-0.5 ${
-                    pitchMm === 6 ? 'text-white/75' : 'text-[#5C6166]'
-                  }`}
-                >
-                  7,2 mm · -%55 PLA
-                </span>
+                Mini (6 mm)
               </button>
+              <button
+                type="button"
+                onClick={() => onPitchMmChange(8)}
+                aria-pressed={pitchMm === 8}
+                className={`px-2.5 py-1.5 rounded-lg border text-center text-xs font-semibold transition-colors cursor-pointer ${
+                  pitchMm === 8
+                    ? 'border-[#1E2022] bg-[#1E2022] text-white'
+                    : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
+                }`}
+              >
+                Standart (8 mm)
+              </button>
+            </div>
+            <input
+              id="print-pitch-slider"
+              type="range"
+              min={5}
+              max={10}
+              step={0.5}
+              value={pitchMm}
+              onChange={(e) => onPitchMmChange(Number(e.target.value))}
+              className="w-full h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] font-mono text-[#8C9196]">
+              <span>5 mm (En hafif)</span>
+              <span>8 mm (LEGO)</span>
+              <span>10 mm (Büyük)</span>
             </div>
           </div>
 
@@ -360,23 +513,43 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           </div>
         </div>
 
-        {/* Status Feedback */}
+        {/* Status Feedback (Dismissible) */}
         {statusNotice && (
           <div
             role="status"
-            className="flex items-center gap-2 rounded-lg border border-[#2E8B47]/30 bg-[#F3FAF5] px-4 py-2.5 text-xs font-medium text-[#1B5A32]"
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2E8B47]/30 bg-[#F3FAF5] px-4 py-2.5 text-xs font-medium text-[#1B5A32]"
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusNotice}</span>
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              aria-label="Bildirimi kapat"
+              className="p-0.5 text-[#1B5A32]/70 hover:text-[#1B5A32] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
         {errorNotice && (
           <div
             role="alert"
-            className="flex items-center gap-2 rounded-lg border border-[#D9381E]/35 bg-[#FFF5F3] px-4 py-2.5 text-xs font-medium text-[#9E2412]"
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#D9381E]/35 bg-[#FFF5F3] px-4 py-2.5 text-xs font-medium text-[#9E2412]"
           >
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{errorNotice}</span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{errorNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorNotice(null)}
+              aria-label="Hatayı kapat"
+              className="p-0.5 text-[#9E2412]/70 hover:text-[#9E2412] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -391,7 +564,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                     Renk Bazlı Baskı Tablaları ({colorPlates.length} renk)
                   </h2>
                   <p className="text-xs text-[#5C6166] mt-0.5">
-                    Her tuğla üst çivili ve alt geçme yuvalı olarak tablaya düz dizilir. Destek direği gerektirmez ve eklenmez.
+                    Her tuğla üst çivili ve içi boş alt geçme halkalı olarak tablaya düz dizilir. Destek direği gerektirmez.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -419,80 +592,92 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3.5 border-t border-[#F0F0EC]">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <label
-                      htmlFor="print-sidelocks-toggle"
-                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                    >
-                      {model.stats.layerCount === 1
-                        ? '2B Yandan Geçmeli Kilit (Renk Birleştirme)'
-                        : 'Yandan Geçmeli Kilit (45° Desteksiz)'}
-                    </label>
-                    <p className="text-[11px] text-[#5C6166] mt-0.5">
-                      {sideLocksEnabled
-                        ? model.stats.sideLockPairCount > 0
-                          ? `Aktif · ${model.stats.sideLockPairCount} kırlangıç geçme kilidi STL ve Yazıcı Önizleme'ye işlenir.`
-                          : 'Aktif · Bu modelde ekstra yan kilit gerekmedi.'
-                        : 'Kapalı · Tüm parçalar düz yan duvarlı üretilir.'}
-                    </p>
-                  </div>
-                  <button
-                    id="print-sidelocks-toggle"
-                    data-testid="print-sidelocks-toggle"
-                    type="button"
-                    role="switch"
-                    aria-checked={sideLocksEnabled}
-                    aria-label="Yandan Geçmeli Kilit Geometrisi"
-                    onClick={() => onSideLocksToggle(!sideLocksEnabled)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                        sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {model.stats.layerCount > 1 && (
-                  <div className="flex items-center justify-between gap-4 md:border-l md:border-[#F0F0EC] md:pl-4">
-                    <div>
-                      <label
-                        htmlFor="print-hollow-toggle"
-                        className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                      >
-                        İçi Boşalt (Ekonomik Kabuk)
-                      </label>
-                      <p className="text-[11px] text-[#5C6166] mt-0.5">
-                        {hollowEnabled
-                          ? `Aktif · ${model.stats.hollowedSavedCount} iç blok tasarrufu sağlandı.`
-                          : 'Kapalı · Dolu iç gövde (daha fazla tuğla ve filament).'}
-                      </p>
-                    </div>
-                    <button
-                      id="print-hollow-toggle"
-                      type="button"
-                      role="switch"
-                      aria-checked={hollowEnabled}
-                      aria-label="İçi Boşalt Ekonomik Kabuk"
-                      onClick={() => onHollowToggle(!hollowEnabled)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                        hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                          hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+              {showModeAGeometryRow && (
+                <div
+                  className={`grid grid-cols-1 ${
+                    model.stats.needsSideLocks && model.stats.layerCount > 1 ? 'md:grid-cols-2' : ''
+                  } gap-4 pt-3.5 border-t border-[#F0F0EC]`}
+                >
+                  {model.stats.needsSideLocks && (
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <label
+                          htmlFor="print-sidelocks-toggle"
+                          className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                        >
+                          {model.stats.layerCount === 1
+                            ? '2B Yandan Geçmeli Kilit (Renk Birleştirme)'
+                            : 'Yandan Geçmeli Kilit (45° Desteksiz)'}
+                        </label>
+                        <p className="text-[11px] text-[#5C6166] mt-0.5">
+                          {sideLocksEnabled
+                            ? `Aktif · ${model.stats.sideLockPairCount} kırlangıç geçme kilidi STL ve Yazıcı Önizleme'ye işlenir.`
+                            : 'Kapalı · Tüm parçalar düz yan duvarlı üretilir.'}
+                        </p>
+                      </div>
+                      <button
+                        id="print-sidelocks-toggle"
+                        data-testid="print-sidelocks-toggle"
+                        type="button"
+                        role="switch"
+                        aria-checked={sideLocksEnabled}
+                        aria-label="Yandan Geçmeli Kilit Geometrisi"
+                        onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
                         }`}
-                      />
-                    </button>
-                  </div>
-                )}
-              </div>
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                            sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+
+                  {model.stats.layerCount > 1 && (
+                    <div
+                      className={`flex items-center justify-between gap-4 ${
+                        model.stats.needsSideLocks ? 'md:border-l md:border-[#F0F0EC] md:pl-4' : ''
+                      }`}
+                    >
+                      <div>
+                        <label
+                          htmlFor="print-hollow-toggle"
+                          className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                        >
+                          İçi Boşalt (Ekonomik Kabuk)
+                        </label>
+                        <p className="text-[11px] text-[#5C6166] mt-0.5">
+                          {hollowEnabled
+                            ? model.stats.hollowedSavedCount > 0
+                              ? `Aktif · ${model.stats.hollowedSavedCount} iç blok tasarrufu sağlandı.`
+                              : 'Aktif · İnce kabuk olduğu için ek iç blok boşaltma gerekmedi.'
+                            : 'Kapalı · Dolu iç gövde (daha fazla tuğla ve filament).'}
+                        </p>
+                      </div>
+                      <button
+                        id="print-hollow-toggle"
+                        type="button"
+                        role="switch"
+                        aria-checked={hollowEnabled}
+                        aria-label="İçi Boşalt Ekonomik Kabuk"
+                        onClick={() => onHollowToggle(!hollowEnabled)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                            hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Per-Color Plate Grid */}
@@ -655,40 +840,40 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               </div>
             </div>
 
-            {/* Overhang Detection & Auto-Support (STRICTLY MODE B ONLY) */}
-            <div className="rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-4 space-y-4">
-              <div className="flex items-start gap-3">
-                <AlertTriangle
-                  className={`w-5 h-5 shrink-0 mt-0.5 ${
-                    model.stats.overhangCount > 0 ? 'text-[#D97706]' : 'text-[#2E8B47]'
-                  }`}
-                />
-                <div className="flex-1">
-                  <h3 className="text-sm font-semibold text-[#1E2022]">
-                    Sarkma (Overhang) Analizi:{' '}
-                    <span className="font-mono tabular-nums">
-                      {model.stats.overhangCount} hücre tespit edildi
-                    </span>
+            {/* Overhang Detection & Auto-Support (STRICTLY MODE B ONLY; NO warning when auto-supports are enabled or no overhangs exist) */}
+            {model.stats.overhangCount === 0 ? (
+              <div
+                className="rounded-xl border border-[#2E8B47]/25 bg-[#F3FAF5] p-4 flex items-start gap-3"
+                data-testid="monolithic-overhang-panel"
+              >
+                <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-[#2E8B47]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[#1B5A32]">
+                    Desteksiz Baskıya Hazır
                   </h3>
-                  <p className="text-xs text-[#5C6166] mt-0.5">
-                    {model.stats.overhangCount > 0
-                      ? 'Gaga, kanat, kol veya çıkıntı altlarında havada kalan yüzeyler bulundu. Kırılabilir otomatik destek direklerini açtığınızda Yazıcı Önizleme sekmesinde de canlı görünür.'
-                      : 'Bu modelde havada kalan belirgin bir sarkma bulunmuyor; desteksiz basılabilir.'}
+                  <p className="text-xs text-[#2B6640] mt-0.5">
+                    Bu modelde havada kalan parça (sarkma) bulunmuyor; ekstra destek direği olmadan temiz basılabilir.
                   </p>
                 </div>
               </div>
-
-              <div className="flex items-center justify-between gap-4 pt-3 border-t border-[#E8E8E2]">
-                <div>
-                  <label
-                    htmlFor="monolithic-support-toggle"
-                    className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                  >
-                    Otomatik Destek Direği Ekle (Yalnızca Monolitik Mod)
-                  </label>
-                  <p className="text-[11px] text-[#5C6166] mt-0.5">
-                    Sarkma altlarına ince konik uçlu, baskı sonrası kolayca koparılabilen dikey destek sütunları yerleştirir.
-                  </p>
+            ) : includeAutoSupports ? (
+              <div
+                className="rounded-xl border border-[#2E8B47]/25 bg-[#F3FAF5] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                data-testid="monolithic-overhang-panel"
+              >
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-[#2E8B47]" />
+                  <div>
+                    <label
+                      htmlFor="monolithic-support-toggle"
+                      className="block text-sm font-semibold text-[#1B5A32] cursor-pointer"
+                    >
+                      Havada Kalan Parçalar Destekleniyor
+                    </label>
+                    <p className="text-xs text-[#2B6640] mt-0.5">
+                      {monoMetrics?.supportPillarCount ?? 0} adet kolay koparılabilir konik destek direği otomatik eklendi ve Yazıcı Önizleme&apos;de canlı gösteriliyor.
+                    </p>
+                  </div>
                 </div>
                 <button
                   id="monolithic-support-toggle"
@@ -697,22 +882,66 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   aria-checked={includeAutoSupports}
                   aria-label="Otomatik Destek Direği Ekle"
                   onClick={() => onIncludeAutoSupportsToggle(!includeAutoSupports)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    includeAutoSupports ? 'bg-[#1D5FD6]' : 'bg-[#D0D0C8]'
-                  }`}
+                  className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-[#2E8B47] transition-colors cursor-pointer"
                 >
-                  <span
-                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                      includeAutoSupports ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
+                  <span className="inline-block h-4 w-4 rounded-full bg-white shadow-sm translate-x-6 transition-transform" />
                 </button>
               </div>
-            </div>
+            ) : (
+              <div
+                className="rounded-xl border border-[#D97706]/35 bg-[#FFFBF2] p-4 space-y-3.5"
+                data-testid="monolithic-overhang-panel"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-[#D97706]" />
+                  <div className="flex-1">
+                    <h3 className="text-sm font-semibold text-[#1E2022]">
+                      Havada Kalan Parça (Sarkma) Tespit Edildi:{' '}
+                      <span className="font-mono tabular-nums">
+                        {model.stats.overhangCount} hücre
+                      </span>
+                    </h3>
+                    <p className="text-xs text-[#5C6166] mt-0.5">
+                      Gaga, kanat, kol veya çıkıntı altlarında desteksiz yüzeyler bulundu. Otomatik destek direklerini açarak temiz baskı alabilirsiniz.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pt-3 border-t border-[#EEDDBB]">
+                  <div>
+                    <label
+                      htmlFor="monolithic-support-toggle"
+                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                    >
+                      Havada Kalan Parçaları Otomatik Destekle
+                    </label>
+                    <p className="text-[11px] text-[#5C6166] mt-0.5">
+                      Sarkma altlarına ince konik uçlu, baskı sonrası kolayca koparılabilen dikey destek sütunları ekler.
+                    </p>
+                  </div>
+                  <button
+                    id="monolithic-support-toggle"
+                    type="button"
+                    role="switch"
+                    aria-checked={includeAutoSupports}
+                    aria-label="Otomatik Destek Direği Ekle"
+                    onClick={() => onIncludeAutoSupportsToggle(!includeAutoSupports)}
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-[#D0D0C8] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-block h-4 w-4 rounded-full bg-white shadow-sm translate-x-1 transition-transform" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
               <div className="text-xs text-[#5C6166]">
-                Önerilen dilimleyici ayarları: <strong className="text-[#1E2022]">0.20 mm katman · %15–20 dolgu · 2 duvar</strong>
+                Önerilen dilimleyici ayarları:{' '}
+                <strong className="text-[#1E2022]">
+                  {printProfile === 'eco'
+                    ? '0.20 mm katman · %10–12 gyroid dolgu · 2 duvar'
+                    : '0.20 mm katman · %15–20 dolgu · 2–3 duvar'}
+                </strong>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

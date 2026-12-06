@@ -7,10 +7,87 @@ import type {
   ModelRecipe,
   ModelStats,
   OverhangCell,
+  PrintProfile,
   SideLockConnector,
   SideLockDirection,
   VoxelGrid,
 } from './types';
+
+export interface BrickPhysicalDims {
+  tol: number;
+  heightRatio: number;
+  heightMm: number;
+  wall: number;
+  roofThickness: number;
+  cavityH: number;
+  studRadius: number;
+  studHeight: number;
+  tubeOuterRadius: number;
+  tubeInnerRadius: number;
+  ribRadius: number;
+  slotDepth: number;
+  slotBottomZ: number;
+  neckHalf: number;
+  headHalf: number;
+  bossSpanHalf: number;
+  bossTotalDepth: number;
+}
+
+/**
+ * Single source of truth for physical FDM-printable brick geometry shared by
+ * voxelEngine.ts (analytical PLA mass) and stlEngine.ts (binary STL mesh builder).
+ * - 'standard': Classic LEGO-compatible height (1.2x pitch) with hollow coupling tubes (~20% lighter than solid tubes).
+ * - 'eco': Filament-saving thin-wall profile (0.9x height, 2-perimeter 0.84mm walls, 0.80mm deck, hollow rings -> ~45-55% less PLA!).
+ */
+export function getBrickPhysicalDims(
+  pitchMm = 8.0,
+  toleranceMm = 0.15,
+  printProfile: PrintProfile = 'standard',
+): BrickPhysicalDims {
+  const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
+  const isEco = printProfile === 'eco';
+  const heightRatio = isEco ? 0.9 : 1.2;
+  const heightMm = pitchMm * heightRatio;
+  const wall = isEco ? Math.max(0.8, pitchMm * 0.105) : Math.max(1.0, pitchMm * 0.15);
+  const roofThickness = isEco ? Math.max(0.75, pitchMm * 0.1) : Math.max(0.95, pitchMm * 0.14);
+  const cavityH = Math.max(0.5, heightMm - roofThickness);
+  const studRadius = Math.max(1.1, (pitchMm * (isEco ? 0.58 : 0.6)) / 2 - tol * 0.25);
+  const studHeight = pitchMm * (isEco ? 0.175 : 0.2125);
+
+  // Real LEGO hollow underside coupling rings (instead of solid plastic rods)
+  const tubeOuterRadius = Math.max(0.9, pitchMm * 0.34 - tol * 0.5);
+  const tubeWall = isEco ? Math.max(0.68, pitchMm * 0.088) : Math.max(0.82, pitchMm * 0.105);
+  const tubeInnerRadius = tubeOuterRadius > tubeWall + 0.45 ? tubeOuterRadius - tubeWall : 0;
+  const ribRadius = isEco ? Math.max(0.52, pitchMm * 0.13) : Math.max(0.62, pitchMm * 0.16);
+
+  // Vertical dovetail connector dimensions (FDM support-free & stud-clearance safe for both profiles)
+  const slotDepth = pitchMm * (isEco ? 0.125 : 0.14);
+  const slotBottomZ = Math.min(cavityH - 0.75, studHeight + (isEco ? 0.32 : 0.45));
+  const neckHalf = pitchMm * 0.13;
+  const headHalf = pitchMm * 0.21;
+  const bossSpanHalf = Math.min(pitchMm * 0.3, headHalf + (isEco ? 0.55 : 0.75));
+  const bossTotalDepth = Math.max(wall + 0.5, slotDepth + (isEco ? 0.75 : 0.95));
+
+  return {
+    tol,
+    heightRatio,
+    heightMm,
+    wall,
+    roofThickness,
+    cavityH,
+    studRadius,
+    studHeight,
+    tubeOuterRadius,
+    tubeInnerRadius,
+    ribRadius,
+    slotDepth,
+    slotBottomZ,
+    neckHalf,
+    headHalf,
+    bossSpanHalf,
+    bossTotalDepth,
+  };
+}
 
 export function voxelKey(x: number, y: number, z: number): string {
   return `${x},${y},${z}`;
@@ -390,17 +467,21 @@ interface BrickShape {
 }
 
 const EVEN_LAYER_SHAPES: BrickShape[] = [
+  { sx: 8, sz: 2 },
   { sx: 6, sz: 2 },
   { sx: 4, sz: 2 },
   { sx: 3, sz: 2 },
   { sx: 2, sz: 2 },
+  { sx: 8, sz: 1 },
   { sx: 6, sz: 1 },
   { sx: 4, sz: 1 },
   { sx: 3, sz: 1 },
   { sx: 2, sz: 1 },
+  { sx: 2, sz: 8 },
   { sx: 2, sz: 6 },
   { sx: 2, sz: 4 },
   { sx: 2, sz: 3 },
+  { sx: 1, sz: 8 },
   { sx: 1, sz: 6 },
   { sx: 1, sz: 4 },
   { sx: 1, sz: 3 },
@@ -409,17 +490,21 @@ const EVEN_LAYER_SHAPES: BrickShape[] = [
 ];
 
 const ODD_LAYER_SHAPES: BrickShape[] = [
+  { sx: 2, sz: 8 },
   { sx: 2, sz: 6 },
   { sx: 2, sz: 4 },
   { sx: 2, sz: 3 },
   { sx: 2, sz: 2 },
+  { sx: 1, sz: 8 },
   { sx: 1, sz: 6 },
   { sx: 1, sz: 4 },
   { sx: 1, sz: 3 },
   { sx: 1, sz: 2 },
+  { sx: 8, sz: 2 },
   { sx: 6, sz: 2 },
   { sx: 4, sz: 2 },
   { sx: 3, sz: 2 },
+  { sx: 8, sz: 1 },
   { sx: 6, sz: 1 },
   { sx: 4, sz: 1 },
   { sx: 3, sz: 1 },
@@ -676,6 +761,7 @@ export function hollowVoxels(
   grid: VoxelGrid,
   pitchMm = 8.0,
   toleranceMm = 0.15,
+  printProfile: PrintProfile = 'standard',
 ): VoxelGrid {
   const { voxels, width, height, depth } = grid;
   if (voxels.size < 16 || height <= 1) return cloneVoxelGrid(grid);
@@ -748,7 +834,7 @@ export function hollowVoxels(
   const sumLayerPla = (bricks: Brick[]): number => {
     let g = 0;
     for (const b of bricks) {
-      g += computeBrickPlaGrams(b.sizeX, b.sizeZ, pitchMm, toleranceMm);
+      g += computeBrickPlaGrams(b.sizeX, b.sizeZ, pitchMm, toleranceMm, undefined, printProfile);
     }
     return g;
   };
@@ -1039,7 +1125,7 @@ function attachSideLockPair(anchor: Brick, target: Brick, match: SharedFaceMatch
 export function mergeVoxelsToBricks(
   grid: VoxelGrid,
   sideLocksEnabled = true,
-): { bricks: Brick[]; layers: Brick[][] } {
+): { bricks: Brick[]; layers: Brick[][]; needsSideLocks: boolean } {
   const layers: Brick[][] = [];
   const allBricks: Brick[] = [];
 
@@ -1389,7 +1475,148 @@ export function mergeVoxelsToBricks(
     });
   }
 
-  return { bricks: allBricks, layers };
+  return { bricks: allBricks, layers, needsSideLocks: detectNeedsSideLocks(grid, layers, verticallyGrounded) };
+}
+
+/**
+ * Checks whether the merged layer geometry actually contains any brick that benefits
+ * from dovetail side-locks (invariant to the current `sideLocksEnabled` toggle!).
+ */
+function detectNeedsSideLocks(
+  grid: VoxelGrid,
+  layers: Brick[][],
+  verticallyGrounded: Set<string>,
+): boolean {
+  if (grid.height === 1) {
+    return (layers[0]?.length ?? 0) > 1;
+  }
+
+  for (let y = 1; y < grid.height; y++) {
+    const layerBricks = layers[y];
+    if (!layerBricks || layerBricks.length <= 1) continue;
+
+    // Any unsupported brick sharing a face with a neighbor on this layer benefits from side-locks
+    for (const b of layerBricks) {
+      if (!b.hasVerticalSupport) {
+        for (const other of layerBricks) {
+          if (other.id !== b.id && findSharedFaceBetweenBricks(other, b)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    // Any top-of-appendage ungrounded brick touching a vertically grounded neighbor benefits from side-locks
+    const above = y + 1 < grid.height ? layers[y + 1] : [];
+    for (const b of layerBricks) {
+      if (verticallyGrounded.has(b.id)) continue;
+      const hasAbove = above.some(
+        (ab) =>
+          ab.x < b.x + b.sizeX &&
+          ab.x + ab.sizeX > b.x &&
+          ab.z < b.z + b.sizeZ &&
+          ab.z + ab.sizeZ > b.z,
+      );
+      if (hasAbove) continue;
+      for (const cand of layerBricks) {
+        if (verticallyGrounded.has(cand.id) && findSharedFaceBetweenBricks(cand, b)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Resamples any 3D or 2D VoxelGrid cleanly to a new target maximum stud dimension
+ * while preserving dominant colors, high-contrast facial accents (eyes), grounding, and connectivity.
+ */
+export function resampleVoxelGrid(grid: VoxelGrid, targetMaxStuds: number): VoxelGrid {
+  if (grid.voxels.size === 0) return cloneVoxelGrid(grid);
+  const clampedTarget = Math.max(6, Math.min(40, Math.round(targetMaxStuds)));
+  const is2D = grid.height <= 1;
+  const currentMax = is2D
+    ? Math.max(grid.width, grid.depth)
+    : Math.max(grid.width, grid.height, grid.depth);
+
+  if (currentMax <= 0 || currentMax === clampedTarget) {
+    return cloneVoxelGrid(grid);
+  }
+
+  const factor = clampedTarget / currentMax;
+  const nextW = Math.max(2, Math.round(grid.width * factor));
+  const nextH = is2D ? 1 : Math.max(3, Math.round(grid.height * factor));
+  const nextD = Math.max(2, Math.round(grid.depth * factor));
+
+  const nextVoxels = new Map<string, string>();
+
+  if (factor > 1) {
+    // Clean nearest-neighbor upsampling preserves crisp voxel edges and details
+    for (let y = 0; y < nextH; y++) {
+      const sy = is2D ? 0 : Math.min(grid.height - 1, Math.floor((y / nextH) * grid.height));
+      for (let z = 0; z < nextD; z++) {
+        const sz = Math.min(grid.depth - 1, Math.floor((z / nextD) * grid.depth));
+        for (let x = 0; x < nextW; x++) {
+          const sx = Math.min(grid.width - 1, Math.floor((x / nextW) * grid.width));
+          const col = grid.voxels.get(voxelKey(sx, sy, sz));
+          if (col) {
+            nextVoxels.set(voxelKey(x, y, z), col);
+          }
+        }
+      }
+    }
+  } else {
+    // Mode downsampling with high-contrast eye/accent preservation
+    for (let y = 0; y < nextH; y++) {
+      const sy0 = is2D ? 0 : Math.floor((y / nextH) * grid.height);
+      const sy1 = is2D ? 1 : Math.max(sy0 + 1, Math.floor(((y + 1) / nextH) * grid.height));
+      for (let z = 0; z < nextD; z++) {
+        const sz0 = Math.floor((z / nextD) * grid.depth);
+        const sz1 = Math.max(sz0 + 1, Math.floor(((z + 1) / nextD) * grid.depth));
+        for (let x = 0; x < nextW; x++) {
+          const sx0 = Math.floor((x / nextW) * grid.width);
+          const sx1 = Math.max(sx0 + 1, Math.floor(((x + 1) / nextW) * grid.width));
+
+          const counts = new Map<string, number>();
+          let filled = 0;
+          let total = 0;
+          for (let sy = sy0; sy < sy1 && sy < grid.height; sy++) {
+            for (let sz = sz0; sz < sz1 && sz < grid.depth; sz++) {
+              for (let sx = sx0; sx < sx1 && sx < grid.width; sx++) {
+                total++;
+                const col = grid.voxels.get(voxelKey(sx, sy, sz));
+                if (col) {
+                  filled++;
+                  counts.set(col, (counts.get(col) ?? 0) + 1);
+                }
+              }
+            }
+          }
+
+          if (total === 0 || filled / total < 0.34) continue;
+
+          // Prefer front-most (+Z) color bias on exterior cells so facial details stay crisp
+          let bestCol = '';
+          let bestScore = -1;
+          for (const [col, cnt] of counts.entries()) {
+            const accentBoost = (col === 'black' || col === 'white') && cnt / filled >= 0.25 ? 1.25 : 1;
+            const score = cnt * accentBoost;
+            if (score > bestScore) {
+              bestScore = score;
+              bestCol = col;
+            }
+          }
+          if (bestCol) {
+            nextVoxels.set(voxelKey(x, y, z), bestCol);
+          }
+        }
+      }
+    }
+  }
+
+  const normalized = normalizeVoxelGrid(nextVoxels);
+  return ensureConnectivityAndGrounding(normalized);
 }
 
 /**
@@ -1457,38 +1684,31 @@ export function computeSideLocksPlasticVolumeDeltaMm3(
   sideLocks: SideLockConnector[] | undefined,
   pitchMm = 8.0,
   toleranceMm = 0.15,
+  printProfile: PrintProfile = 'standard',
 ): number {
   if (!sideLocks || sideLocks.length === 0) return 0;
-  const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
-  const heightMm = pitchMm * 1.2;
-  const wall = Math.max(1.0, pitchMm * 0.16);
-  const studHeight = pitchMm * 0.2125;
-  const slotDepth = pitchMm * 0.14;
-  const slotBottomZ = studHeight + 0.45;
-  const slotH = Math.max(1.0, heightMm - slotBottomZ);
-  const neckHalf = pitchMm * 0.13;
-  const headHalf = pitchMm * 0.21;
+  const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
+  const { tol, heightMm, wall, slotDepth, slotBottomZ, neckHalf, headHalf, bossSpanHalf, bossTotalDepth } =
+    dims;
+  const slotH = Math.max(0.8, heightMm - slotBottomZ);
 
   // Male tab dimensions
   const tabNeckHalf = Math.max(0.55, neckHalf - tol * 0.75);
   const tabHeadHalf = Math.max(tabNeckHalf + 0.3, headHalf - tol * 0.75);
   const tabZ0 = slotBottomZ + tol;
-  const tabH = Math.max(0.8, heightMm - tabZ0);
-  const tabTrapezoidArea = (tabNeckHalf + tabHeadHalf) * slotDepth; // ((2*n + 2*h)/2) * depth
+  const tabH = Math.max(0.7, heightMm - tabZ0);
+  const tabTrapezoidArea = (tabNeckHalf + tabHeadHalf) * slotDepth;
 
   // Female slot backing boss dimensions (solid internal reinforcement minus carved dovetail groove)
-  const bossSpan = Math.min(pitchMm * 0.62, headHalf * 2 + 1.6);
-  const bossTotalDepth = Math.max(wall + 0.6, slotDepth + 0.95);
+  const bossSpan = bossSpanHalf * 2;
   const bossExtraDepth = Math.max(0, bossTotalDepth - wall);
   const slotGrooveArea = (neckHalf + headHalf) * slotDepth;
 
   let delta = 0;
   for (const lock of sideLocks) {
     if (lock.kind === 'tab') {
-      // Account for 45-degree support-free bottom bevel (~88% of full prism volume)
       delta += tabTrapezoidArea * tabH * 0.9;
     } else {
-      // Backing boss added inside upper cavity minus recessed groove carved from outer wall
       const addedBoss = bossSpan * bossExtraDepth * slotH;
       const carvedGroove = slotGrooveArea * slotH;
       delta += addedBoss - carvedGroove;
@@ -1500,7 +1720,7 @@ export function computeSideLocksPlasticVolumeDeltaMm3(
 /**
  * Computes the exact physical plastic volume (in mm³) of a single 3D-printable hollow-underside
  * LEGO brick matching stlEngine.ts's addPrintableBrick geometry:
- * top ceiling deck + 4 perimeter walls + underside coupling tubes/ribs + top cylindrical studs + optional dovetail locks.
+ * top ceiling deck + 4 perimeter walls + hollow underside coupling tubes/ribs + top studs + optional dovetail locks.
  */
 export function computeBrickPlasticVolumeMm3(
   sizeX: number,
@@ -1508,16 +1728,25 @@ export function computeBrickPlasticVolumeMm3(
   pitchMm = 8.0,
   toleranceMm = 0.15,
   sideLocks?: SideLockConnector[],
+  printProfile: PrintProfile = 'standard',
 ): number {
   const sx = Math.max(1, Math.round(sizeX));
   const sy = Math.max(1, Math.round(sizeZ));
-  const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
-  const heightMm = pitchMm * 1.2;
+  const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
+  const {
+    tol,
+    wall,
+    roofThickness,
+    cavityH,
+    studRadius,
+    studHeight,
+    tubeOuterRadius,
+    tubeInnerRadius,
+    ribRadius,
+  } = dims;
+
   const outerW = Math.max(1, sx * pitchMm - tol);
   const outerD = Math.max(1, sy * pitchMm - tol);
-  const wall = Math.max(1.0, pitchMm * 0.16);
-  const roofThickness = Math.max(1.0, pitchMm * 0.15);
-  const cavityH = Math.max(0, heightMm - roofThickness);
 
   // 1. Solid top ceiling slab
   const volCeiling = outerW * outerD * roofThickness;
@@ -1527,26 +1756,22 @@ export function computeBrickPlasticVolumeMm3(
   const innerD = Math.max(0, outerD - 2 * wall);
   const volWalls = (outerW * outerD - innerW * innerD) * cavityH;
 
-  // 3. Underside inner coupling posts/ribs
+  // 3. Hollow underside coupling rings (real LEGO hollow tubes!) or slim ribs
   let volPosts = 0;
   if (sx >= 2 && sy >= 2) {
-    const tubeRadius = Math.max(0.9, pitchMm * 0.34 - tol * 0.5);
     const tubeCount = (sx - 1) * (sy - 1);
-    volPosts = tubeCount * Math.PI * tubeRadius * tubeRadius * cavityH;
+    const ringArea = Math.PI * (tubeOuterRadius * tubeOuterRadius - tubeInnerRadius * tubeInnerRadius);
+    volPosts = tubeCount * ringArea * cavityH;
   } else if (sx > 1 && sy === 1) {
-    const ribRadius = Math.max(0.65, pitchMm * 0.17);
     volPosts = (sx - 1) * Math.PI * ribRadius * ribRadius * cavityH;
   } else if (sy > 1 && sx === 1) {
-    const ribRadius = Math.max(0.65, pitchMm * 0.17);
     volPosts = (sy - 1) * Math.PI * ribRadius * ribRadius * cavityH;
   }
 
   // 4. Top cylindrical studs
-  const studRadius = Math.max(1.2, (pitchMm * 0.6) / 2 - tol * 0.25);
-  const studHeight = pitchMm * 0.2125;
   const volStuds = sx * sy * Math.PI * studRadius * studRadius * studHeight;
 
-  const lockDelta = computeSideLocksPlasticVolumeDeltaMm3(sideLocks, pitchMm, toleranceMm);
+  const lockDelta = computeSideLocksPlasticVolumeDeltaMm3(sideLocks, pitchMm, toleranceMm, printProfile);
 
   return Math.max(1, volCeiling + volWalls + volPosts + volStuds + lockDelta);
 }
@@ -1557,8 +1782,10 @@ export function computeBrickPlaGrams(
   pitchMm = 8.0,
   toleranceMm = 0.15,
   sideLocks?: SideLockConnector[],
+  printProfile: PrintProfile = 'standard',
 ): number {
-  const cm3 = computeBrickPlasticVolumeMm3(sizeX, sizeZ, pitchMm, toleranceMm, sideLocks) / 1000;
+  const cm3 =
+    computeBrickPlasticVolumeMm3(sizeX, sizeZ, pitchMm, toleranceMm, sideLocks, printProfile) / 1000;
   return cm3 * PLA_DENSITY_G_PER_CM3;
 }
 
@@ -1566,7 +1793,12 @@ export function getBomTypeLabel(brick: Brick): string {
   return brick.sideLocks.length > 0 ? `${brick.typeLabel} (Kilitli)` : brick.typeLabel;
 }
 
-export function buildBom(bricks: Brick[], pitchMm = 8.0, toleranceMm = 0.15): BomEntry[] {
+export function buildBom(
+  bricks: Brick[],
+  pitchMm = 8.0,
+  toleranceMm = 0.15,
+  printProfile: PrintProfile = 'standard',
+): BomEntry[] {
   const map = new Map<
     string,
     {
@@ -1589,6 +1821,7 @@ export function buildBom(bricks: Brick[], pitchMm = 8.0, toleranceMm = 0.15): Bo
       pitchMm,
       toleranceMm,
       b.sideLocks,
+      printProfile,
     );
     const existing = map.get(key);
     if (existing) {
@@ -1637,8 +1870,11 @@ export function computeModelStats(
   overhangs: OverhangCell[],
   pitchMm = 8.0,
   toleranceMm = 0.15,
+  printProfile: PrintProfile = 'standard',
+  needsSideLocks = false,
 ): ModelStats {
-  const brickHeightMm = pitchMm * 1.2; // Standard LEGO 8mm pitch -> 9.6mm height
+  const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
+  const brickHeightMm = dims.heightMm;
   const widthMm = Number((finalGrid.width * pitchMm).toFixed(1));
   const depthMm = Number((finalGrid.depth * pitchMm).toFixed(1));
   const heightMm = Number((finalGrid.height * brickHeightMm).toFixed(1));
@@ -1658,6 +1894,7 @@ export function computeModelStats(
       pitchMm,
       toleranceMm,
       b.sideLocks,
+      printProfile,
     );
     if (!b.hasVerticalSupport) unsupportedBrickCount++;
     if (b.assemblyRole === 'side-locked') sideLockedBrickCount++;
@@ -1669,11 +1906,8 @@ export function computeModelStats(
 
   const rawVolumeCm3 = totalVolumeMm3 / 1000;
   const estimatedVolumeCm3 = Number(rawVolumeCm3.toFixed(1));
-  // Exact PLA mass from real hollow-underside brick wall + ceiling + coupling post + stud + dovetail volume
   const estimatedGramsPla = Number((rawVolumeCm3 * PLA_DENSITY_G_PER_CM3).toFixed(1));
-  // Realistic FDM speed (~11–13 g/hour including retractions & stud tops -> ~4.8 min/g + 8 min heat/level)
   const estimatedPrintMinutes = Math.max(12, Math.round(estimatedGramsPla * 4.8 + 8));
-  // Average PLA filament price in Turkey: ~850 TRY / 1000g -> 0.85 TRY/g
   const estimatedCostTry = Number((estimatedGramsPla * 0.85).toFixed(1));
 
   return {
@@ -1698,6 +1932,7 @@ export function computeModelStats(
     sideLockPairCount: sideLockTabCount,
     sideLockedBrickCount,
     subAssemblyBrickCount,
+    needsSideLocks: needsSideLocks || sideLockTabCount > 0,
   };
 }
 
@@ -1706,6 +1941,7 @@ export interface BuildOptions {
   sideLocksEnabled?: boolean;
   pitchMm?: number;
   toleranceMm?: number;
+  printProfile?: PrintProfile;
   maxColors?: number;
   skipConnectivity?: boolean;
 }
@@ -1719,20 +1955,30 @@ export function buildModelFromGrid(
   const sideLocksEnabled = options.sideLocksEnabled ?? true;
   const pitchMm = options.pitchMm ?? 8.0;
   const toleranceMm = options.toleranceMm ?? 0.15;
+  const printProfile: PrintProfile = options.printProfile ?? 'standard';
 
   const connectedRaw = options.skipConnectivity
     ? normalizeVoxelGrid(inputGrid.voxels)
     : ensureConnectivityAndGrounding(inputGrid);
 
   const finalGrid = hollowEnabled
-    ? hollowVoxels(connectedRaw, pitchMm, toleranceMm)
+    ? hollowVoxels(connectedRaw, pitchMm, toleranceMm, printProfile)
     : cloneVoxelGrid(connectedRaw);
-  const { bricks, layers } = mergeVoxelsToBricks(finalGrid, sideLocksEnabled);
-  const bom = buildBom(bricks, pitchMm, toleranceMm);
+  const { bricks, layers, needsSideLocks } = mergeVoxelsToBricks(finalGrid, sideLocksEnabled);
+  const bom = buildBom(bricks, pitchMm, toleranceMm, printProfile);
   // Detect overhangs on the exterior sculpture (connectedRaw) used by Mode B monolithic STL,
   // NEVER on the hollowed interior cavity!
   const overhangs = detectOverhangs(connectedRaw);
-  const stats = computeModelStats(connectedRaw, finalGrid, bricks, overhangs, pitchMm, toleranceMm);
+  const stats = computeModelStats(
+    connectedRaw,
+    finalGrid,
+    bricks,
+    overhangs,
+    pitchMm,
+    toleranceMm,
+    printProfile,
+    needsSideLocks,
+  );
 
   return {
     title: meta.title,
@@ -1748,6 +1994,7 @@ export function buildModelFromGrid(
     sideLocksEnabled,
     pitchMm,
     toleranceMm,
+    printProfile,
   };
 }
 

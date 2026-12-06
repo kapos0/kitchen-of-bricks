@@ -225,6 +225,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
             imageMimeType?: string;
             style?: DesignStyle;
             scale?: ScalePreset;
+            targetStuds?: number;
             maxColors?: number;
             variationSeed?: number;
           })
@@ -236,6 +237,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
       imageMimeType = 'image/png',
       style = 'brickheadz',
       scale = 'balanced',
+      targetStuds,
       maxColors = 6,
       variationSeed,
     } = body;
@@ -291,6 +293,11 @@ app.post('/api/generate-brick-model', async (req, res) => {
     const scaleSpec = SCALE_SPECS[safeScale];
     const styleSpec = STYLE_SPECS[safeStyle];
     const clampedMaxColors = Math.max(4, Math.min(12, Math.round(Number(maxColors) || 6)));
+    const resolvedTargetStuds =
+      typeof targetStuds === 'number' && Number.isFinite(targetStuds)
+        ? Math.max(8, Math.min(28, Math.round(targetStuds)))
+        : scaleSpec.targetMaxStuds;
+    const minStuds = Math.max(6, resolvedTargetStuds - 4);
 
     const styleGuidance: Record<DesignStyle, string> = {
       brickheadz:
@@ -303,7 +310,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
         'Sade Mini Figür: Az parçalı ama ilk bakışta tanınan net silüet, temiz renk blokları ve sağlam masaüstü dengesi.',
     };
 
-    const centerX = Math.floor(scaleSpec.targetMaxStuds / 2);
+    const centerX = Math.floor(resolvedTargetStuds / 2);
 
     const systemInstruction = `Sen ödüllü bir LEGO / Brick 3B heykel ve karakter tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften ilk bakışta tanınan, estetik, 360° derinliğe sahip, 3B yazıcıda ekonomik basılabilen ve montajı sağlam bir 3B brick figür tarifi üretmektir.
 
@@ -315,7 +322,7 @@ KRİTİK 3B HEYKEL TASARIM KURALLARI:
    - Gövde + Ön Göğüs/Karın Yaması (+Z) + Yan Kollar/Kanatlar (±X) + Arka Kuyruk/Pelerin/Çanta (-Z).
    - Belirgin 3B Kafa + Öne 1-2 stud çıkıntılı burun/gaga/ağızlık (+Z) + Üst kulaklar/saç/şapka/taç/antenler.
 3. FİZİKSEL SAĞLAMLIK: Her parça mutlaka y0=0 tabanına bağlı ana gövdeye doğrudan temas etmeli (havada kopuk blok bırakma).
-4. ÖLÇEK BÜTÇESİ: Toplam boyutlar ${scaleSpec.targetMinStuds} ile ${scaleSpec.targetMaxStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
+4. ÖLÇEK BÜTÇESİ: Toplam boyutlar ${minStuds} ile ${resolvedTargetStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
 5. STİL KİMLİĞİ (${styleSpec.label}): ${styleGuidance[safeStyle]}
 6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} uyumlu, yüksek kontrastlı ana renk seç (gövde + ikincil karın/kıyafet + parlak vurgu + göz/detay için siyah/beyaz). Sadece şu geçerli colorId değerlerini kullan:
 ${getPalettePromptSummary()}
@@ -330,7 +337,7 @@ ${getPalettePromptSummary()}
         ? 'Görsel analizi: Yüklenen görseldeki ana renkleri, silüeti, baş/gövde oranını, göz/burun/kulak/şapka/kıyafet özelliklerini dikkatle koru ve arka/yan 3B hacmini tutarlı tamamla.'
         : '',
       `Hedef stil: ${styleSpec.label} (${styleSpec.hint})`,
-      `Hedef ölçek: ${scaleSpec.label} (${scaleSpec.rangeLabel})`,
+      `Hedef ölçek: ${scaleSpec.label} (maksimum ~${resolvedTargetStuds} stud)`,
       `Maksimum renk sayısı: ${clampedMaxColors}`,
       variationSeed
         ? `Varyasyon isteği (#${variationSeed}): Önceki tasarımdan belirgin şekilde farklı, taze oranlar, duruş veya aksesuar detaylarıyla yeni bir 3B yorum üret.`

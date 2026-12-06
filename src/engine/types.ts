@@ -2,6 +2,8 @@ export type DesignStyle = 'brickheadz' | 'minecraft' | 'chibi' | 'mini';
 
 export type ScalePreset = 'compact' | 'balanced' | 'detailed';
 
+export type PrintProfile = 'eco' | 'standard';
+
 export interface ColorDef {
   id: string;
   name: string;
@@ -122,6 +124,8 @@ export interface ModelStats {
   sideLockPairCount: number;
   sideLockedBrickCount: number;
   subAssemblyBrickCount: number;
+  /** True when at least one brick in the model benefits from dovetail side-locks (invariant to sideLocksEnabled toggle) */
+  needsSideLocks: boolean;
 }
 
 export interface BuiltModel {
@@ -138,6 +142,7 @@ export interface BuiltModel {
   sideLocksEnabled: boolean;
   pitchMm: number;
   toleranceMm: number;
+  printProfile: PrintProfile;
 }
 
 export type ExportMode = 'modular' | 'monolithic';
@@ -145,6 +150,7 @@ export type ExportMode = 'modular' | 'monolithic';
 export interface StlExportOptions {
   pitchMm: number;
   toleranceMm: number;
+  printProfile?: PrintProfile;
   includeAutoSupports?: boolean;
   bedGapMm?: number;
 }

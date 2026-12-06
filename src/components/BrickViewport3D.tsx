@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getColorById } from '../engine/palette';
-import { parseVoxelKey, voxelKey } from '../engine/voxelEngine';
+import { getBrickPhysicalDims, parseVoxelKey, voxelKey } from '../engine/voxelEngine';
 import type {
   Brick,
   BuiltModel,
@@ -87,14 +87,15 @@ function getLockWorldTransform(
   brick: Brick,
   lock: SideLockConnector,
   scaleUnit: number,
+  heightRatio: number,
   offsetX: number,
   offsetZ: number,
   baseY: number,
 ): { x: number; y: number; z: number; rotY: number; height: number } {
-  const brickH = BRICK_HEIGHT_RATIO * scaleUnit;
+  const brickH = heightRatio * scaleUnit;
   const halfGap = (BRICK_GAP * scaleUnit) / 2;
-  const slotBottomH = 0.27 * scaleUnit; // Matches STL slotBottomZ (~2.15mm / 8mm)
-  const lockH = brickH - slotBottomH - 0.02 * scaleUnit;
+  const slotBottomH = Math.min(brickH * 0.35, 0.27 * scaleUnit);
+  const lockH = Math.max(0.1 * scaleUnit, brickH - slotBottomH - 0.02 * scaleUnit);
   const y = baseY + brick.y * brickH + slotBottomH;
 
   let x = 0;
@@ -765,6 +766,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     ctx.pickHighlightMesh = null;
     ctx.activeAnimBrick = null;
 
+    const physDims = getBrickPhysicalDims(model.pitchMm, model.toleranceMm, model.printProfile);
+    const activeHeightRatio = physDims.heightRatio;
+    const activeStudHeightRatio = physDims.studHeight / Math.max(1, model.pitchMm);
+
     /**
      * Helper: renders an array of bricks using 2 InstancedMeshes (bodies + studs) + 1 merged seam LineSegments.
      */
@@ -777,7 +782,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       includeSeams: boolean,
     ) => {
       if (bricksToRender.length === 0) return;
-      const brickH = BRICK_HEIGHT_RATIO * scaleUnit;
+      const brickH = activeHeightRatio * scaleUnit;
       const totalStuds = bricksToRender.reduce(
         (sum, item) => sum + item.brick.sizeX * item.brick.sizeZ,
         0,
@@ -854,14 +859,15 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
           seamBoxes.push({ cx, cy, cz, sx: bw + 0.004, sy: bh + 0.004, sz: bd + 0.004 });
         }
 
-        const studY = baseY + (brick.y + 1) * brickH + (STUD_HEIGHT_RATIO * scaleUnit) / 2 - 0.01 * scaleUnit;
+        const studY = baseY + (brick.y + 1) * brickH + (activeStudHeightRatio * scaleUnit) / 2 - 0.01 * scaleUnit;
+        const studScaleY = (activeStudHeightRatio / STUD_HEIGHT_RATIO) * scaleUnit;
         for (let sx = 0; sx < brick.sizeX; sx++) {
           for (let sz = 0; sz < brick.sizeZ; sz++) {
             const stX = (brick.x + sx + 0.5) * scaleUnit - offsetX;
             const stZ = (brick.z + sz + 0.5) * scaleUnit - offsetZ;
             _dummy.position.set(stX, studY, stZ);
             _dummy.rotation.set(0, 0, 0);
-            _dummy.scale.set(scaleUnit, scaleUnit, scaleUnit);
+            _dummy.scale.set(scaleUnit, studScaleY, scaleUnit);
             _dummy.updateMatrix();
             studInst.setMatrixAt(studCursor, _dummy.matrix);
             studInst.setColorAt(studCursor, _color);
@@ -872,7 +878,15 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         // Batched vertical sliding dovetail connectors ('tab' protrusions + 'slot' channel markers)
         if (brick.sideLocks.length > 0) {
           for (const lock of brick.sideLocks) {
-            const tr = getLockWorldTransform(brick, lock, scaleUnit, offsetX, offsetZ, baseY);
+            const tr = getLockWorldTransform(
+              brick,
+              lock,
+              scaleUnit,
+              activeHeightRatio,
+              offsetX,
+              offsetZ,
+              baseY,
+            );
             if (lock.kind === 'tab' && tabInst) {
               _dummy.position.set(tr.x, tr.y, tr.z);
               _dummy.rotation.set(0, tr.rotY, 0);
@@ -965,8 +979,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
       const pitchMm = model.pitchMm;
       const tolMm = model.toleranceMm;
-      const brickHeightMm = pitchMm * BRICK_HEIGHT_RATIO;
-      const studHeightMm = pitchMm * 0.2125;
+      const brickHeightMm = physDims.heightMm;
+      const studHeightMm = physDims.studHeight;
 
       const showingFlatPlate =
         !showExternalStl &&
@@ -1081,9 +1095,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
           const col = getColorById(plateLayout.summary.colorId);
           _color.set(col.hex);
 
-          const studRadiusScale = Math.max(0.2, ((pitchMm * 0.6) / 2 - tolMm * 0.25) / (pitchMm * STUD_RADIUS_RATIO));
-          const slotBottomH = 0.27 * scaleUnit;
-          const lockH = brickHUnit - slotBottomH - 0.02 * scaleUnit;
+          const studRadiusScale = Math.max(0.2, physDims.studRadius / (pitchMm * STUD_RADIUS_RATIO));
+          const studHeightScale = (activeStudHeightRatio / STUD_HEIGHT_RATIO) * scaleUnit;
+          const slotBottomH = Math.min(brickHUnit * 0.35, physDims.slotBottomZ * mmToUnit);
+          const lockH = Math.max(0.1 * scaleUnit, brickHUnit - slotBottomH - 0.02 * scaleUnit);
 
           let studCursor = 0;
           let tabCursor = 0;
@@ -1109,14 +1124,14 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
             seamBoxes.push({ cx, cy, cz, sx: bw + 0.003, sy: bh + 0.003, sz: bd + 0.003 });
 
-            const studY = baseY + bh + (STUD_HEIGHT_RATIO * scaleUnit) / 2 - 0.008 * scaleUnit;
+            const studY = baseY + bh + (activeStudHeightRatio * scaleUnit) / 2 - 0.008 * scaleUnit;
             for (let ix = 0; ix < p.sx; ix++) {
               for (let iy = 0; iy < p.sy; iy++) {
                 const stX = ox + (ix + 0.5) * scaleUnit;
                 const stZ = oz + (iy + 0.5) * scaleUnit;
                 _dummy.position.set(stX, studY, stZ);
                 _dummy.rotation.set(0, 0, 0);
-                _dummy.scale.set(scaleUnit * studRadiusScale, scaleUnit, scaleUnit * studRadiusScale);
+                _dummy.scale.set(scaleUnit * studRadiusScale, studHeightScale, scaleUnit * studRadiusScale);
                 _dummy.updateMatrix();
                 studInst.setMatrixAt(studCursor, _dummy.matrix);
                 studInst.setColorAt(studCursor, _color);
@@ -1288,9 +1303,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         if (includeAutoSupports && model.overhangs.length > 0) {
           const validOverhangs = model.overhangs.filter((oh) => (oh.y - oh.supportBottomY) * brickHeightMm > 0.5);
           if (validOverhangs.length > 0) {
-            const pillarRadiusUnit = Math.max(0.9, pitchMm * 0.16) * mmToUnit;
-            const tipRadiusUnit = Math.max(0.45, pitchMm * 0.08) * mmToUnit;
-            const tipHeightUnit = Math.min(1.6, brickHeightMm * 0.22) * mmToUnit;
+            const pillarRadiusUnit =
+              Math.max(0.8, pitchMm * (model.printProfile === 'eco' ? 0.13 : 0.16)) * mmToUnit;
+            const tipRadiusUnit = Math.max(0.4, pitchMm * 0.08) * mmToUnit;
+            const tipHeightUnit = Math.min(1.5, brickHeightMm * 0.22) * mmToUnit;
 
             const supportMat = new THREE.MeshStandardMaterial({
               color: '#E59524',
@@ -1467,26 +1483,28 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       const bGroup = new THREE.Group();
       const bw = highlightedBrick.sizeX - BRICK_GAP;
       const bd = highlightedBrick.sizeZ - BRICK_GAP;
-      const bh = BRICK_HEIGHT_RATIO - 0.015;
+      const bh = activeHeightRatio - 0.015;
 
       const bodyMesh = new THREE.Mesh(unitBoxGeo, hlMat);
       bodyMesh.scale.set(bw, bh, bd);
-      bodyMesh.position.set(0, BRICK_HEIGHT_RATIO / 2, 0);
+      bodyMesh.position.set(0, activeHeightRatio / 2, 0);
       bodyMesh.userData.brick = highlightedBrick;
       bGroup.add(bodyMesh);
       ctx.pickHighlightMesh = bodyMesh;
 
       const hlEdges = new THREE.LineSegments(unitEdgeGeo, highlightLineMat);
       hlEdges.scale.set(bw + 0.04, bh + 0.04, bd + 0.04);
-      hlEdges.position.set(0, BRICK_HEIGHT_RATIO / 2, 0);
+      hlEdges.position.set(0, activeHeightRatio / 2, 0);
       bGroup.add(hlEdges);
 
+      const hlStudScaleY = activeStudHeightRatio / STUD_HEIGHT_RATIO;
       for (let sx = 0; sx < highlightedBrick.sizeX; sx++) {
         for (let sz = 0; sz < highlightedBrick.sizeZ; sz++) {
           const stud = new THREE.Mesh(unitStudGeo, hlMat);
+          stud.scale.set(1, hlStudScaleY, 1);
           stud.position.set(
             sx - (highlightedBrick.sizeX - 1) / 2,
-            BRICK_HEIGHT_RATIO + STUD_HEIGHT_RATIO / 2 - 0.01,
+            activeHeightRatio + activeStudHeightRatio / 2 - 0.01,
             sz - (highlightedBrick.sizeZ - 1) / 2,
           );
           bGroup.add(stud);
@@ -1496,8 +1514,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       // Render protruding vertical dovetail tabs & recessed slot markers on the active highlighted brick
       if (highlightedBrick.sideLocks.length > 0) {
         const halfGap = BRICK_GAP / 2;
-        const slotBottomH = 0.27;
-        const lockH = BRICK_HEIGHT_RATIO - slotBottomH - 0.02;
+        const slotBottomH = Math.min(activeHeightRatio * 0.35, 0.27);
+        const lockH = Math.max(0.1, activeHeightRatio - slotBottomH - 0.02);
         for (const lock of highlightedBrick.sideLocks) {
           const isTab = lock.kind === 'tab';
           const lockMesh = new THREE.Mesh(unitDovetailGeo, isTab ? hlMat : slotMarkerMat);
@@ -1529,7 +1547,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       }
 
       const targetX = highlightedBrick.x + highlightedBrick.sizeX / 2 - halfW;
-      const targetY = highlightedBrick.y * BRICK_HEIGHT_RATIO;
+      const targetY = highlightedBrick.y * activeHeightRatio;
       const targetZ = highlightedBrick.z + highlightedBrick.sizeZ / 2 - halfD;
       bGroup.position.set(targetX, targetY, targetZ);
 
@@ -1544,7 +1562,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
     _box3.set(
       _boxMin.set(-halfW, 0, -halfD),
-      _boxMax.set(halfW, gridH * BRICK_HEIGHT_RATIO, halfD),
+      _boxMax.set(halfW, gridH * activeHeightRatio, halfD),
     );
     _box3.getCenter(ctx.lastModelCenter);
     const size = _box3.getSize(_vec3A);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   ChevronDown,
@@ -7,16 +7,21 @@ import {
   Grid2x2,
   ImagePlus,
   Layers,
+  Leaf,
   Loader2,
+  Minus,
+  Plus,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react';
 import { PRESET_TEMPLATES } from '../engine/presets';
 import { SCALE_SPECS, STYLE_SPECS } from '../engine/types';
-import type { BuiltModel, DesignStyle, ScalePreset } from '../engine/types';
+import type { BuiltModel, DesignStyle, PrintProfile, ScalePreset } from '../engine/types';
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 import { ImageCropModal } from './ImageCropModal';
 
@@ -31,12 +36,16 @@ interface StudioTabProps {
   onStyleChange: (style: DesignStyle) => void;
   scale: ScalePreset;
   onScaleChange: (scale: ScalePreset) => void;
+  targetStuds: number;
+  onTargetStudsChange: (val: number) => void;
   maxColors: number;
   onMaxColorsChange: (val: number) => void;
   hollowEnabled: boolean;
   onHollowToggle: (val: boolean) => void;
   sideLocksEnabled: boolean;
   onSideLocksToggle: (val: boolean) => void;
+  printProfile: PrintProfile;
+  onPrintProfileChange: (profile: PrintProfile) => void;
   isGenerating: boolean;
   aiAvailable?: boolean | null;
   errorMessage: string | null;
@@ -70,12 +79,16 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onStyleChange,
   scale,
   onScaleChange,
+  targetStuds,
+  onTargetStudsChange,
   maxColors,
   onMaxColorsChange,
   hollowEnabled,
   onHollowToggle,
   sideLocksEnabled,
   onSideLocksToggle,
+  printProfile,
+  onPrintProfileChange,
   isGenerating,
   aiAvailable = null,
   errorMessage,
@@ -207,6 +220,29 @@ export const StudioTab: React.FC<StudioTabProps> = ({
     setCameraTrigger((prev) => ({ preset, nonce: (prev?.nonce ?? 0) + 1 }));
   };
 
+  const is2D = model.stats.layerCount <= 1;
+  const minStuds = is2D ? 10 : 8;
+  const maxStuds = is2D ? 36 : 28;
+  const clampedStuds = Math.max(minStuds, Math.min(maxStuds, Math.round(targetStuds)));
+
+  const activeSwatches = useMemo(() => {
+    const map = new Map<string, { colorId: string; colorName: string; hex: string; bricks: number }>();
+    for (const row of model.bom) {
+      const existing = map.get(row.colorId);
+      if (existing) {
+        existing.bricks += row.count;
+      } else {
+        map.set(row.colorId, {
+          colorId: row.colorId,
+          colorName: row.colorName,
+          hex: row.hex,
+          bricks: row.count,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.bricks - a.bricks);
+  }, [model.bom]);
+
   const hollowSavingsPct =
     model.stats.rawVoxelCount > 0
       ? Math.round((model.stats.hollowedSavedCount / model.stats.rawVoxelCount) * 100)
@@ -215,8 +251,8 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   return (
     <div className="flex flex-col lg:flex-row h-full min-h-0 overflow-hidden">
       {/* Left Design Workbench Sidebar */}
-      <aside className="w-full lg:w-[356px] xl:w-[376px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto">
-        <div className="p-5 space-y-6">
+      <aside className="w-full lg:w-[364px] xl:w-[384px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto">
+        <div className="p-5 space-y-5">
           {/* Prompt & Image Input */}
           <section className="space-y-3">
             <div>
@@ -234,13 +270,14 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             <textarea
               id="studio-prompt-input"
               rows={3}
+              disabled={isGenerating}
               value={promptText}
               onChange={(e) => {
                 onPromptTextChange(e.target.value);
                 if (errorMessage) onClearError();
               }}
               placeholder="Örn: Oturan turuncu kedi, Minecraft tavuğu, minik masaüstü robotu..."
-              className="w-full rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] px-3 py-2.5 text-sm text-[#1E2022] placeholder:text-[#8C9196] focus:outline-none focus:border-[#D9381E] focus:bg-white transition-colors resize-none"
+              className="w-full rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] px-3 py-2.5 text-sm text-[#1E2022] placeholder:text-[#8C9196] focus:outline-none focus:border-[#D9381E] focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed transition-colors resize-none"
             />
 
             {/* Image Upload & Crop */}
@@ -248,6 +285,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/png,image/jpeg,image/webp"
+              disabled={isGenerating}
               className="hidden"
               onChange={(e) => {
                 handleFileChange(e.target.files?.[0]);
@@ -258,25 +296,27 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             {!uploadedImage ? (
               <button
                 type="button"
+                disabled={isGenerating}
                 onClick={() => fileInputRef.current?.click()}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
+                  if (isGenerating) return;
                   handleFileChange(e.dataTransfer.files?.[0]);
                 }}
-                className="w-full flex items-center justify-center gap-2.5 px-3 py-3 rounded-lg border border-dashed border-[#CECEC7] bg-[#FAFAF8] hover:border-[#D9381E] hover:bg-[#FFF9F7] text-xs font-medium text-[#5C6166] hover:text-[#1E2022] transition-colors"
+                className="w-full flex items-center justify-center gap-2.5 px-3 py-3 rounded-lg border border-dashed border-[#CECEC7] bg-[#FAFAF8] hover:border-[#D9381E] hover:bg-[#FFF9F7] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[#5C6166] hover:text-[#1E2022] transition-colors cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-[#D9381E] shrink-0" />
                 <span>Görsel yükle (Fotoğraf, şeffaf PNG, 3/4 karakter)</span>
               </button>
             ) : (
-              <div className="rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-2.5 space-y-2">
+              <div className="rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-3 space-y-2.5">
                 <div className="flex items-center gap-3">
                   <img
                     src={uploadedImage}
                     alt="Yüklenen referans görsel"
                     referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-md object-contain bg-[#EFEFEA] border border-[#E4E4DF] shrink-0"
+                    className="w-14 h-14 rounded-lg object-contain bg-[#EFEFEA] border border-[#E4E4DF] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-[#1E2022] truncate">
@@ -285,17 +325,19 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     <div className="flex items-center gap-2 mt-1.5">
                       <button
                         type="button"
+                        disabled={isGenerating}
                         onClick={() => setCropOpen(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] rounded-md hover:border-[#1E2022] transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] rounded-md hover:border-[#1E2022] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Crop className="w-3 h-3" />
                         Kırp
                       </button>
                       <button
                         type="button"
+                        disabled={isGenerating}
                         onClick={() => onUploadedImageChange(null)}
                         aria-label="Görseli kaldır"
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#5C6166] hover:text-[#D9381E] rounded-md transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#5C6166] hover:text-[#D9381E] disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
                         Kaldır
@@ -306,16 +348,20 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
+                    disabled={isGenerating}
                     onClick={onGenerateLocal3D}
-                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    data-testid="studio-image-local-3d-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Box className="w-3.5 h-3.5 text-[#D9381E]" />
                     Yerel 3B (AI&apos;sız)
                   </button>
                   <button
                     type="button"
+                    disabled={isGenerating}
                     onClick={onConvertLocalImage}
-                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    data-testid="studio-image-local-2d-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Grid2x2 className="w-3.5 h-3.5 text-[#1D5FD6]" />
                     2B Mozaik (AI&apos;sız)
@@ -334,7 +380,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           <hr className="border-[#ECECE7]" />
 
           {/* Design Style */}
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <span className="block font-display text-sm font-semibold text-[#1E2022]">
               Tasarım Stili
             </span>
@@ -345,9 +391,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   <button
                     key={key}
                     type="button"
+                    disabled={isGenerating}
                     onClick={() => onStyleChange(key)}
                     aria-pressed={active}
-                    className={`px-2.5 py-2 text-left rounded-lg border text-xs font-medium transition-colors ${
+                    className={`px-2.5 py-2 text-left rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                       active
                         ? 'border-[#1E2022] bg-[#1E2022] text-white'
                         : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
@@ -360,44 +407,148 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             </div>
           </section>
 
-          {/* Scale & Budget */}
-          <section className="space-y-2">
-            <span className="block font-display text-sm font-semibold text-[#1E2022]">
-              Ölçek ve Parça Bütçesi
-            </span>
-            <div className="space-y-1.5">
+          {/* Scale Presets + Fine Model Stud Resolution Control */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-semibold text-[#1E2022]">
+                Model Boyutu (Stud Ayarı)
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-[#5C6166]">
+                {model.stats.widthStuds}×{model.stats.depthStuds}×{model.stats.heightLayers} stud
+              </span>
+            </div>
+
+            {/* Quick Scale Presets */}
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Hızlı ölçek ön ayarları">
               {(Object.keys(SCALE_SPECS) as ScalePreset[]).map((key) => {
                 const active = scale === key;
-                const spec = SCALE_SPECS[key];
+                const shortLabel =
+                  key === 'compact' ? 'Kompakt' : key === 'balanced' ? 'Dengeli' : 'Detaylı';
                 return (
                   <button
                     key={key}
                     type="button"
+                    disabled={isGenerating}
                     onClick={() => onScaleChange(key)}
                     aria-pressed={active}
-                    className={`w-full px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
+                    title={SCALE_SPECS[key].rangeLabel}
+                    className={`px-2 py-1.5 text-center rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                       active
-                        ? 'border-[#D9381E] bg-[#FFF8F6]'
-                        : 'border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#BCBCB4]'
+                        ? 'border-[#D9381E] bg-[#FFF8F6] text-[#D9381E]'
+                        : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
                     }`}
                   >
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs font-semibold text-[#1E2022] whitespace-nowrap">
-                        {spec.label}
-                      </span>
-                      <span className="text-[11px] font-mono tabular-nums text-[#5C6166] whitespace-nowrap">
-                        {spec.rangeLabel}
-                      </span>
-                    </div>
+                    {shortLabel}
                   </button>
                 );
               })}
             </div>
+
+            {/* Live Stud Count Slider with Steppers */}
+            <div className="rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="studio-stud-slider"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E2022]"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#D9381E]" />
+                  Hedef Stud Çözünürlüğü
+                </label>
+                <span className="text-xs font-mono tabular-nums font-bold text-[#D9381E]">
+                  {clampedStuds} stud
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isGenerating || clampedStuds <= minStuds}
+                  onClick={() => onTargetStudsChange(Math.max(minStuds, clampedStuds - 1))}
+                  aria-label="Stud sayısını azalt"
+                  className="w-7 h-7 rounded-md border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center text-[#1E2022] transition-colors cursor-pointer shrink-0"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  id="studio-stud-slider"
+                  data-testid="studio-stud-slider"
+                  type="range"
+                  min={minStuds}
+                  max={maxStuds}
+                  step={1}
+                  disabled={isGenerating}
+                  value={clampedStuds}
+                  onChange={(e) => onTargetStudsChange(Number(e.target.value))}
+                  className="flex-1 h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                />
+                <button
+                  type="button"
+                  disabled={isGenerating || clampedStuds >= maxStuds}
+                  onClick={() => onTargetStudsChange(Math.min(maxStuds, clampedStuds + 1))}
+                  aria-label="Stud sayısını artır"
+                  className="w-7 h-7 rounded-md border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center text-[#1E2022] transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex justify-between text-[10px] text-[#8C9196] font-mono">
+                <span>{minStuds} (Az filament)</span>
+                <span>{Math.round((minStuds + maxStuds) / 2)} (Dengeli)</span>
+                <span>{maxStuds} (Yüksek detay)</span>
+              </div>
+            </div>
           </section>
 
-          {/* Color Economy + Hollowing */}
-          <section className="space-y-4">
+          {/* Filament Economy, Color Limit & Smart Geometry */}
+          <section className="space-y-3.5 rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-3.5">
+            {/* Print Profile (Eco vs Standard) */}
             <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E2022]">
+                  <Leaf className="w-3.5 h-3.5 text-[#2E8B47]" />
+                  Filament Profili
+                </span>
+                <span className="text-[11px] font-mono tabular-nums font-semibold text-[#2E8B47]">
+                  ~{model.stats.estimatedGramsPla} g PLA
+                </span>
+              </div>
+              <div
+                className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAEAE4]"
+                role="group"
+                aria-label="Filament baskı profili"
+              >
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onPrintProfileChange('eco')}
+                  aria-pressed={printProfile === 'eco'}
+                  className={`px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                    printProfile === 'eco'
+                      ? 'bg-white text-[#1B5A32] shadow-2xs'
+                      : 'text-[#5C6166] hover:text-[#1E2022]'
+                  }`}
+                >
+                  Ekonomik (-%45 PLA)
+                </button>
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onPrintProfileChange('standard')}
+                  aria-pressed={printProfile === 'standard'}
+                  className={`px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+                    printProfile === 'standard'
+                      ? 'bg-white text-[#1E2022] shadow-2xs'
+                      : 'text-[#5C6166] hover:text-[#1E2022]'
+                  }`}
+                >
+                  Standart LEGO
+                </button>
+              </div>
+            </div>
+
+            {/* Color Economy */}
+            <div className="space-y-1.5 pt-2.5 border-t border-[#EAEAE4]">
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="color-economy-slider"
@@ -415,125 +566,144 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 min={4}
                 max={12}
                 step={1}
+                disabled={isGenerating}
                 value={maxColors}
                 onChange={(e) => onMaxColorsChange(Number(e.target.value))}
-                className="w-full h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer"
+                className="w-full h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               />
-              <div className="flex justify-between text-[11px] text-[#8C9196] font-mono">
+              <div className="flex justify-between text-[10px] text-[#8C9196] font-mono">
                 <span>4 (En ucuz)</span>
                 <span>8 (Dengeli)</span>
                 <span>12 (Detaylı)</span>
               </div>
             </div>
 
-            {/* Smart Hollowing (3D only) & Side-Lock Toggle (both 3D overhangs and 2D color-separated mosaics) */}
-            <div className="space-y-3.5 pt-1">
-              {model.stats.layerCount > 1 && (
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <label
-                      htmlFor="hollow-toggle"
-                      className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                    >
-                      İçi Boşalt (Ekonomik Kabuk)
-                    </label>
-                    <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
-                      {hollowEnabled
-                        ? hollowSavingsPct > 0
-                          ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
-                          : 'İnce kabuk olduğu için ek iç boşaltma gerekmedi'
-                        : 'Dolu gövde aktif (daha fazla filament harcar)'}
-                    </p>
-                  </div>
-                  <button
-                    id="hollow-toggle"
-                    type="button"
-                    role="switch"
-                    aria-checked={hollowEnabled}
-                    aria-label="İçi Boşalt Ekonomik Kabuk Modu"
-                    onClick={() => onHollowToggle(!hollowEnabled)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                        hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+            {/* Smart Hollowing (3D only) & Conditional Side-Lock Toggle (shown ONLY when needed) */}
+            {(model.stats.layerCount > 1 || model.stats.needsSideLocks) && (
+              <div className="space-y-3 pt-2.5 border-t border-[#EAEAE4]">
+                {model.stats.layerCount > 1 && (
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <label
+                        htmlFor="hollow-toggle"
+                        className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                      >
+                        İçi Boşalt (Ekonomik Kabuk)
+                      </label>
+                      <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
+                        {hollowEnabled
+                          ? hollowSavingsPct > 0
+                            ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
+                            : 'İnce kabuk olduğu için ek iç boşaltma gerekmedi'
+                          : 'Dolu gövde aktif (daha fazla filament harcar)'}
+                      </p>
+                    </div>
+                    <button
+                      id="hollow-toggle"
+                      type="button"
+                      role="switch"
+                      disabled={isGenerating}
+                      aria-checked={hollowEnabled}
+                      aria-label="İçi Boşalt Ekonomik Kabuk Modu"
+                      onClick={() => onHollowToggle(!hollowEnabled)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
                       }`}
-                    />
-                  </button>
-                </div>
-              )}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          hollowEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
 
-              <div
-                className={`flex items-start justify-between gap-3 ${
-                  model.stats.layerCount > 1 ? 'pt-2.5 border-t border-[#F0F0EC]' : ''
-                }`}
-              >
-                <div>
-                  <label
-                    htmlFor="sidelocks-toggle"
-                    className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
-                  >
-                    {model.stats.layerCount === 1
-                      ? 'Yandan Geçmeli Kilit (2B Parça Birleştirici)'
-                      : 'Yandan Geçmeli Kilit (Çıkıntı Tutucu)'}
-                  </label>
-                  <p
-                    className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
-                    data-testid="studio-sidelocks-summary"
-                  >
-                    {sideLocksEnabled
-                      ? model.stats.layerCount === 1
-                        ? model.stats.sideLockPairCount > 0
-                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
-                          : 'Aktif · Tek parçalı 2B model'
-                        : model.stats.sideLockPairCount > 0
-                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · ${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi`
-                          : 'Aktif · Bu modelde ekstra yan kilit gerekmedi'
-                      : model.stats.layerCount === 1
-                        ? 'Kapalı · 2B renk parçaları birbirine kilitlenmez'
-                        : 'Kapalı · Çıkıntı parçalarında yan geçme üretilmez'}
-                  </p>
-                </div>
-                <button
-                  id="sidelocks-toggle"
-                  data-testid="studio-sidelocks-toggle"
-                  type="button"
-                  role="switch"
-                  aria-checked={sideLocksEnabled}
-                  aria-label="Yandan Geçmeli Kilit"
-                  onClick={() => onSideLocksToggle(!sideLocksEnabled)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                      sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                {model.stats.needsSideLocks && (
+                  <div
+                    className={`flex items-start justify-between gap-3 ${
+                      model.stats.layerCount > 1 ? 'pt-2.5 border-t border-[#ECECE7]' : ''
                     }`}
-                  />
-                </button>
+                  >
+                    <div>
+                      <label
+                        htmlFor="sidelocks-toggle"
+                        className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
+                      >
+                        {model.stats.layerCount === 1
+                          ? 'Yandan Geçmeli Kilit (2B Parça Birleştirici)'
+                          : 'Yandan Geçmeli Kilit (Çıkıntı Tutucu)'}
+                      </label>
+                      <p
+                        className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
+                        data-testid="studio-sidelocks-summary"
+                      >
+                        {sideLocksEnabled
+                          ? model.stats.layerCount === 1
+                            ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
+                            : `${model.stats.sideLockPairCount} kırlangıç geçme · ${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi`
+                          : model.stats.layerCount === 1
+                            ? 'Kapalı · 2B renk parçaları birbirine kilitlenmez'
+                            : 'Kapalı · Çıkıntı parçalarında yan geçme üretilmez'}
+                      </p>
+                    </div>
+                    <button
+                      id="sidelocks-toggle"
+                      data-testid="studio-sidelocks-toggle"
+                      type="button"
+                      role="switch"
+                      disabled={isGenerating}
+                      aria-checked={sideLocksEnabled}
+                      aria-label="Yandan Geçmeli Kilit"
+                      onClick={() => onSideLocksToggle(!sideLocksEnabled)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          sideLocksEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
           </section>
 
-          {/* Error / Fallback Info Feedback */}
+          {/* Error / Fallback Info Feedback (Dismissible) */}
           {errorMessage && (
             <div
               role="alert"
-              className="rounded-lg border border-[#D9381E]/35 bg-[#FFF5F3] px-3 py-2.5 text-xs text-[#9E2412]"
+              className="flex items-start justify-between gap-2 rounded-lg border border-[#D9381E]/35 bg-[#FFF5F3] px-3 py-2.5 text-xs text-[#9E2412]"
             >
-              {errorMessage}
+              <span>{errorMessage}</span>
+              <button
+                type="button"
+                onClick={onClearError}
+                aria-label="Uyarıyı kapat"
+                className="p-0.5 text-[#9E2412]/70 hover:text-[#9E2412] shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
           {infoMessage && (
             <div
               role="status"
-              className="rounded-lg border border-[#D4B483] bg-[#FDF8EF] px-3 py-2.5 text-xs text-[#6E4F1D]"
+              className="flex items-start justify-between gap-2 rounded-lg border border-[#D4B483] bg-[#FDF8EF] px-3 py-2.5 text-xs text-[#6E4F1D]"
             >
-              {infoMessage}
+              <span>{infoMessage}</span>
+              <button
+                type="button"
+                onClick={onClearError}
+                aria-label="Bilgiyi kapat"
+                className="p-0.5 text-[#6E4F1D]/70 hover:text-[#6E4F1D] shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -543,7 +713,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => onGenerateAi(false)}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
             >
               {isGenerating ? (
                 <>
@@ -564,7 +734,29 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </p>
             )}
 
-            {isGenerating && onCancelGenerate ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={onGenerateLocal3D}
+                data-testid="studio-local-3d-btn"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
+                Yerel 3B (AI&apos;sız)
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => onGenerateAi(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Varyasyon
+              </button>
+            </div>
+
+            {isGenerating && onCancelGenerate && (
               <button
                 type="button"
                 onClick={onCancelGenerate}
@@ -572,28 +764,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               >
                 İptal Et
               </button>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={onGenerateLocal3D}
-                  data-testid="studio-local-3d-btn"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-50 text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
-                  Yerel 3B (AI&apos;sız)
-                </button>
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => onGenerateAi(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-50 text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Varyasyon
-                </button>
-              </div>
             )}
           </section>
 
@@ -666,12 +836,13 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       <button
                         key={preset.id}
                         type="button"
+                        disabled={isGenerating}
                         onClick={() => {
                           onSelectPreset(preset.id);
                           setIsPresetsOpen(false);
                         }}
                         aria-pressed={active}
-                        className={`w-full px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer ${
+                        className={`w-full px-3 py-2 text-left rounded-lg border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                           active
                             ? 'border-[#1E2022] bg-[#F4F4F0]'
                             : 'border-[#E4E4DF] bg-white hover:border-[#BCBCB4]'
@@ -720,9 +891,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             >
               <button
                 type="button"
+                disabled={isGenerating}
                 aria-pressed={model.stats.layerCount > 1}
                 onClick={() => onSwitchDimension('3d')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
                   model.stats.layerCount > 1
                     ? 'bg-white text-[#1E2022] shadow-xs'
                     : 'text-[#5C6166] hover:text-[#1E2022]'
@@ -733,9 +905,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isGenerating}
                 aria-pressed={model.stats.layerCount <= 1}
                 onClick={() => onSwitchDimension('2d')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
                   model.stats.layerCount <= 1
                     ? 'bg-white text-[#1E2022] shadow-xs'
                     : 'text-[#5C6166] hover:text-[#1E2022]'
@@ -748,9 +921,28 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           </div>
 
           <div
-            className="flex flex-wrap items-center gap-2 text-xs text-[#5C6166] font-mono tabular-nums"
+            className="flex flex-wrap items-center gap-2.5 text-xs text-[#5C6166] font-mono tabular-nums"
             data-testid="studio-summary-metrics"
           >
+            {/* Active Filament Color Swatches */}
+            {activeSwatches.length > 0 && (
+              <div
+                className="hidden md:flex items-center gap-1 pr-1.5 border-r border-[#E4E4DF]"
+                aria-label="Aktif filament renkleri"
+              >
+                {activeSwatches.slice(0, 8).map((swatch) => (
+                  <span
+                    key={swatch.colorId}
+                    title={`${swatch.colorName} (${swatch.bricks} tuğla)`}
+                    style={{ backgroundColor: swatch.hex }}
+                    className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
+                  />
+                ))}
+                {activeSwatches.length > 8 && (
+                  <span className="text-[10px] text-[#8C9196]">+{activeSwatches.length - 8}</span>
+                )}
+              </div>
+            )}
             <span>
               <strong className="text-[#1E2022] font-semibold">{model.stats.brickCount}</strong> tuğla
             </span>
@@ -763,11 +955,11 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <strong className="text-[#1E2022] font-semibold">{model.stats.colorCount}</strong> renk
             </span>
             <span aria-hidden="true">·</span>
-            <span>
-              <strong className="text-[#1E2022] font-semibold">
+            <span className="inline-flex items-center gap-1">
+              <strong className="text-[#1B5A32] font-semibold">
                 ~{model.stats.estimatedGramsPla} g
-              </strong>{' '}
-              PLA
+              </strong>
+              <span>PLA</span>
             </span>
             <span aria-hidden="true" className="hidden sm:inline">
               ·
@@ -780,6 +972,17 @@ export const StudioTab: React.FC<StudioTabProps> = ({
 
         {/* 3D Canvas Container */}
         <div className="flex-1 relative min-h-0">
+          {isGenerating && (
+            <div
+              role="status"
+              className="absolute top-3 left-3 z-10 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-[#E4E4DF] shadow-sm text-xs font-medium text-[#1E2022]"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D9381E]" />
+              <span>
+                AI tasarım hazırlanıyor{elapsedSec > 0 ? ` (${elapsedSec} sn)` : '...'}
+              </span>
+            </div>
+          )}
           <LazyBrickViewport3D
             model={model}
             mode="studio"

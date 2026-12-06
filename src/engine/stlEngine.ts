@@ -3,6 +3,7 @@ import {
   PLA_DENSITY_G_PER_CM3,
   computeBrickPlasticVolumeMm3,
   getBomTypeLabel,
+  getBrickPhysicalDims,
   parseVoxelKey,
   voxelKey,
 } from './voxelEngine';
@@ -16,6 +17,7 @@ import type {
   ExternalStlAnalysis,
   MonolithicPrintMetrics,
   PackedPlatePlacement,
+  PrintProfile,
   SideLockConnector,
   SideLockDirection,
   StlExportOptions,
@@ -196,6 +198,53 @@ class MeshBuilder {
   }
 
   /**
+   * Watertight vertical hollow annular tube (real LEGO underside coupling ring!) from z0 to z1 (Z-up).
+   * Cuts underside coupling plastic by ~45-55% while preserving genuine stud friction clutch.
+   */
+  addHollowCylinder(
+    cx: number,
+    cy: number,
+    z0: number,
+    z1: number,
+    outerR: number,
+    innerR: number,
+    segments = 12,
+  ) {
+    if (z1 <= z0 || outerR <= 0) return;
+    if (innerR <= 0.25 || innerR >= outerR - 0.25) {
+      this.addCylinder(cx, cy, z0, z1, outerR, outerR, segments);
+      return;
+    }
+    const { cos, sin } = getCircleTrig(segments);
+    this.ensureCapacity(segments * 72);
+    for (let i = 0; i < segments; i++) {
+      const c0 = cos[i];
+      const s0 = sin[i];
+      const c1 = cos[i + 1];
+      const s1 = sin[i + 1];
+
+      const ox0 = cx + c0 * outerR;
+      const oy0 = cy + s0 * outerR;
+      const ox1 = cx + c1 * outerR;
+      const oy1 = cy + s1 * outerR;
+
+      const ix0 = cx + c0 * innerR;
+      const iy0 = cy + s0 * innerR;
+      const ix1 = cx + c1 * innerR;
+      const iy1 = cy + s1 * innerR;
+
+      // Outer vertical wall (outward normal)
+      this.pushQuadCoords(ox0, oy0, z0, ox1, oy1, z0, ox1, oy1, z1, ox0, oy0, z1);
+      // Inner vertical wall (inward normal toward bore center)
+      this.pushQuadCoords(ix1, iy1, z0, ix0, iy0, z0, ix0, iy0, z1, ix1, iy1, z1);
+      // Top annular ring (+Z)
+      this.pushQuadCoords(ox0, oy0, z1, ox1, oy1, z1, ix1, iy1, z1, ix0, iy0, z1);
+      // Bottom annular ring (-Z)
+      this.pushQuadCoords(ox1, oy1, z0, ox0, oy0, z0, ix0, iy0, z0, ix1, iy1, z0);
+    }
+  }
+
+  /**
    * Extrudes a convex 2D polygon (auto-oriented CCW in XY) vertically from z0 to z1 with outward normals.
    */
   addExtrudedConvexPolygon(pts: Array<[number, number]>, z0: number, z1: number) {
@@ -282,28 +331,34 @@ class MeshBuilder {
     pitchMm: number,
     toleranceMm: number,
     sideLocks: SideLockConnector[] = [],
+    printProfile: PrintProfile = 'standard',
   ) {
-    const tol = Math.max(0.05, Math.min(0.35, toleranceMm));
-    const heightMm = pitchMm * 1.2;
+    const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
+    const {
+      tol,
+      heightMm,
+      wall,
+      cavityH: cavityTopZ,
+      studRadius,
+      studHeight,
+      tubeOuterRadius,
+      tubeInnerRadius,
+      ribRadius,
+      slotDepth,
+      slotBottomZ,
+      neckHalf,
+      headHalf,
+      bossSpanHalf,
+      bossTotalDepth,
+    } = dims;
+
     const outerW = sizeX * pitchMm - tol;
     const outerD = sizeY * pitchMm - tol;
-    const wall = Math.max(1.0, pitchMm * 0.16);
-    const roofThickness = Math.max(1.0, pitchMm * 0.15);
-    const studHeight = pitchMm * 0.2125; // 1.7mm at 8mm pitch
 
     const x0 = ox + tol * 0.5;
     const y0 = oy + tol * 0.5;
     const x1 = x0 + outerW;
     const y1 = y0 + outerD;
-    const cavityTopZ = heightMm - roofThickness;
-
-    // Dovetail dimensional constants (100% FDM support-free & stud-clearance safe)
-    const slotDepth = pitchMm * 0.14; // 1.12mm at 8mm pitch
-    const slotBottomZ = Math.min(cavityTopZ - 0.8, studHeight + 0.45); // 2.15mm at 8mm pitch (> 1.7mm stud!)
-    const neckHalf = pitchMm * 0.13; // 1.04mm -> 2.08mm neck opening
-    const headHalf = pitchMm * 0.21; // 1.68mm -> 3.36mm inner flare
-    const bossSpanHalf = Math.min(pitchMm * 0.31, headHalf + 0.8);
-    const bossTotalDepth = Math.max(wall + 0.6, slotDepth + 0.95);
 
     const slotsByDir: Record<SideLockDirection, number[]> = {
       'x-': [],
@@ -513,25 +568,22 @@ class MeshBuilder {
       }
     }
 
-    // 3. Underside inner coupling posts (real brick friction fit!)
+    // 3. Underside hollow coupling rings (real LEGO hollow tubes — saves ~45-55% tube PLA!)
     if (sizeX >= 2 && sizeY >= 2) {
-      const tubeRadius = Math.max(0.9, pitchMm * 0.34 - tol * 0.5);
       for (let ix = 1; ix < sizeX; ix++) {
         for (let iy = 1; iy < sizeY; iy++) {
           const cx = ox + ix * pitchMm;
           const cy = oy + iy * pitchMm;
-          this.addCylinder(cx, cy, 0, cavityTopZ, tubeRadius, tubeRadius, 10);
+          this.addHollowCylinder(cx, cy, 0, cavityTopZ, tubeOuterRadius, tubeInnerRadius, 12);
         }
       }
     } else if (sizeX > 1 && sizeY === 1) {
-      const ribRadius = Math.max(0.65, pitchMm * 0.17);
       for (let ix = 1; ix < sizeX; ix++) {
         const cx = ox + ix * pitchMm;
         const cy = oy + 0.5 * pitchMm;
         this.addCylinder(cx, cy, 0, cavityTopZ, ribRadius, ribRadius, 8);
       }
     } else if (sizeY > 1 && sizeX === 1) {
-      const ribRadius = Math.max(0.65, pitchMm * 0.17);
       for (let iy = 1; iy < sizeY; iy++) {
         const cx = ox + 0.5 * pitchMm;
         const cy = oy + iy * pitchMm;
@@ -540,7 +592,6 @@ class MeshBuilder {
     }
 
     // 4. Top cylindrical studs
-    const studRadius = Math.max(1.2, (pitchMm * 0.6) / 2 - tol * 0.25);
     for (let ix = 0; ix < sizeX; ix++) {
       for (let iy = 0; iy < sizeY; iy++) {
         const cx = ox + (ix + 0.5) * pitchMm;
@@ -622,7 +673,7 @@ function estimatePrintableBrickTriangles(
 ): number {
   let tris = 5 * 12; // 1 ceiling slab + 4 perimeter walls
   if (sx >= 2 && sy >= 2) {
-    tris += (sx - 1) * (sy - 1) * 40; // 10-segment cylinders (4 tris/seg)
+    tris += (sx - 1) * (sy - 1) * 96; // 12-segment hollow coupling rings (8 tris/seg)
   } else if (sx > 1 || sy > 1) {
     tris += (Math.max(sx, sy) - 1) * 32; // 8-segment cylinders (4 tris/seg)
   }
@@ -639,6 +690,7 @@ function layoutColorPlate(
   pitchMm: number,
   toleranceMm: number,
   gapMm: number,
+  printProfile: PrintProfile = 'standard',
 ): ColorPlateLayout {
   const col = getColorById(colorId);
   const sorted = [...bricks].sort((a, b) => {
@@ -686,7 +738,7 @@ function layoutColorPlate(
     placements.push({ brick: b, xMm: cursorX, yMm: cursorY, sx, sy });
 
     const studs = sx * sy;
-    const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm, b.sideLocks);
+    const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm, b.sideLocks, printProfile);
     totalStuds += studs;
     totalVolumeMm3 += volMm3;
     triangleCount += estimatePrintableBrickTriangles(sx, sy, b.sideLocks);
@@ -750,10 +802,20 @@ function buildPlateStlFromLayout(
   layout: ColorPlateLayout,
   pitchMm: number,
   toleranceMm: number,
+  printProfile: PrintProfile = 'standard',
 ): ColorPlateResult {
   const builder = new MeshBuilder(layout.summary.triangleCount);
   for (const p of layout.placements) {
-    builder.addPrintableBrick(p.xMm, p.yMm, p.sx, p.sy, pitchMm, toleranceMm, p.brick.sideLocks);
+    builder.addPrintableBrick(
+      p.xMm,
+      p.yMm,
+      p.sx,
+      p.sy,
+      pitchMm,
+      toleranceMm,
+      p.brick.sideLocks,
+      printProfile,
+    );
   }
   return {
     ...layout.summary,
@@ -781,11 +843,12 @@ export function computeColorPlateLayouts(
   options: StlExportOptions,
 ): ColorPlateLayout[] {
   const gapMm = options.bedGapMm ?? 3.0;
+  const profile = options.printProfile ?? model.printProfile ?? 'standard';
   const byColor = groupBricksByColor(model);
   const layouts: ColorPlateLayout[] = [];
 
   for (const [colorId, bricks] of byColor.entries()) {
-    layouts.push(layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm));
+    layouts.push(layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm, profile));
   }
 
   return layouts.sort((a, b) =>
@@ -815,9 +878,11 @@ export function computeMonolithicPrintMetrics(
   options: StlExportOptions,
 ): MonolithicPrintMetrics {
   const pitch = options.pitchMm;
-  const h = pitch * 1.2;
-  const studRadius = (pitch * 0.6) / 2;
-  const studHeight = pitch * 0.2125;
+  const profile = options.printProfile ?? model.printProfile ?? 'standard';
+  const dims = getBrickPhysicalDims(pitch, options.toleranceMm, profile);
+  const h = dims.heightMm;
+  const studRadius = dims.studRadius;
+  const studHeight = dims.studHeight;
 
   const { width, height, depth, voxels } = model.rawGrid;
   const widthMm = Number((width * pitch).toFixed(1));
@@ -839,9 +904,9 @@ export function computeMonolithicPrintMetrics(
   let supportPillarCount = 0;
   let supportVolMm3 = 0;
   if (options.includeAutoSupports && model.overhangs.length > 0) {
-    const pillarRadius = Math.max(0.9, pitch * 0.16);
-    const tipRadius = Math.max(0.45, pitch * 0.08);
-    const tipHeight = Math.min(1.6, h * 0.22);
+    const pillarRadius = Math.max(0.8, pitch * (profile === 'eco' ? 0.13 : 0.16));
+    const tipRadius = Math.max(0.4, pitch * 0.08);
+    const tipHeight = Math.min(1.5, h * 0.22);
 
     for (const oh of model.overhangs) {
       const zBottom = oh.supportBottomY * h;
@@ -868,8 +933,9 @@ export function computeMonolithicPrintMetrics(
   }
 
   const supportVolumeCm3 = Number((supportVolMm3 / 1000).toFixed(2));
-  // Matches parseStlBuffer Mode B monolithic slicer factor (~20% infill + 2 walls = 0.45) + 100% solid breakaway supports
-  const effectiveVolumeCm3 = solidBodyCm3 * 0.45 + supportVolMm3 / 1000;
+  // Eco profile recommends 12% gyroid infill + 2 walls (~0.32 solid factor) vs standard ~20% infill (~0.45)
+  const infillSolidFactor = profile === 'eco' ? 0.32 : 0.45;
+  const effectiveVolumeCm3 = solidBodyCm3 * infillSolidFactor + supportVolMm3 / 1000;
   const estimatedGramsPla = Number((effectiveVolumeCm3 * PLA_DENSITY_G_PER_CM3).toFixed(1));
   const estimatedPrintMinutes = Math.max(12, Math.round(estimatedGramsPla * 4.8 + 10));
 
@@ -894,16 +960,17 @@ export function generateSingleColorPlateStl(
   options: StlExportOptions,
 ): ColorPlateResult | null {
   const gapMm = options.bedGapMm ?? 3.0;
+  const profile = options.printProfile ?? model.printProfile ?? 'standard';
   const bricks = model.bricks.filter((b) => b.colorId === colorId);
   if (bricks.length === 0) return null;
-  const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm);
-  return buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm);
+  const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm, profile);
+  return buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile);
 }
 
 /**
  * MODE A — Parçalı LEGO Brick Baskı:
  * Groups bricks by color and packs each color onto a flat build plate (Z=0),
- * with real studs, underside socket cavities, and configurable tolerance.
+ * with real studs, underside hollow coupling tubes, and configurable tolerance & filament profile.
  * NEVER adds auto-support pillars (all bricks rest flat on the print bed).
  */
 export function generateColorPlateStls(
@@ -911,12 +978,13 @@ export function generateColorPlateStls(
   options: StlExportOptions,
 ): ColorPlateResult[] {
   const gapMm = options.bedGapMm ?? 3.0;
+  const profile = options.printProfile ?? model.printProfile ?? 'standard';
   const byColor = groupBricksByColor(model);
   const results: ColorPlateResult[] = [];
 
   for (const [colorId, bricks] of byColor.entries()) {
-    const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm);
-    results.push(buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm));
+    const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm, profile);
+    results.push(buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile));
   }
 
   return results.sort((a, b) =>
@@ -936,9 +1004,11 @@ export function generateMonolithicStl(
   options: StlExportOptions,
 ): { buffer: ArrayBuffer; triangleCount: number; supportPillarCount: number } {
   const pitch = options.pitchMm;
-  const h = pitch * 1.2;
-  const studRadius = (pitch * 0.6) / 2;
-  const studHeight = pitch * 0.2125;
+  const profile = options.printProfile ?? model.printProfile ?? 'standard';
+  const dims = getBrickPhysicalDims(pitch, options.toleranceMm, profile);
+  const h = dims.heightMm;
+  const studRadius = dims.studRadius;
+  const studHeight = dims.studHeight;
 
   // Use rawGrid for monolithic solid interior or finalGrid if hollowed; monolithic uses rawGrid outer shell
   // so it prints cleanly as one solid slicer-infilled statue!
@@ -1023,9 +1093,9 @@ export function generateMonolithicStl(
 
   let supportPillarCount = 0;
   if (options.includeAutoSupports && model.overhangs.length > 0) {
-    const pillarRadius = Math.max(0.9, pitch * 0.16);
-    const tipRadius = Math.max(0.45, pitch * 0.08);
-    const tipHeight = Math.min(1.6, h * 0.22);
+    const pillarRadius = Math.max(0.8, pitch * (profile === 'eco' ? 0.13 : 0.16));
+    const tipRadius = Math.max(0.4, pitch * 0.08);
+    const tipHeight = Math.min(1.5, h * 0.22);
 
     for (const oh of model.overhangs) {
       const cx = (oh.x + 0.5) * pitch;

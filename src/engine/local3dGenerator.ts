@@ -11,18 +11,20 @@ interface LocalPromptRequest {
 }
 
 const COLOR_KEYWORDS: Array<{ colorId: string; words: string[] }> = [
-  { colorId: 'red', words: ['kırmızı', 'kirmizi', 'al ', 'red', 'crimson'] },
+  { colorId: 'red', words: ['kırmızı', 'kirmizi', 'red', 'crimson'] },
   { colorId: 'dark_red', words: ['bordo', 'vişne', 'visne', 'maroon'] },
   { colorId: 'orange', words: ['turuncu', 'portakal', 'orange'] },
   { colorId: 'yellow', words: ['sarı', 'sari', 'yellow', 'limon'] },
   { colorId: 'gold', words: ['altın', 'altin', 'gold', 'bronz'] },
-  { colorId: 'green', words: ['yeşil', 'yesil', 'green', 'zümrüt'] },
-  { colorId: 'lime', words: ['fıstık', 'fistik', 'lime', 'neon yeşil'] },
   { colorId: 'dark_green', words: ['orman yeşili', 'koyu yeşil', 'dark green'] },
-  { colorId: 'blue', words: ['mavi', 'blue', 'kobalt'] },
-  { colorId: 'navy', words: ['lacivert', 'navy', 'koyu mavi'] },
-  { colorId: 'cyan', words: ['turkuaz', 'cyan', 'cam göbeği', 'aqua'] },
+  { colorId: 'lime', words: ['fıstık', 'fistik', 'lime', 'neon yeşil'] },
+  { colorId: 'green', words: ['yeşil', 'yesil', 'green', 'zümrüt'] },
+  { colorId: 'teal', words: ['cam göbeği', 'cam gobegi', 'teal'] },
+  { colorId: 'cyan', words: ['turkuaz', 'cyan', 'aqua'] },
   { colorId: 'sky_blue', words: ['açık mavi', 'acik mavi', 'gök mavi', 'sky blue', 'buz mavi'] },
+  { colorId: 'indigo', words: ['çivit', 'civit', 'indigo'] },
+  { colorId: 'navy', words: ['lacivert', 'navy', 'koyu mavi'] },
+  { colorId: 'blue', words: ['mavi', 'blue', 'kobalt'] },
   { colorId: 'purple', words: ['mor', 'purple', 'eflatun'] },
   { colorId: 'lavender', words: ['lila', 'lavanta', 'lavender'] },
   { colorId: 'pink', words: ['pembe', 'pink'] },
@@ -32,8 +34,9 @@ const COLOR_KEYWORDS: Array<{ colorId: string; words: string[] }> = [
   { colorId: 'black', words: ['siyah', 'kara', 'black'] },
   { colorId: 'anthracite', words: ['antrasit', 'koyu gri', 'dark gray'] },
   { colorId: 'light_gray', words: ['gri', 'gümüş', 'gumus', 'gray', 'grey', 'silver'] },
+  { colorId: 'dark_brown', words: ['koyu kahve', 'dark brown'] },
   { colorId: 'brown', words: ['kahverengi', 'kahve', 'çikolata', 'brown'] },
-  { colorId: 'tan', words: ['kum', 'ten', 'tan'] },
+  { colorId: 'tan', words: ['kum rengi', 'kum kahve', 'ten rengi'] },
 ];
 
 const COMPLEMENT_ACCENT: Record<string, string> = {
@@ -45,6 +48,8 @@ const COMPLEMENT_ACCENT: Record<string, string> = {
   green: 'cream',
   lime: 'dark_green',
   dark_green: 'gold',
+  teal: 'cream',
+  indigo: 'white',
   blue: 'cyan',
   navy: 'yellow',
   cyan: 'white',
@@ -58,12 +63,31 @@ const COMPLEMENT_ACCENT: Record<string, string> = {
   black: 'red',
   anthracite: 'cyan',
   light_gray: 'blue',
+  dark_brown: 'tan',
   brown: 'cream',
   tan: 'brown',
 };
 
 function normalizeText(text: string): string {
   return text.toLocaleLowerCase('tr-TR').trim();
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Word-boundary safe matcher for Turkish/English prompts so words like "cam göbeği" never trigger
+ * "çam ağacı", and "kartal"/"tavşan"/"armored" never trigger false color/subject keywords.
+ */
+function findWordIndex(normalizedPrompt: string, phrase: string): number {
+  const re = new RegExp(`(?:^|[^a-zçğıöşü0-9])${escapeRegex(phrase)}(?=$|[^a-zçğıöşü0-9]|l[ae]r|l[ıiuü]|s[ıiuü]|n[ıiuü]|y[ıiuü]|d[ae]|t[ae])`, 'i');
+  const m = re.exec(normalizedPrompt);
+  return m ? m.index : -1;
+}
+
+function hasAnyKeyword(normalizedPrompt: string, words: string[]): boolean {
+  return words.some((w) => findWordIndex(normalizedPrompt, w) >= 0);
 }
 
 function hashString(str: string): number {
@@ -76,12 +100,11 @@ function hashString(str: string): number {
 }
 
 function extractPromptColors(normalizedPrompt: string): string[] {
-  const padded = ` ${normalizedPrompt} `;
   const found: Array<{ idx: number; colorId: string }> = [];
   for (const entry of COLOR_KEYWORDS) {
     let earliest = Infinity;
     for (const w of entry.words) {
-      const idx = padded.indexOf(w);
+      const idx = findWordIndex(normalizedPrompt, w);
       if (idx >= 0 && idx < earliest) earliest = idx;
     }
     if (earliest < Infinity && !found.some((f) => f.colorId === entry.colorId)) {
@@ -554,31 +577,31 @@ export function generateLocal3DModelFromPrompt(req: LocalPromptRequest): ModelRe
 
   let recipe: ModelRecipe | null = null;
 
-  // 1. Check dedicated procedural archetypes not covered by the 14 presets
-  if (/(steve|minecraft karakter|kılıçlı|kilicli|şövalye|sovalye|kahraman)/i.test(norm)) {
+  // 1. Check dedicated procedural archetypes using word-boundary safe matching
+  if (hasAnyKeyword(norm, ['steve', 'minecraft karakter', 'kılıçlı', 'kilicli', 'şövalye', 'sovalye', 'kahraman'])) {
     recipe = buildSteveRecipe(primary ?? 'teal', secondary ?? 'indigo', req.style, req.scale);
-  } else if (/(köpek|kopek|dog|puppy|kurt|wolf)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['köpek', 'kopek', 'dog', 'puppy', 'kurt', 'wolf'])) {
     recipe = buildDogRecipe(primary ?? 'tan', secondary ?? 'cream', 'red', req.style, req.scale);
-  } else if (/(tavşan|tavsan|rabbit|bunny)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['tavşan', 'tavsan', 'rabbit', 'bunny'])) {
     recipe = buildRabbitRecipe(primary ?? 'white', secondary ?? 'cream', 'pink', req.style, req.scale);
-  } else if (/(araba|otomobil|yarış|yaris|car|kamyon|tır|f1)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['araba', 'otomobil', 'yarış', 'yaris', 'car', 'kamyon', 'f1'])) {
     recipe = buildCarRecipe(primary ?? 'red', secondary ?? 'white', req.style, req.scale);
-  } else if (/(kalp|heart|aşk|ask|sevgi)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['kalp', 'heart', 'aşk', 'ask', 'sevgi'])) {
     recipe = buildHeartRecipe(primary ?? 'red', secondary ?? 'pink', req.style, req.scale);
-  } else if (/(kardan adam|snowman|kış|kis)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['kardan adam', 'snowman', 'kış', 'kis'])) {
     recipe = buildSnowmanRecipe(primary ?? 'red', req.style, req.scale);
-  } else if (/(ağaç|agac|çam|cam |orman|tree|yılbaşı|yilbasi)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['ağaç', 'agac', 'çam', 'orman', 'tree', 'yılbaşı', 'yilbasi'])) {
     recipe = buildTreeRecipe(primary ?? 'green', secondary ?? 'red', req.style, req.scale);
-  } else if (/(kale|kule|şato|sato|castle|tower)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['kale', 'kule', 'şato', 'sato', 'castle', 'tower'])) {
     recipe = buildCastleRecipe(primary ?? 'light_gray', secondary ?? 'blue', req.style, req.scale);
-  } else if (/(ejderha|dragon|canavar|monster)/i.test(norm)) {
+  } else if (hasAnyKeyword(norm, ['ejderha', 'dragon', 'canavar', 'monster'])) {
     recipe = buildDragonRecipe(primary ?? 'red', secondary ?? 'yellow', 'dark_red', req.style, req.scale);
   }
 
   // 2. Match against handcrafted 14 preset templates + apply prompt color customization
   if (!recipe) {
     for (const rule of PRESET_KEYWORD_RULES) {
-      if (rule.keywords.some((kw) => norm.includes(kw))) {
+      if (hasAnyKeyword(norm, rule.keywords)) {
         const preset = PRESET_TEMPLATES.find((p) => p.id === rule.presetId);
         if (preset) {
           recipe = recolorRecipePrimary(preset.recipe, requestedColors);

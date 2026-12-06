@@ -6,11 +6,13 @@ import {
   computeBrickPlasticVolumeMm3,
   detectOverhangs,
   ensureConnectivityAndGrounding,
+  getBrickPhysicalDims,
   hollowVoxels,
   mergeVoxelsToBricks,
   normalizeVoxelGrid,
   parseVoxelKey,
   rasterizeRecipe,
+  resampleVoxelGrid,
   voxelKey,
 } from '../voxelEngine';
 import { PLA_PALETTE, findNearestColor, quantizeGridColors } from '../palette';
@@ -1069,6 +1071,242 @@ test('local 3D prompt generator includes dedicated Minecraft Steve archetype', (
   assert.ok(model.bom.some((b) => b.colorId === 'teal'));
   assert.ok(model.bom.some((b) => b.colorId === 'indigo'));
 });
+
+test('eco print profile saves >= 30% PLA over standard and reconciles STL mesh volume within 3%', () => {
+  const stdModel = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+    printProfile: 'standard',
+  });
+  const ecoModel = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+    printProfile: 'eco',
+  });
+
+  const savingsRatio = (stdModel.stats.estimatedGramsPla - ecoModel.stats.estimatedGramsPla) / stdModel.stats.estimatedGramsPla;
+  assert.ok(
+    savingsRatio >= 0.3,
+    `Expected Eco profile to save >= 30% PLA, got ${(savingsRatio * 100).toFixed(1)}% (${stdModel.stats.estimatedGramsPla}g -> ${ecoModel.stats.estimatedGramsPla}g)`,
+  );
+  assert.ok(ecoModel.stats.heightMm < stdModel.stats.heightMm, 'Eco profile uses lower 0.9x brick height');
+
+  const ecoDims = getBrickPhysicalDims(8, 0.15, 'eco');
+  assert.ok(ecoDims.tubeInnerRadius > 0, 'Hollow underside coupling rings must be active');
+
+  // Reconcile Mode A Eco STL signed-tetrahedron mesh volume with analytical volume
+  const ecoPlates = generateColorPlateStls(ecoModel, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    bedGapMm: 3,
+    printProfile: 'eco',
+  });
+  assert.equal(ecoPlates.length, ecoModel.stats.colorCount);
+  for (const plate of ecoPlates) {
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}-eco.stl`);
+    const relDiff = Math.abs(parsed.volumeCm3 - plate.estimatedVolumeCm3) / plate.estimatedVolumeCm3;
+    assert.ok(
+      relDiff < 0.03,
+      `Eco STL plate ${plate.colorId}: analytical ${plate.estimatedVolumeCm3}cm3 vs mesh ${parsed.volumeCm3}cm3 (${(relDiff * 100).toFixed(2)}%)`,
+    );
+  }
+
+  // Mode B monolithic eco must also save significant PLA over standard
+  const stdMono = computeMonolithicPrintMetrics(stdModel, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+    printProfile: 'standard',
+  });
+  const ecoMono = computeMonolithicPrintMetrics(ecoModel, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+    printProfile: 'eco',
+  });
+  assert.ok(
+    ecoMono.estimatedGramsPla < stdMono.estimatedGramsPla * 0.7,
+    `Expected Eco monolithic PLA < 70% of standard (${ecoMono.estimatedGramsPla}g vs ${stdMono.estimatedGramsPla}g)`,
+  );
+});
+
+test('resampleVoxelGrid cleanly scales 3D and 2D models to target stud resolution while staying grounded', () => {
+  const src3d = rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 8);
+  const compact = resampleVoxelGrid(src3d, 10);
+  const detailed = resampleVoxelGrid(src3d, 22);
+
+  const compactMax = Math.max(compact.width, compact.height, compact.depth);
+  const detailedMax = Math.max(detailed.width, detailed.height, detailed.depth);
+  assert.ok(compactMax >= 9 && compactMax <= 10, `Expected compact max ~10 studs, got ${compactMax}`);
+  assert.ok(detailedMax >= 21 && detailedMax <= 22, `Expected detailed max ~22 studs, got ${detailedMax}`);
+  assert.ok(compact.voxels.size < src3d.voxels.size && detailed.voxels.size > src3d.voxels.size);
+
+  // Grounding check (at least one voxel at y=0)
+  assert.ok(Array.from(compact.voxels.keys()).some((k) => parseVoxelKey(k)[1] === 0));
+  assert.ok(Array.from(detailed.voxels.keys()).some((k) => parseVoxelKey(k)[1] === 0));
+
+  // 2D flat mosaic stays strictly 1 layer high
+  const src2d = project3DGridTo2DMosaicGrid(src3d, 6);
+  const scaled2d = resampleVoxelGrid(src2d, 24);
+  assert.equal(scaled2d.height, 1);
+  assert.ok(Math.max(scaled2d.width, scaled2d.depth) >= 22 && Math.max(scaled2d.width, scaled2d.depth) <= 24);
+});
+
+test('needsSideLocks is false on self-supporting cubes and true (invariant to toggle) on overhangs and 2D mosaics', () => {
+  // Grounded solid 6x6x6 cube has zero overhangs and needs zero side-locks
+  const cubeVoxels = new Map<string, string>();
+  for (let x = 0; x < 6; x++) {
+    for (let y = 0; y < 6; y++) {
+      for (let z = 0; z < 6; z++) {
+        cubeVoxels.set(voxelKey(x, y, z), 'red');
+      }
+    }
+  }
+  const cubeGrid = normalizeVoxelGrid(cubeVoxels);
+  const cubeModel = buildModelFromGrid(
+    cubeGrid,
+    { title: 'Küp', description: 'Desteksiz sağlam küp' },
+    { hollowEnabled: true, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15 },
+  );
+  assert.equal(cubeModel.stats.overhangCount, 0);
+  assert.equal(cubeModel.stats.needsSideLocks, false);
+  assert.equal(cubeModel.stats.sideLockPairCount, 0);
+
+  // Minecraft Chicken has beak/wings -> needsSideLocks must be true EVEN when sideLocksEnabled is false
+  const chickenOn = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    maxColors: 6,
+  });
+  const chickenOff = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: false,
+    maxColors: 6,
+  });
+  assert.equal(chickenOn.stats.needsSideLocks, true);
+  assert.equal(chickenOff.stats.needsSideLocks, true);
+  assert.ok(chickenOn.stats.sideLockPairCount > 0);
+  assert.equal(chickenOff.stats.sideLockPairCount, 0);
+
+  // Multi-brick 2D mosaic needs side-locks regardless of toggle
+  const mosaicGrid = project3DGridTo2DMosaicGrid(rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 6), 6);
+  const mosaicOff = buildModelFromGrid(
+    mosaicGrid,
+    { title: '2B Mozaik', description: 'Test' },
+    { hollowEnabled: true, sideLocksEnabled: false },
+  );
+  assert.equal(mosaicOff.stats.needsSideLocks, true);
+  assert.equal(mosaicOff.stats.sideLockPairCount, 0);
+});
+
+test('localImageTo3d removes checkerboard backgrounds, prunes stray flecks, caps full-frame bas-relief, and honors targetMaxStuds', () => {
+  // 1) Baked-in PNG checkerboard background (white/light-grey 8x8 tiles) with centered red heart/square
+  const w = 48;
+  const h = 48;
+  const checkerData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      const inSubject = x >= 14 && x < 34 && y >= 12 && y < 38;
+      if (inSubject) {
+        checkerData[o] = 215;
+        checkerData[o + 1] = 40;
+        checkerData[o + 2] = 35;
+      } else {
+        const isDarkTile = ((x >> 3) + (y >> 3)) % 2 === 1;
+        const v = isDarkTile ? 204 : 255;
+        checkerData[o] = v;
+        checkerData[o + 1] = v;
+        checkerData[o + 2] = v;
+      }
+      checkerData[o + 3] = 255;
+    }
+  }
+  const checker3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: checkerData }, 'minecraft', 'balanced', 6, 14);
+  const checkerColors = new Set(checker3d.voxels.values());
+  assert.ok(checkerColors.has('red'), 'Subject color should survive checkerboard removal');
+  assert.ok(!checkerColors.has('white') && !checkerColors.has('light_gray'), 'Checkerboard backdrop must be completely stripped');
+  assert.ok(Math.max(checker3d.width, checker3d.height) <= 14, `Expected custom targetMaxStuds <= 14, got ${checker3d.width}x${checker3d.height}`);
+
+  // 2) Transparent PNG with a stray 2x2 alpha fleck in the top-left corner must prune the fleck instead of bridging
+  const fleckData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 16; y < 44; y++) {
+    for (let x = 18; x < 38; x++) {
+      const o = (y * w + x) * 4;
+      fleckData[o] = 30;
+      fleckData[o + 1] = 130;
+      fleckData[o + 2] = 220;
+      fleckData[o + 3] = 255;
+    }
+  }
+  for (let y = 1; y <= 2; y++) {
+    for (let x = 1; x <= 2; x++) {
+      const o = (y * w + x) * 4;
+      fleckData[o] = 220;
+      fleckData[o + 1] = 200;
+      fleckData[o + 2] = 20;
+      fleckData[o + 3] = 255;
+    }
+  }
+  const fleck3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: fleckData }, 'chibi', 'balanced', 6, 14);
+  assert.ok(!Array.from(fleck3d.voxels.values()).includes('yellow'), 'Isolated stray 2x2 corner noise must be pruned');
+  assert.ok(fleck3d.width <= 12, `Cropped subject width should stay tight without corner fleck, got ${fleck3d.width}`);
+
+  // 3) Full-frame colorful photo (no transparent or uniform border) caps 3D thickness to bas-relief (<= 4)
+  const photoData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      photoData[o] = y < 24 ? 60 : 50;
+      photoData[o + 1] = y < 24 ? 150 : 165;
+      photoData[o + 2] = y < 24 ? 230 : 65;
+      photoData[o + 3] = 255;
+    }
+  }
+  const photo3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: photoData }, 'brickheadz', 'detailed', 6, 16);
+  assert.ok(photo3d.depth <= 4, `Full-frame photo must stay shallow bas-relief (depth <= 4), got ${photo3d.depth}`);
+
+  // 4) 2D mosaic respects explicit targetMaxStuds
+  const mosaic20 = convertImageDataTo2DMosaicGrid({ width: w, height: h, data: checkerData }, 'balanced', 6, 20);
+  assert.equal(mosaic20.height, 1);
+  assert.ok(Math.max(mosaic20.width, mosaic20.depth) <= 20);
+});
+
+test('local3dGenerator uses Turkish word boundaries to avoid false substring matches', () => {
+  // "cam göbeği kedi" must NOT match Christmas tree ("cam ") and MUST use teal on a cat
+  const tealCat = generateLocal3DModelFromPrompt({
+    prompt: 'cam göbeği kedi',
+    style: 'chibi',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  const catModel = buildModelFromRecipe(tealCat, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+  assert.ok(
+    !tealCat.title.toLocaleLowerCase('tr-TR').includes('ağac'),
+    `Expected cat archetype, not tree: ${tealCat.title}`,
+  );
+  assert.ok(catModel.bom.some((b) => b.colorId === 'teal'), 'Expected teal color from "cam göbeği"');
+
+  // "metal kartal" must NOT falsely trigger red ("al") inside "kartal"
+  const eagle = generateLocal3DModelFromPrompt({
+    prompt: 'metal kartal',
+    style: 'brickheadz',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  const eagleModel = buildModelFromRecipe(eagle, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+  assert.ok(
+    !eagleModel.bom.some((b) => b.colorId === 'red'),
+    '"kartal" should not trigger false red color match from substring "al"',
+  );
+});
+
 
 
 

@@ -58,7 +58,7 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
   const layersHtml = model.layers
     .map((layerBricks, layerIndex) => {
       if (layerBricks.length === 0) return '';
-      const layerBom = buildBom(layerBricks, model.pitchMm, model.toleranceMm);
+      const layerBom = buildBom(layerBricks, model.pitchMm, model.toleranceMm, model.printProfile);
 
       // Build coordinate ticks & grid background
       let gridLines = '';

@@ -177,8 +177,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   }, [isPlaying, stepNextBrick]);
 
   const layerBom = useMemo(
-    () => buildBom(layerBricks, model.pitchMm, model.toleranceMm),
-    [layerBricks, model.pitchMm, model.toleranceMm],
+    () => buildBom(layerBricks, model.pitchMm, model.toleranceMm, model.printProfile),
+    [layerBricks, model.pitchMm, model.toleranceMm, model.printProfile],
   );
 
   const handleDownloadBooklet = () => {
