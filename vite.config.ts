@@ -37,14 +37,37 @@ export default defineConfig(() => {
       },
     },
     build: {
-      rollupOptions: {
+      chunkSizeWarningLimit: 500,
+      rolldownOptions: {
         output: {
-          manualChunks(id) {
-            if (id.includes('node_modules/three')) return 'three-vendor';
-            if (id.includes('node_modules/jszip')) return 'jszip-vendor';
-            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
-              return 'react-vendor';
-            }
+          codeSplitting: {
+            groups: [
+              {
+                name: 'three-core',
+                test: /three[\\/]build[\\/]three\.core\.js/,
+                priority: 40,
+              },
+              {
+                name: 'three-webgl',
+                test: /three[\\/]build[\\/]three\.module\.js/,
+                priority: 30,
+              },
+              {
+                name: 'three-addons',
+                test: /three[\\/](?:examples|addons)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'jszip-vendor',
+                test: /[\\/]jszip[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'react-vendor',
+                test: /[\\/](?:react|react-dom|scheduler)[\\/]/,
+                priority: 20,
+              },
+            ],
           },
         },
       },

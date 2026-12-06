@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { getPalettePromptSummary } from './src/engine/palette.ts';
 import { SCALE_SPECS, STYLE_SPECS } from './src/engine/types.ts';
@@ -20,9 +21,12 @@ if (fs.existsSync(envLocalPath)) {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
 app.use(express.json({ limit: '12mb' }));
@@ -97,15 +101,31 @@ function getSanitizedApiKey(): string | null {
   return cleaned;
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 const VALID_MODEL_PATTERN = /^(?:models\/)?gemini-[a-z0-9._-]+$/i;
 
 function getSafeModelName(): string {
   const raw = process.env.GEMINI_MODEL?.trim();
   if (raw && VALID_MODEL_PATTERN.test(raw)) {
-    return raw;
+    return raw.replace(/^models\//i, '');
   }
   return DEFAULT_GEMINI_MODEL;
+}
+
+function getModelFallbackChain(): string[] {
+  const primary = getSafeModelName();
+  const chain = [primary];
+  for (const fallback of FALLBACK_GEMINI_MODELS) {
+    if (!chain.includes(fallback)) {
+      chain.push(fallback);
+    }
+  }
+  return chain;
+}
+
+function supportsThinkingLevelConfig(modelName: string): boolean {
+  return /^gemini-4/i.test(modelName.replace(/^models\//i, ''));
 }
 
 function createGeminiClient(): GoogleGenAI | null {
@@ -177,9 +197,13 @@ const RECIPE_RESPONSE_SCHEMA = {
 };
 
 app.get('/api/health', (_req, res) => {
+  const chain = getModelFallbackChain();
   res.json({
     status: 'ok',
     aiConfigured: Boolean(getSanitizedApiKey()),
+    model: chain[0],
+    fallbackModels: chain.slice(1),
+    env: process.env.NODE_ENV === 'production' ? 'production' : 'development',
   });
 });
 
@@ -329,9 +353,11 @@ ${getPalettePromptSummary()}
     }
     contentParts.push({ text: userText });
 
-    const modelName = getSafeModelName();
-    const SERVER_TIMEOUT_MS = 45_000;
-    const deadline = Date.now() + SERVER_TIMEOUT_MS;
+    const modelChain = getModelFallbackChain();
+    const TOTAL_SERVER_TIMEOUT_MS = 52_000;
+    const PER_MODEL_TIMEOUT_MS = [24_000, 18_000, 12_000];
+    const requestStartedAt = Date.now();
+    const deadline = requestStartedAt + TOTAL_SERVER_TIMEOUT_MS;
     let clientDisconnected = false;
     let activeAbortController: AbortController | null = null;
     const onClientClose = () => {
@@ -344,12 +370,13 @@ ${getPalettePromptSummary()}
       }
     });
 
-    const callGeminiWithTimeout = async () => {
+    const callGeminiModelWithTimeout = async (targetModel: string, maxAttemptMs: number) => {
       if (clientDisconnected) {
         throw new Error('CLIENT_ABORTED');
       }
       const remainingMs = deadline - Date.now();
-      if (remainingMs <= 1000) {
+      const attemptBudgetMs = Math.min(remainingMs, maxAttemptMs);
+      if (attemptBudgetMs <= 1500) {
         throw new Error('GEMINI_REQUEST_TIMEOUT');
       }
       const controller = new AbortController();
@@ -358,21 +385,31 @@ ${getPalettePromptSummary()}
       const timeoutHandle = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, remainingMs);
+      }, attemptBudgetMs);
 
       try {
+        const config: {
+          systemInstruction: string;
+          responseMimeType: string;
+          responseSchema: typeof RECIPE_RESPONSE_SCHEMA;
+          abortSignal: AbortSignal;
+          thinkingConfig?: { thinkingLevel: ThinkingLevel };
+        } = {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: RECIPE_RESPONSE_SCHEMA,
+          abortSignal: controller.signal,
+        };
+        if (supportsThinkingLevelConfig(targetModel)) {
+          config.thinkingConfig = {
+            thinkingLevel: ThinkingLevel.LOW,
+          };
+        }
+
         return await ai.models.generateContent({
-          model: modelName,
+          model: targetModel,
           contents: { parts: contentParts },
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: RECIPE_RESPONSE_SCHEMA,
-            abortSignal: controller.signal,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.MEDIUM,
-            },
-          },
+          config,
         });
       } catch (err) {
         if (timedOut) {
@@ -390,23 +427,77 @@ ${getPalettePromptSummary()}
       }
     };
 
-    let response;
-    try {
-      response = await callGeminiWithTimeout();
-    } catch (firstErr: unknown) {
-      if (clientDisconnected) return;
-      const firstStatus =
-        typeof (firstErr as { status?: number })?.status === 'number'
-          ? (firstErr as { status: number }).status
-          : 0;
-      const isTransient = firstStatus === 503 || firstStatus === 500;
-      if (isTransient && deadline - Date.now() > 4000) {
-        await new Promise((resolve) => setTimeout(resolve, 650));
+    const isAuthError = (err: unknown): boolean => {
+      const s = typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : 0;
+      const m = err instanceof Error ? err.message : String(err ?? '');
+      return (
+        s === 401 ||
+        s === 403 ||
+        m.includes('UNAUTHENTICATED') ||
+        m.includes('API key not valid') ||
+        m.includes('API_KEY_INVALID') ||
+        m.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED')
+      );
+    };
+
+    const isRecoverableModelError = (err: unknown): boolean => {
+      const s = typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : 0;
+      const m = err instanceof Error ? err.message : String(err ?? '');
+      return (
+        m === 'GEMINI_REQUEST_TIMEOUT' ||
+        s === 503 ||
+        s === 500 ||
+        s === 504 ||
+        s === 429 ||
+        s === 404 ||
+        m.includes('UNAVAILABLE') ||
+        m.includes('NOT_FOUND') ||
+        m.includes('RESOURCE_EXHAUSTED') ||
+        m.includes('DEADLINE_EXCEEDED')
+      );
+    };
+
+    let response: Awaited<ReturnType<typeof callGeminiModelWithTimeout>> | undefined;
+    let modelUsed = modelChain[0];
+    let lastErr: unknown = null;
+
+    for (let i = 0; i < modelChain.length; i++) {
+      const candidate = modelChain[i];
+      const attemptCap = PER_MODEL_TIMEOUT_MS[i] ?? 14_000;
+      const attemptStart = Date.now();
+      try {
+        response = await callGeminiModelWithTimeout(candidate, attemptCap);
+        modelUsed = candidate;
+        break;
+      } catch (err: unknown) {
         if (clientDisconnected) return;
-        response = await callGeminiWithTimeout();
-      } else {
-        throw firstErr;
+        lastErr = err;
+        if (isAuthError(err)) {
+          throw err;
+        }
+        const elapsed = Date.now() - attemptStart;
+        const status =
+          typeof (err as { status?: number })?.status === 'number'
+            ? (err as { status: number }).status
+            : undefined;
+        const reason = status ? `HTTP ${status}` : err instanceof Error ? err.message : 'error';
+        const hasNext = i + 1 < modelChain.length && deadline - Date.now() > 2500;
+        if (hasNext && isRecoverableModelError(err)) {
+          console.warn(
+            `[Brick'kitchen AI] ${candidate} başarısız (${reason}, ${elapsed}ms) -> ${modelChain[i + 1]} deneniyor`,
+          );
+          continue;
+        }
+        throw err;
       }
+    }
+
+    if (!response) {
+      throw lastErr ?? new Error('GEMINI_REQUEST_TIMEOUT');
     }
 
     if (clientDisconnected || res.headersSent) return;
@@ -505,23 +596,26 @@ ${getPalettePromptSummary()}
         parts: sanitizedParts,
         details: sanitizedDetails,
       },
+      meta: {
+        modelUsed,
+        durationMs: Date.now() - requestStartedAt,
+      },
     });
   } catch (err: unknown) {
     if (err instanceof Error && err.message === 'CLIENT_ABORTED') {
       return;
     }
-    console.error("[Brick'kitchen AI error]", err);
-    if (res.headersSent) return;
-
     const status = typeof (err as { status?: number })?.status === 'number'
       ? (err as { status: number }).status
       : 0;
     const msg = err instanceof Error ? err.message : String(err ?? '');
+    console.warn(`[Brick'kitchen AI] İstek tamamlanamadı (${status || msg})`);
+    if (res.headersSent) return;
 
     if (msg === 'GEMINI_REQUEST_TIMEOUT') {
       res.status(504).json({
         error:
-          'Yapay zeka yanıt süresi doldu. Lütfen tekrar deneyin veya bir görsel yükleyip AI olmadan 2B brick mozaiğe dönüştürün.',
+          'Yapay zeka yanıt süresi doldu. Model yerel 3B motor ile otomatik üretilebilir veya tekrar deneyebilirsiniz.',
       });
       return;
     }
@@ -582,14 +676,63 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     const indexPath = path.join(distDir, 'index.html');
     if (!fs.existsSync(indexPath)) {
-      console.error("[Brick'kitchen] Production build bulunamadı. Önce 'npm run build' çalıştırın.");
+      console.error("[Brick'kitchen] Production build bulunamadı. Önce 'pnpm build' çalıştırın.");
       process.exit(1);
     }
+
+    // Serve pre-compressed or on-the-fly gzipped static assets & JSON cleanly with zero extra deps
+    const COMPRESSIBLE_EXT = /\.(js|css|html|svg|json|xml|txt)$/i;
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+      if (!acceptEnc.includes('gzip') || !COMPRESSIBLE_EXT.test(req.path)) {
+        next();
+        return;
+      }
+      const candidatePath = path.resolve(distDir, '.' + req.path);
+      if (!candidatePath.startsWith(distDir + path.sep) || !fs.existsSync(candidatePath)) {
+        next();
+        return;
+      }
+      const stat = fs.statSync(candidatePath);
+      if (!stat.isFile() || stat.size < 1024) {
+        next();
+        return;
+      }
+      const ext = path.extname(candidatePath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.js': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.html': 'text/html; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.json': 'application/json; charset=utf-8',
+        '.txt': 'text/plain; charset=utf-8',
+      };
+      res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      if (req.path.startsWith('/assets/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (ext === '.html') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      fs.createReadStream(candidatePath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    });
+
     app.use(
       express.static(distDir, {
         maxAge: '1h',
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
             res.setHeader('Cache-Control', 'no-cache');
           }
         },
@@ -602,8 +745,12 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Brick'kitchen server running on http://localhost:${PORT}`);
+    console.log(
+      `Brick'kitchen server running on http://localhost:${PORT} (${isProd ? 'production' : 'development'})`,
+    );
   });
+  server.requestTimeout = 70_000;
+  server.keepAliveTimeout = 65_000;
 
   let shuttingDown = false;
   const shutdown = () => {

@@ -140,11 +140,21 @@ export interface BuiltModel {
   toleranceMm: number;
 }
 
+export type ExportMode = 'modular' | 'monolithic';
+
 export interface StlExportOptions {
   pitchMm: number;
   toleranceMm: number;
   includeAutoSupports?: boolean;
   bedGapMm?: number;
+}
+
+export interface PackedPlatePlacement {
+  brick: Brick;
+  xMm: number;
+  yMm: number;
+  sx: number;
+  sy: number;
 }
 
 export interface ColorPlateBreakdownItem {
@@ -168,8 +178,25 @@ export interface ColorPlateSummary {
   breakdown: ColorPlateBreakdownItem[];
 }
 
+export interface ColorPlateLayout {
+  summary: ColorPlateSummary;
+  placements: PackedPlatePlacement[];
+  effectiveGapMm: number;
+}
+
 export interface ColorPlateResult extends ColorPlateSummary {
   buffer: ArrayBuffer;
+}
+
+export interface MonolithicPrintMetrics {
+  widthMm: number;
+  depthMm: number;
+  heightMm: number;
+  volumeCm3: number;
+  estimatedGramsPla: number;
+  estimatedPrintMinutes: number;
+  supportPillarCount: number;
+  supportVolumeCm3: number;
 }
 
 export interface PrinterPreset {

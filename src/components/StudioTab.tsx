@@ -17,7 +17,7 @@ import {
 import { PRESET_TEMPLATES } from '../engine/presets';
 import { SCALE_SPECS, STYLE_SPECS } from '../engine/types';
 import type { BuiltModel, DesignStyle, ScalePreset } from '../engine/types';
-import { BrickViewport3D, type CameraPresetKey } from './BrickViewport3D';
+import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 import { ImageCropModal } from './ImageCropModal';
 
 interface StudioTabProps {
@@ -38,6 +38,7 @@ interface StudioTabProps {
   sideLocksEnabled: boolean;
   onSideLocksToggle: (val: boolean) => void;
   isGenerating: boolean;
+  aiAvailable?: boolean | null;
   errorMessage: string | null;
   infoMessage?: string | null;
   onClearError: () => void;
@@ -76,6 +77,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   sideLocksEnabled,
   onSideLocksToggle,
   isGenerating,
+  aiAvailable = null,
   errorMessage,
   infoMessage = null,
   onClearError,
@@ -107,6 +109,19 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
 
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isGenerating) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - start) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isGenerating]);
 
   // Clamp visible layer if model height changes
   const maxLayerIdx = Math.max(0, model.stats.layerCount - 1);
@@ -136,10 +151,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       const img = new Image();
       img.onload = () => {
         try {
-          const maxDim = 1024;
+          const maxDim = 768;
           const natW = img.naturalWidth || img.width || 1;
           const natH = img.naturalHeight || img.height || 1;
-          const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 1_200_000;
+          const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 800_000;
           if (!needsResize) {
             onUploadedImageChange(rawDataUrl);
             onClearError();
@@ -291,18 +306,16 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    disabled={isGenerating}
                     onClick={onGenerateLocal3D}
-                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Box className="w-3.5 h-3.5 text-[#D9381E]" />
                     Yerel 3B (AI&apos;sız)
                   </button>
                   <button
                     type="button"
-                    disabled={isGenerating}
                     onClick={onConvertLocalImage}
-                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Grid2x2 className="w-3.5 h-3.5 text-[#1D5FD6]" />
                     2B Mozaik (AI&apos;sız)
@@ -535,7 +548,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               {isGenerating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  3B Brick Model Tasarlanıyor...
+                  3B Brick Model Tasarlanıyor...{elapsedSec > 0 ? ` (${elapsedSec} sn)` : ''}
                 </>
               ) : (
                 <>
@@ -544,6 +557,12 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 </>
               )}
             </button>
+
+            {aiAvailable === false && !isGenerating && (
+              <p className="text-[11px] text-[#5C6166] text-center">
+                AI anahtarı yapılandırılmadı — Yerel 3B ve 2B motorlar anında çevrimdışı çalışır.
+              </p>
+            )}
 
             {isGenerating && onCancelGenerate ? (
               <button
@@ -761,7 +780,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
 
         {/* 3D Canvas Container */}
         <div className="flex-1 relative min-h-0">
-          <BrickViewport3D
+          <LazyBrickViewport3D
             model={model}
             mode="studio"
             visibleMaxLayer={effectiveVisibleLayer}

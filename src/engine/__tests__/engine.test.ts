@@ -16,7 +16,9 @@ import {
 import { PLA_PALETTE, findNearestColor, quantizeGridColors } from '../palette';
 import { PRESET_TEMPLATES } from '../presets';
 import {
+  computeColorPlateLayouts,
   computeColorPlateSummaries,
+  computeMonolithicPrintMetrics,
   generateColorPlateStls,
   generateMonolithicStl,
   parseStlBuffer,
@@ -903,6 +905,169 @@ test('generateLocal3DModelFromPrompt creates valid grounded 3D models offline fo
       `${tc.prompt}: expected color ${tc.expectColor} in BOM`,
     );
   }
+});
+
+test('perceptual Oklab matching preserves true hues under 3D shading and separates dark hair/indigo/silver', () => {
+  // Shaded teal shirt pixel must stay teal instead of shifting to dark_green or anthracite
+  assert.equal(findNearestColor(0, 116, 116).id, 'teal');
+  assert.equal(findNearestColor(0, 82, 82).id, 'teal');
+  // Dark brown hair stays warm dark_brown instead of charcoal black
+  assert.equal(findNearestColor(42, 28, 12).id, 'dark_brown');
+  // Indigo pants stay indigo
+  assert.equal(findNearestColor(45, 37, 110).id, 'indigo');
+  // Silver sword blade stays neutral silver_gray
+  assert.equal(findNearestColor(155, 155, 155).id, 'silver_gray');
+});
+
+test('smart perceptual quantization collapses near-duplicate shades before dropping distinct hues or white eyes', () => {
+  const voxels = new Map<string, string>();
+  const addBlock = (colorId: string, count: number, offset: number) => {
+    for (let i = 0; i < count; i++) {
+      voxels.set(voxelKey(offset + (i % 10), Math.floor(i / 10), 0), colorId);
+    }
+  };
+  // Near-duplicate darks & browns + distinct teal, indigo, skin, and small white eyes
+  addBlock('black', 60, 0);
+  addBlock('anthracite', 55, 10);
+  addBlock('dark_brown', 50, 20);
+  addBlock('brown', 52, 30);
+  addBlock('teal', 48, 40);
+  addBlock('indigo', 46, 50);
+  addBlock('light_brown', 38, 60);
+  addBlock('white', 4, 70);
+
+  const quantized = quantizeGridColors({ width: 80, height: 10, depth: 1, voxels }, 6);
+  const kept = new Set(quantized.voxels.values());
+  assert.equal(kept.size, 6);
+  assert.ok(kept.has('teal'), 'Distinct teal hue must survive 6-color reduction');
+  assert.ok(kept.has('indigo'), 'Distinct indigo hue must survive 6-color reduction');
+  assert.ok(kept.has('light_brown'), 'Light skin must stay distinct from dark hair');
+  assert.ok(kept.has('white'), 'High-contrast white eyes must survive 6-color reduction');
+  assert.ok(!(kept.has('black') && kept.has('anthracite')), 'Near-duplicate black+anthracite should merge first');
+});
+
+test('local 3D sculpture keeps thin held props (sword) thin while giving character head/body cubic depth', () => {
+  // Synthetic 64x64 transparent PNG: blocky character on right (x=30..54, y=6..58) holding thin horizontal sword on left (x=4..29, y=30..36)
+  const w = 64;
+  const h = 64;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const paint = (x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]) => {
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const o = (y * w + x) * 4;
+        data[o] = rgb[0];
+        data[o + 1] = rgb[1];
+        data[o + 2] = rgb[2];
+        data[o + 3] = 255;
+      }
+    }
+  };
+  // Head (hair + skin + crisp white eyes)
+  paint(32, 6, 52, 22, [170, 127, 100]); // skin
+  paint(32, 6, 52, 10, [42, 28, 12]); // dark brown hair
+  paint(34, 13, 38, 16, [245, 245, 245]); // left eye white
+  paint(46, 13, 50, 16, [245, 245, 245]); // right eye white
+  // Teal torso
+  paint(30, 23, 54, 42, [0, 116, 116]);
+  // Indigo legs
+  paint(32, 43, 52, 58, [45, 37, 110]);
+  // Thin sword blade sticking out left
+  paint(4, 31, 29, 35, [30, 32, 35]);
+  paint(6, 32, 27, 34, [160, 165, 170]);
+
+  const grid3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'minecraft', 'balanced', 7);
+  const depthByXY = new Map<string, number>();
+  for (const key of grid3d.voxels.keys()) {
+    const [x, y] = parseVoxelKey(key);
+    const k = `${x},${y}`;
+    depthByXY.set(k, (depthByXY.get(k) ?? 0) + 1);
+  }
+
+  let maxSwordDepth = 0;
+  let maxBodyDepth = 0;
+  for (const [k, d] of depthByXY.entries()) {
+    const [x] = k.split(',').map(Number);
+    if (x <= 4) maxSwordDepth = Math.max(maxSwordDepth, d);
+    if (x >= 10) maxBodyDepth = Math.max(maxBodyDepth, d);
+  }
+
+  assert.ok(maxSwordDepth >= 1 && maxSwordDepth <= 2, `Expected thin sword depth 1-2 studs, got ${maxSwordDepth}`);
+  assert.ok(maxBodyDepth >= 4 && maxBodyDepth <= 8, `Expected cubic body depth 4-8 studs, got ${maxBodyDepth}`);
+  assert.ok(
+    Array.from(grid3d.voxels.values()).includes('teal'),
+    'Teal shirt should be preserved in 3D sculpture',
+  );
+  assert.ok(
+    Array.from(grid3d.voxels.values()).includes('white'),
+    'White eyes should survive salience-preserving downsampling',
+  );
+});
+
+test('computeColorPlateLayouts and computeMonolithicPrintMetrics stay synced with exported STL geometry', () => {
+  const model = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+
+  const layoutsGap3 = computeColorPlateLayouts(model, { pitchMm: 8, toleranceMm: 0.15, bedGapMm: 3 });
+  const layoutsGap6 = computeColorPlateLayouts(model, { pitchMm: 8, toleranceMm: 0.15, bedGapMm: 6 });
+  assert.equal(layoutsGap3.length, model.stats.colorCount);
+  assert.ok(layoutsGap3[0].placements.length === layoutsGap3[0].summary.brickCount);
+  assert.ok(
+    layoutsGap6[0].summary.plateWidthMm >= layoutsGap3[0].summary.plateWidthMm ||
+      layoutsGap6[0].summary.plateDepthMm >= layoutsGap3[0].summary.plateDepthMm,
+    'Larger bedGapMm should expand plate footprint cleanly',
+  );
+
+  // Scale 6mm must shrink Mode A plate & Mode B monolithic dimensions compared to 8mm
+  const model6mm = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
+    hollowEnabled: true,
+    sideLocksEnabled: true,
+    pitchMm: 6,
+    toleranceMm: 0.15,
+    maxColors: 6,
+  });
+  const mono8NoSup = computeMonolithicPrintMetrics(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: false,
+  });
+  const mono8Sup = computeMonolithicPrintMetrics(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+  });
+  const mono6Sup = computeMonolithicPrintMetrics(model6mm, {
+    pitchMm: 6,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+  });
+  const stl8Sup = generateMonolithicStl(model, {
+    pitchMm: 8,
+    toleranceMm: 0.15,
+    includeAutoSupports: true,
+  });
+
+  assert.equal(mono8NoSup.supportPillarCount, 0);
+  assert.equal(mono8Sup.supportPillarCount, stl8Sup.supportPillarCount);
+  assert.ok(mono8Sup.estimatedGramsPla > mono8NoSup.estimatedGramsPla, 'Auto supports must increase Mode B PLA grams');
+  assert.ok(mono6Sup.widthMm < mono8Sup.widthMm && mono6Sup.estimatedGramsPla < mono8Sup.estimatedGramsPla);
+});
+
+test('local 3D prompt generator includes dedicated Minecraft Steve archetype', () => {
+  const recipe = generateLocal3DModelFromPrompt({
+    prompt: 'Minecraft Steve',
+    style: 'minecraft',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  const model = buildModelFromRecipe(recipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+  assert.ok(model.stats.layerCount >= 16);
+  assert.ok(model.bom.some((b) => b.colorId === 'teal'));
+  assert.ok(model.bom.some((b) => b.colorId === 'indigo'));
 });
 
 

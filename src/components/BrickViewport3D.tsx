@@ -3,9 +3,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getColorById } from '../engine/palette';
+import { parseVoxelKey, voxelKey } from '../engine/voxelEngine';
 import type {
   Brick,
   BuiltModel,
+  ColorPlateLayout,
+  ExportMode,
   ExternalStlAnalysis,
   PrinterPreset,
   SideLockConnector,
@@ -13,7 +16,7 @@ import type {
 
 export type CameraPresetKey = 'iso' | 'front' | 'back' | 'side' | 'top' | 'reset';
 
-interface BrickViewport3DProps {
+export interface BrickViewport3DProps {
   model: BuiltModel;
   mode: 'studio' | 'assembly' | 'printer';
   /** Studio mode: max visible layer (0-indexed inclusive) */
@@ -29,6 +32,11 @@ interface BrickViewport3DProps {
   printer?: PrinterPreset;
   externalStl?: ExternalStlAnalysis | null;
   showExternalStl?: boolean;
+  /** Print & STL synchronized settings reflected live on the printer bed */
+  exportMode?: ExportMode;
+  plateLayout?: ColorPlateLayout | null;
+  includeAutoSupports?: boolean;
+  printerViewMode?: 'print-layout' | 'assembled';
   /** External camera preset trigger */
   cameraTrigger?: { preset: CameraPresetKey; nonce: number } | null;
   testId?: string;
@@ -234,6 +242,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
   printer,
   externalStl = null,
   showExternalStl = false,
+  exportMode = 'modular',
+  plateLayout = null,
+  includeAutoSupports = false,
+  printerViewMode = 'print-layout',
   cameraTrigger = null,
   testId = 'brick-viewport-3d',
 }) => {
@@ -927,7 +939,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         scene.fog.far = 480;
       }
 
-      // Build plate slab
+      // Build plate slab + subtle front edge indicator strip (+Z = printer front)
       const plateGeo = new THREE.BoxGeometry(bedW, 0.3, bedD);
       const plateMat = new THREE.MeshStandardMaterial({
         color: '#2B2F36',
@@ -939,20 +951,43 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       plateMesh.receiveShadow = !ctx.isSoftwareGl;
       plateGroup.add(plateMesh);
 
+      const frontEdgeGeo = new THREE.BoxGeometry(bedW, 0.06, 0.14);
+      const frontEdgeMat = new THREE.MeshBasicMaterial({ color: '#D9381E' });
+      const frontEdgeMesh = new THREE.Mesh(frontEdgeGeo, frontEdgeMat);
+      frontEdgeMesh.position.set(0, 0.03, bedD / 2 - 0.07);
+      plateGroup.add(frontEdgeMesh);
+
       const gridDivs = Math.max(4, Math.round(Math.max(printer.widthMm, printer.depthMm) / 10));
       const plateGrid = new THREE.GridHelper(Math.max(bedW, bedD), gridDivs, '#58606B', '#3E444D');
       plateGrid.scale.set(bedW / Math.max(bedW, bedD), 1, bedD / Math.max(bedW, bedD));
       plateGrid.position.y = 0.02;
       plateGroup.add(plateGrid);
 
+      const pitchMm = model.pitchMm;
+      const tolMm = model.toleranceMm;
+      const brickHeightMm = pitchMm * BRICK_HEIGHT_RATIO;
+      const studHeightMm = pitchMm * 0.2125;
+
+      const showingFlatPlate =
+        !showExternalStl &&
+        printerViewMode === 'print-layout' &&
+        exportMode === 'modular' &&
+        plateLayout !== null;
+      const showingMonolithic =
+        !showExternalStl && printerViewMode === 'print-layout' && exportMode === 'monolithic';
+
       const fits =
         showExternalStl && externalStl
           ? externalStl.sizeXMm <= printer.widthMm &&
             externalStl.sizeYMm <= printer.depthMm &&
             externalStl.sizeZMm <= printer.heightMm
-          : model.stats.widthMm <= printer.widthMm &&
-            model.stats.depthMm <= printer.depthMm &&
-            model.stats.heightMm <= printer.heightMm;
+          : showingFlatPlate && plateLayout
+            ? plateLayout.summary.plateWidthMm <= printer.widthMm &&
+              plateLayout.summary.plateDepthMm <= printer.depthMm &&
+              brickHeightMm + studHeightMm <= printer.heightMm
+            : model.stats.widthMm <= printer.widthMm &&
+              model.stats.depthMm <= printer.depthMm &&
+              model.stats.heightMm + (showingMonolithic ? studHeightMm : 0) <= printer.heightMm;
 
       const volGeo = new THREE.BoxGeometry(bedW, bedH, bedD);
       const volEdges = new THREE.EdgesGeometry(volGeo);
@@ -997,8 +1032,335 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         stlMesh.castShadow = !ctx.isSoftwareGl;
         stlMesh.receiveShadow = !ctx.isSoftwareGl;
         modelGroup.add(stlMesh);
+      } else if (showingFlatPlate && plateLayout) {
+        // MODE A — Exact millimeter-accurate flat color plate on the printer bed!
+        // Reflects: pitchMm (8mm vs 6mm), toleranceMm gap, bedGapMm spacing, and sideLocksEnabled dovetails!
+        const placements = plateLayout.placements;
+        const scaleUnit = pitchMm * mmToUnit;
+        const brickHUnit = brickHeightMm * mmToUnit;
+        const tolUnit = Math.max(0.05, Math.min(0.35, tolMm)) * mmToUnit;
+        const plateHalfW = (plateLayout.summary.plateWidthMm * mmToUnit) / 2;
+        const plateHalfD = (plateLayout.summary.plateDepthMm * mmToUnit) / 2;
+        const baseY = 0.02;
+
+        subjectHeightUnit = (brickHeightMm + studHeightMm) * mmToUnit;
+
+        if (placements.length > 0) {
+          const totalStuds = placements.reduce((s, p) => s + p.sx * p.sy, 0);
+          let totalTabs = 0;
+          let totalSlots = 0;
+          for (const p of placements) {
+            for (const lock of p.brick.sideLocks) {
+              if (lock.kind === 'tab') totalTabs++;
+              else totalSlots++;
+            }
+          }
+
+          const bodyInst = new THREE.InstancedMesh(unitBoxGeo, instancedBrickMat, placements.length);
+          bodyInst.castShadow = !ctx.isSoftwareGl;
+          bodyInst.receiveShadow = !ctx.isSoftwareGl;
+
+          const studInst = new THREE.InstancedMesh(unitStudGeo, instancedBrickMat, totalStuds);
+          studInst.castShadow = !ctx.isSoftwareGl;
+          studInst.receiveShadow = !ctx.isSoftwareGl;
+
+          const tabInst =
+            totalTabs > 0 ? new THREE.InstancedMesh(unitDovetailGeo, instancedBrickMat, totalTabs) : null;
+          const slotInst =
+            totalSlots > 0 ? new THREE.InstancedMesh(unitDovetailGeo, slotMarkerMat, totalSlots) : null;
+
+          const seamBoxes: Array<{
+            cx: number;
+            cy: number;
+            cz: number;
+            sx: number;
+            sy: number;
+            sz: number;
+          }> = [];
+
+          const col = getColorById(plateLayout.summary.colorId);
+          _color.set(col.hex);
+
+          const studRadiusScale = Math.max(0.2, ((pitchMm * 0.6) / 2 - tolMm * 0.25) / (pitchMm * STUD_RADIUS_RATIO));
+          const slotBottomH = 0.27 * scaleUnit;
+          const lockH = brickHUnit - slotBottomH - 0.02 * scaleUnit;
+
+          let studCursor = 0;
+          let tabCursor = 0;
+          let slotCursor = 0;
+
+          placements.forEach((p, idx) => {
+            const ox = p.xMm * mmToUnit - plateHalfW;
+            const oz = p.yMm * mmToUnit - plateHalfD;
+            const bw = Math.max(0.05, p.sx * scaleUnit - tolUnit);
+            const bd = Math.max(0.05, p.sy * scaleUnit - tolUnit);
+            const bh = brickHUnit;
+
+            const cx = ox + (p.sx * scaleUnit) / 2;
+            const cy = baseY + bh / 2;
+            const cz = oz + (p.sy * scaleUnit) / 2;
+
+            _dummy.position.set(cx, cy, cz);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(bw, bh, bd);
+            _dummy.updateMatrix();
+            bodyInst.setMatrixAt(idx, _dummy.matrix);
+            bodyInst.setColorAt(idx, _color);
+
+            seamBoxes.push({ cx, cy, cz, sx: bw + 0.003, sy: bh + 0.003, sz: bd + 0.003 });
+
+            const studY = baseY + bh + (STUD_HEIGHT_RATIO * scaleUnit) / 2 - 0.008 * scaleUnit;
+            for (let ix = 0; ix < p.sx; ix++) {
+              for (let iy = 0; iy < p.sy; iy++) {
+                const stX = ox + (ix + 0.5) * scaleUnit;
+                const stZ = oz + (iy + 0.5) * scaleUnit;
+                _dummy.position.set(stX, studY, stZ);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(scaleUnit * studRadiusScale, scaleUnit, scaleUnit * studRadiusScale);
+                _dummy.updateMatrix();
+                studInst.setMatrixAt(studCursor, _dummy.matrix);
+                studInst.setColorAt(studCursor, _color);
+                studCursor++;
+              }
+            }
+
+            // Render exact vertical dovetail tabs & recessed slot markers on the flat bed
+            if (p.brick.sideLocks.length > 0) {
+              const halfTol = tolUnit * 0.5;
+              for (const lock of p.brick.sideLocks) {
+                let lx = 0;
+                let lz = 0;
+                let rotY = 0;
+                if (lock.dir === 'z+') {
+                  lx = ox + (lock.offset + 0.5) * scaleUnit;
+                  lz = oz + p.sy * scaleUnit - halfTol;
+                  rotY = 0;
+                } else if (lock.dir === 'z-') {
+                  lx = ox + (lock.offset + 0.5) * scaleUnit;
+                  lz = oz + halfTol;
+                  rotY = Math.PI;
+                } else if (lock.dir === 'x+') {
+                  lx = ox + p.sx * scaleUnit - halfTol;
+                  lz = oz + (lock.offset + 0.5) * scaleUnit;
+                  rotY = Math.PI / 2;
+                } else {
+                  lx = ox + halfTol;
+                  lz = oz + (lock.offset + 0.5) * scaleUnit;
+                  rotY = -Math.PI / 2;
+                }
+
+                if (lock.kind === 'tab' && tabInst) {
+                  _dummy.position.set(lx, baseY + slotBottomH, lz);
+                  _dummy.rotation.set(0, rotY, 0);
+                  _dummy.scale.set(scaleUnit, lockH, scaleUnit);
+                  _dummy.updateMatrix();
+                  tabInst.setMatrixAt(tabCursor, _dummy.matrix);
+                  tabInst.setColorAt(tabCursor, _color);
+                  tabCursor++;
+                } else if (lock.kind === 'slot' && slotInst) {
+                  _dummy.position.set(lx, baseY + slotBottomH, lz);
+                  _dummy.rotation.set(0, rotY, 0);
+                  _dummy.scale.set(scaleUnit * 0.92, lockH, scaleUnit * 0.18);
+                  _dummy.updateMatrix();
+                  slotInst.setMatrixAt(slotCursor, _dummy.matrix);
+                  slotCursor++;
+                }
+              }
+            }
+          });
+
+          bodyInst.instanceMatrix.needsUpdate = true;
+          if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+          bodyInst.computeBoundingSphere();
+          modelGroup.add(bodyInst);
+
+          studInst.instanceMatrix.needsUpdate = true;
+          if (studInst.instanceColor) studInst.instanceColor.needsUpdate = true;
+          studInst.computeBoundingSphere();
+          modelGroup.add(studInst);
+
+          if (tabInst) {
+            tabInst.instanceMatrix.needsUpdate = true;
+            if (tabInst.instanceColor) tabInst.instanceColor.needsUpdate = true;
+            tabInst.computeBoundingSphere();
+            modelGroup.add(tabInst);
+          }
+          if (slotInst) {
+            slotInst.instanceMatrix.needsUpdate = true;
+            slotInst.computeBoundingSphere();
+            modelGroup.add(slotInst);
+          }
+
+          if (seamBoxes.length > 0) {
+            const seamGeo = buildSeamEdgesGeometry(seamBoxes);
+            const seamLines = new THREE.LineSegments(seamGeo, seamLineMat);
+            modelGroup.add(seamLines);
+          }
+        }
+      } else if (showingMonolithic) {
+        // MODE B — Monolithic unified solid sculpture (uses rawGrid outer voxels, zero brick seams)
+        // + Breakaway auto-support pillars rendered LIVE when includeAutoSupports === true!
+        const grid = model.rawGrid;
+        const scaleUnit = pitchMm * mmToUnit;
+        const brickHUnit = brickHeightMm * mmToUnit;
+        const offsetX = (grid.width * scaleUnit) / 2;
+        const offsetZ = (grid.depth * scaleUnit) / 2;
+        const baseY = 0.02;
+
+        // Collect exposed outer voxels from rawGrid so interior voxels aren't drawn
+        const exposedVoxels: Array<{ x: number; y: number; z: number; hasTopStud: boolean; colorId: string }> = [];
+        let studTotal = 0;
+        for (const [key, colorId] of grid.voxels.entries()) {
+          const [vx, vy, vz] = parseVoxelKey(key);
+          const hasUp = grid.voxels.has(voxelKey(vx, vy + 1, vz));
+          const hasAll6 =
+            hasUp &&
+            grid.voxels.has(voxelKey(vx, vy - 1, vz)) &&
+            grid.voxels.has(voxelKey(vx + 1, vy, vz)) &&
+            grid.voxels.has(voxelKey(vx - 1, vy, vz)) &&
+            grid.voxels.has(voxelKey(vx, vy, vz + 1)) &&
+            grid.voxels.has(voxelKey(vx, vy, vz - 1));
+          if (hasAll6) continue;
+          const hasTopStud = !hasUp;
+          if (hasTopStud) studTotal++;
+          exposedVoxels.push({ x: vx, y: vy, z: vz, hasTopStud, colorId });
+        }
+
+        if (exposedVoxels.length > 0) {
+          const monoMat = new THREE.MeshStandardMaterial({
+            color: '#FFFFFF',
+            roughness: 0.36,
+            metalness: 0.05,
+          });
+          const bodyInst = new THREE.InstancedMesh(unitBoxGeo, monoMat, exposedVoxels.length);
+          bodyInst.castShadow = !ctx.isSoftwareGl;
+          bodyInst.receiveShadow = !ctx.isSoftwareGl;
+
+          const studInst =
+            studTotal > 0 ? new THREE.InstancedMesh(unitStudGeo, monoMat, studTotal) : null;
+          if (studInst) {
+            studInst.castShadow = !ctx.isSoftwareGl;
+            studInst.receiveShadow = !ctx.isSoftwareGl;
+          }
+
+          let studCursor = 0;
+          exposedVoxels.forEach((v, idx) => {
+            const col = getColorById(v.colorId);
+            _color.set(col.hex);
+            // Unified fused look (no inter-brick gaps, subtle tint blend toward satin print)
+            const cx = (v.x + 0.5) * scaleUnit - offsetX;
+            const cy = baseY + v.y * brickHUnit + brickHUnit / 2;
+            const cz = (v.z + 0.5) * scaleUnit - offsetZ;
+
+            _dummy.position.set(cx, cy, cz);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(scaleUnit, brickHUnit, scaleUnit);
+            _dummy.updateMatrix();
+            bodyInst.setMatrixAt(idx, _dummy.matrix);
+            bodyInst.setColorAt(idx, _color);
+
+            if (v.hasTopStud && studInst) {
+              const studY = baseY + (v.y + 1) * brickHUnit + (STUD_HEIGHT_RATIO * scaleUnit) / 2 - 0.008 * scaleUnit;
+              _dummy.position.set(cx, studY, cz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(scaleUnit, scaleUnit, scaleUnit);
+              _dummy.updateMatrix();
+              studInst.setMatrixAt(studCursor, _dummy.matrix);
+              studInst.setColorAt(studCursor, _color);
+              studCursor++;
+            }
+          });
+
+          bodyInst.instanceMatrix.needsUpdate = true;
+          if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+          bodyInst.computeBoundingSphere();
+          modelGroup.add(bodyInst);
+
+          if (studInst) {
+            studInst.instanceMatrix.needsUpdate = true;
+            if (studInst.instanceColor) studInst.instanceColor.needsUpdate = true;
+            studInst.computeBoundingSphere();
+            modelGroup.add(studInst);
+          }
+        }
+
+        // Render breakaway conical auto-support pillars matching generateMonolithicStl geometry!
+        if (includeAutoSupports && model.overhangs.length > 0) {
+          const validOverhangs = model.overhangs.filter((oh) => (oh.y - oh.supportBottomY) * brickHeightMm > 0.5);
+          if (validOverhangs.length > 0) {
+            const pillarRadiusUnit = Math.max(0.9, pitchMm * 0.16) * mmToUnit;
+            const tipRadiusUnit = Math.max(0.45, pitchMm * 0.08) * mmToUnit;
+            const tipHeightUnit = Math.min(1.6, brickHeightMm * 0.22) * mmToUnit;
+
+            const supportMat = new THREE.MeshStandardMaterial({
+              color: '#E59524',
+              roughness: 0.52,
+              metalness: 0.05,
+              transparent: true,
+              opacity: 0.88,
+            });
+            const shaftGeo = new THREE.CylinderGeometry(pillarRadiusUnit, pillarRadiusUnit, 1, 8);
+            const tipGeo = new THREE.CylinderGeometry(tipRadiusUnit, pillarRadiusUnit, 1, 8);
+            const footGeo = new THREE.CylinderGeometry(pillarRadiusUnit, pillarRadiusUnit * 1.6, 1, 10);
+
+            const groundCount = validOverhangs.filter((oh) => oh.supportBottomY === 0).length;
+            const shaftInst = new THREE.InstancedMesh(shaftGeo, supportMat, validOverhangs.length);
+            const tipInst = new THREE.InstancedMesh(tipGeo, supportMat, validOverhangs.length);
+            const footInst =
+              groundCount > 0 ? new THREE.InstancedMesh(footGeo, supportMat, groundCount) : null;
+
+            let footCursor = 0;
+            validOverhangs.forEach((oh, idx) => {
+              const cx = (oh.x + 0.5) * scaleUnit - offsetX;
+              const cz = (oh.z + 0.5) * scaleUnit - offsetZ;
+              const yBottom = baseY + oh.supportBottomY * brickHUnit;
+              const yTop = baseY + oh.y * brickHUnit;
+              const shaftTop = Math.max(yBottom + 0.04, yTop - tipHeightUnit);
+              let shaftBottom = yBottom;
+
+              if (oh.supportBottomY === 0 && footInst) {
+                const footH = Math.min(0.08, Math.max(0.02, shaftTop - yBottom));
+                _dummy.position.set(cx, yBottom + footH / 2, cz);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(1, footH, 1);
+                _dummy.updateMatrix();
+                footInst.setMatrixAt(footCursor++, _dummy.matrix);
+                shaftBottom = yBottom + footH;
+              }
+
+              const shaftH = Math.max(0.01, shaftTop - shaftBottom);
+              _dummy.position.set(cx, shaftBottom + shaftH / 2, cz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, shaftH, 1);
+              _dummy.updateMatrix();
+              shaftInst.setMatrixAt(idx, _dummy.matrix);
+
+              const tipH = Math.max(0.02, yTop - shaftTop);
+              _dummy.position.set(cx, shaftTop + tipH / 2, cz);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, tipH, 1);
+              _dummy.updateMatrix();
+              tipInst.setMatrixAt(idx, _dummy.matrix);
+            });
+
+            shaftInst.instanceMatrix.needsUpdate = true;
+            shaftInst.computeBoundingSphere();
+            modelGroup.add(shaftInst);
+
+            tipInst.instanceMatrix.needsUpdate = true;
+            tipInst.computeBoundingSphere();
+            modelGroup.add(tipInst);
+
+            if (footInst) {
+              footInst.instanceMatrix.needsUpdate = true;
+              footInst.computeBoundingSphere();
+              modelGroup.add(footInst);
+            }
+          }
+        }
       } else {
-        const scaleUnit = model.pitchMm * mmToUnit;
+        // Assembled multi-color brick reference view on the printer bed
+        const scaleUnit = pitchMm * mmToUnit;
         const offsetX = (model.finalGrid.width * scaleUnit) / 2;
         const offsetZ = (model.finalGrid.depth * scaleUnit) / 2;
         addInstancedBricks(
@@ -1011,18 +1373,22 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         );
       }
 
-      // Frame both the entire build plate AND the full model height with generous breathing room
-      const framedH = Math.max(subjectHeightUnit, bedH * 0.55);
+      // Frame both the entire build plate AND the active print height cleanly
+      const framedH = showingFlatPlate
+        ? Math.max(subjectHeightUnit * 2.5, bedH * 0.28)
+        : Math.max(subjectHeightUnit, bedH * 0.55);
       _box3.set(
         _boxMin.set(-bedW / 2, 0, -bedD / 2),
         _boxMax.set(bedW / 2, framedH, bedD / 2),
       );
       _box3.getCenter(ctx.lastModelCenter);
       const sz = _box3.getSize(_vec3A);
-      ctx.lastModelRadius = Math.max(8, sz.length() * 0.58);
+      ctx.lastModelRadius = Math.max(8, sz.length() * (showingFlatPlate ? 0.5 : 0.58));
 
       const autoKey = `printer__${printer.id}__${printer.widthMm}x${printer.depthMm}x${printer.heightMm}__${
-        showExternalStl ? externalStl?.fileName : model.title
+        showExternalStl
+          ? externalStl?.fileName
+          : `${model.title}__${printerViewMode}__${exportMode}`
       }`;
       if (lastAutoFramedKeyRef.current !== autoKey) {
         lastAutoFramedKeyRef.current = autoKey;
@@ -1201,6 +1567,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     printer,
     externalStl,
     showExternalStl,
+    exportMode,
+    plateLayout,
+    includeAutoSupports,
+    printerViewMode,
   ]);
 
   useEffect(() => {

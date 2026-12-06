@@ -1,4 +1,11 @@
-import { colorDistanceSq, findNearestColor, getColorById, quantizeGridColors } from './palette';
+import {
+  colorDistanceSq,
+  findNearestColor,
+  getColorById,
+  getColorOklab,
+  oklabPerceptualDistSq,
+  quantizeGridColors,
+} from './palette';
 import {
   ensureConnectivityAndGrounding,
   normalizeVoxelGrid,
@@ -15,33 +22,157 @@ export interface ImageDataLike {
 
 const MOSAIC_MAX_SIDE: Record<ScalePreset, number> = {
   compact: 18,
-  balanced: 24,
-  detailed: 32,
+  balanced: 26,
+  detailed: 34,
 };
 
 const SCULPT_MAX_SIDE: Record<ScalePreset, number> = {
-  compact: 13,
-  balanced: 17,
-  detailed: 22,
+  compact: 14,
+  balanced: 18,
+  detailed: 24,
 };
+
+/**
+ * High-contrast salience-preserving cell sampler:
+ * Instead of blindly averaging RGB across a sampling cell (which turns white eyes + skin into tan mud
+ * and black outlines + silver blade into flat dark grey), maps foreground pixels via perceptual Oklab
+ * to crisp filament colors and picks the center-weighted mode — while preserving small high-contrast
+ * facial/accent details (like eyes, pupils, specular highlights) when strongly present inside the cell.
+ */
+function sampleSharpCellColor(
+  imageData: ImageDataLike,
+  px0: number,
+  py0: number,
+  px1: number,
+  py1: number,
+  fgMask: Uint8Array | null,
+): { colorId: string | null; coverage: number } {
+  const { width: imgW, height: imgH, data } = imageData;
+  const xStart = Math.max(0, px0);
+  const yStart = Math.max(0, py0);
+  const xEnd = Math.min(imgW, Math.max(xStart + 1, px1));
+  const yEnd = Math.min(imgH, Math.max(yStart + 1, py1));
+  const cellW = xEnd - xStart;
+  const cellH = yEnd - yStart;
+
+  // Stride cleanly on very large cells so sampling stays O(1) fast while capturing fine interior details
+  const stepX = cellW > 14 ? Math.max(1, Math.floor(cellW / 12)) : 1;
+  const stepY = cellH > 14 ? Math.max(1, Math.floor(cellH / 12)) : 1;
+
+  const centerX = (xStart + xEnd) * 0.5;
+  const centerY = (yStart + yEnd) * 0.5;
+  const invHalfW = 2 / Math.max(1, cellW);
+  const invHalfH = 2 / Math.max(1, cellH);
+
+  const weightedVotes = new Map<string, number>();
+  const rawVotes = new Map<string, number>();
+  const centerVotes = new Map<string, number>();
+  let fgCount = 0;
+  let totalCount = 0;
+  let totalWeight = 0;
+
+  for (let py = yStart; py < yEnd; py += stepY) {
+    const rowOffset = py * imgW;
+    const ny = Math.abs((py + 0.5 - centerY) * invHalfH);
+    for (let px = xStart; px < xEnd; px += stepX) {
+      totalCount++;
+      const pixelIdx = rowOffset + px;
+      const o = pixelIdx * 4;
+      const isFg = fgMask ? fgMask[pixelIdx] === 1 : (data[o + 3] ?? 255) >= 90;
+      if (!isFg) continue;
+
+      fgCount++;
+      const nx = Math.abs((px + 0.5 - centerX) * invHalfW);
+      const isInner = nx <= 0.65 && ny <= 0.65;
+      const w = isInner ? 1.55 : 0.85;
+
+      const colorId = findNearestColor(data[o], data[o + 1], data[o + 2]).id;
+      weightedVotes.set(colorId, (weightedVotes.get(colorId) ?? 0) + w);
+      rawVotes.set(colorId, (rawVotes.get(colorId) ?? 0) + 1);
+      if (isInner) {
+        centerVotes.set(colorId, (centerVotes.get(colorId) ?? 0) + 1);
+      }
+      totalWeight += w;
+    }
+  }
+
+  const coverage = totalCount > 0 ? fgCount / totalCount : 0;
+  if (fgCount === 0 || totalWeight <= 0) {
+    return { colorId: null, coverage };
+  }
+
+  // Find dominant (mode) palette color in this cell
+  let modeId = '';
+  let modeWeight = -1;
+  for (const [id, w] of weightedVotes.entries()) {
+    if (w > modeWeight) {
+      modeWeight = w;
+      modeId = id;
+    }
+  }
+
+  // Salient high-contrast detail preservation (eyes, white sclera, bright speculars, crisp dark outlines):
+  // If a strongly contrasting secondary color occupies a meaningful centered portion of the cell
+  // (>= 22% weighted and >= 18% raw pixels, with large Oklab perceptual contrast against the mode),
+  // preserve it so fine facial features don't vanish into surrounding skin or hair.
+  if (weightedVotes.size > 1 && modeWeight / totalWeight < 0.72) {
+    const modeLab = getColorOklab(modeId);
+    let bestSalientId = '';
+    let bestSalientScore = 0;
+
+    for (const [candId, w] of weightedVotes.entries()) {
+      if (candId === modeId) continue;
+      const rawShare = (rawVotes.get(candId) ?? 0) / fgCount;
+      const weightShare = w / totalWeight;
+      const innerCount = centerVotes.get(candId) ?? 0;
+      if (rawShare < 0.18 || weightShare < 0.22 || innerCount === 0) continue;
+
+      const candLab = getColorOklab(candId);
+      const contrast = oklabPerceptualDistSq(candLab, modeLab);
+      // Strong perceptual contrast (e.g. white sclera on skin, purple/black pupil on skin, silver blade on dark edge)
+      const isEyeOrHighlight =
+        candId === 'white' ||
+        candId === 'cream' ||
+        candId === 'light_gray' ||
+        candId === 'silver_gray' ||
+        candId === 'black' ||
+        candId === 'indigo' ||
+        candId === 'purple';
+      const contrastThreshold = isEyeOrHighlight ? 0.045 : 0.095;
+      if (contrast >= contrastThreshold) {
+        const score = weightShare * Math.sqrt(contrast) * (isEyeOrHighlight ? 1.3 : 1.0);
+        if (score > bestSalientScore) {
+          bestSalientScore = score;
+          bestSalientId = candId;
+        }
+      }
+    }
+
+    if (bestSalientId) {
+      return { colorId: bestSalientId, coverage };
+    }
+  }
+
+  return { colorId: modeId, coverage };
+}
 
 /**
  * Algorithmic 2D Brick Mosaic Converter (AI-free / Offline):
  * Converts an uploaded image directly into a flat 1-layer brick mosaic (height = 1, y = 0)
- * using box-area color averaging so photos, drawings, and transparent PNGs map faithfully
- * onto color-separated, side-locked LEGO/PLA bricks.
+ * using perceptual Oklab mode + salience-preserving sampling so photos, pixel art, 3/4 characters,
+ * and transparent PNGs retain crisp colors, eyes, and outlines on color-separated side-locked plates.
  */
 export function convertImageDataTo2DMosaicGrid(
   imageData: ImageDataLike,
   scale: ScalePreset,
   maxColors: number,
 ): VoxelGrid {
-  const { width: imgW, height: imgH, data } = imageData;
+  const { width: imgW, height: imgH } = imageData;
   if (imgW <= 0 || imgH <= 0) {
     return { width: 1, height: 1, depth: 1, voxels: new Map() };
   }
 
-  const maxSide = MOSAIC_MAX_SIDE[scale] ?? 24;
+  const maxSide = MOSAIC_MAX_SIDE[scale] ?? 26;
   const aspect = imgW / Math.max(1, imgH);
 
   let targetWidth: number;
@@ -64,37 +195,11 @@ export function convertImageDataTo2DMosaicGrid(
       const px0 = Math.floor((x / targetWidth) * imgW);
       const px1 = Math.max(px0 + 1, Math.floor(((x + 1) / targetWidth) * imgW));
 
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let opaqueCount = 0;
-      let totalCount = 0;
-
-      for (let py = py0; py < py1 && py < imgH; py++) {
-        for (let px = px0; px < px1 && px < imgW; px++) {
-          const idx = (py * imgW + px) * 4;
-          const a = data[idx + 3] ?? 255;
-          totalCount++;
-          if (a >= 90) {
-            sumR += data[idx];
-            sumG += data[idx + 1];
-            sumB += data[idx + 2];
-            opaqueCount++;
-          }
-        }
-      }
-
-      if (totalCount === 0 || opaqueCount / totalCount < 0.35) {
-        continue;
-      }
-
-      const avgR = Math.round(sumR / opaqueCount);
-      const avgG = Math.round(sumG / opaqueCount);
-      const avgB = Math.round(sumB / opaqueCount);
-      const nearest = findNearestColor(avgR, avgG, avgB);
+      const { colorId, coverage } = sampleSharpCellColor(imageData, px0, py0, px1, py1, null);
+      if (!colorId || coverage < 0.35) continue;
 
       // Strictly flat 2D mosaic on y = 0 (no 3D extrusion)
-      voxels.set(voxelKey(x, 0, z), nearest.id);
+      voxels.set(voxelKey(x, 0, z), colorId);
     }
   }
 
@@ -139,7 +244,7 @@ function buildForegroundMask(imageData: ImageDataLike): Uint8Array {
     borderRgb.push([data[bot], data[bot + 1], data[bot + 2]]);
   }
   for (let y = 0; y < h; y += stepY) {
-    const left = (y * w) * 4;
+    const left = y * w * 4;
     borderRgb.push([data[left], data[left + 1], data[left + 2]]);
     const right = (y * w + (w - 1)) * 4;
     borderRgb.push([data[right], data[right + 1], data[right + 2]]);
@@ -260,10 +365,62 @@ function computeSilhouetteDistance(mask: Uint8Array, w: number, h: number): Floa
 }
 
 /**
+ * Computes the local maximum Euclidean silhouette distance reachable within `steps` 4-connected
+ * foreground hops (NEVER jumping across background gaps!).
+ * This cleanly separates:
+ * - Thin accessories / props (e.g. a sword blade & crossguard, wand, tail: localMaxDist <= 2.1 -> 1–2 studs thin)
+ * - Medium limbs (arms, legs: localMaxDist ~ 2.2..2.8 -> 3–4 studs)
+ * - Chunky body/head cores and their boxy corners (localMaxDist >= 2.9 -> full cubic depth without pyramid tapering!)
+ */
+function computeLocalMaxDistance(
+  dist: Float32Array,
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  steps = 2,
+): Float32Array {
+  let prev = new Float32Array(dist);
+  for (let s = 0; s < steps; s++) {
+    const next = new Float32Array(prev);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (!mask[idx]) continue;
+        let best = prev[idx];
+        // 8-connected foreground propagation: walks smoothly into square head/body corners
+        // while NEVER jumping across empty background gaps (keeping sword/props crisp & thin)
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          const nRow = ny * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            const nIdx = nRow + nx;
+            if (!mask[nIdx]) continue;
+            // For diagonal moves, require at least one shared orthogonal foreground bridge
+            if (dx !== 0 && dy !== 0 && !mask[y * w + nx] && !mask[nRow + x]) continue;
+            if (prev[nIdx] > best) best = prev[nIdx];
+          }
+        }
+        next[idx] = best;
+      }
+    }
+    prev = next;
+  }
+  return prev;
+}
+
+/**
  * Local / Offline Volumetric 3D Brick Sculpture Converter (AI-free):
- * Converts an uploaded photo or transparent PNG into a genuine multi-layered 3D brick sculpture
- * using foreground segmentation, 2D Euclidean distance-transform sculptural inflation,
- * style-aware depth shaping, and clean front/back color separation (keeping facial details on +Z).
+ * Converts an uploaded photo, character art, or transparent PNG into a genuine multi-layered 3D brick sculpture:
+ * - Perceptual Oklab salience-preserving sampling (keeps eyes, pupils, outfits, and crisp hues intact)
+ * - Local-width-bounded distance-transform depth (thin props like swords stay 1–2 studs thin while
+ *   head/torso reach realistic cubic depth proportional to their actual cross-section)
+ * - Style-aware front-plane alignment (clean flat-front cubic faces for Minecraft/BrickHeadz,
+ *   rounded dome curvature for Chibi, compact depth for Mini)
+ * - Clean front/back color separation (facial features stay strictly on +Z front face)
  */
 export function convertImageDataTo3DSculptureGrid(
   imageData: ImageDataLike,
@@ -271,7 +428,7 @@ export function convertImageDataTo3DSculptureGrid(
   scale: ScalePreset,
   maxColors: number,
 ): VoxelGrid {
-  const { width: imgW, height: imgH, data } = imageData;
+  const { width: imgW, height: imgH } = imageData;
   if (imgW <= 0 || imgH <= 0) {
     return { width: 1, height: 1, depth: 1, voxels: new Map() };
   }
@@ -300,21 +457,23 @@ export function convertImageDataTo3DSculptureGrid(
 
   const cropW = maxPx - minPx + 1;
   const cropH = maxPy - minPy + 1;
-  const maxSide = SCULPT_MAX_SIDE[scale] ?? 17;
+  const maxSide = SCULPT_MAX_SIDE[scale] ?? 18;
   const aspect = cropW / Math.max(1, cropH);
 
-  // Account for LEGO brick aspect ratio (height 9.6mm vs width 8mm -> 1.2x taller per layer)
+  // Exact LEGO brick aspect ratio: height 9.6mm vs width 8.0mm -> 1.2x taller per vertical layer
+  const brickAspect = aspect * 1.2;
   let gridW: number;
   let gridH: number;
-  if (aspect >= 1) {
+  if (brickAspect >= 1) {
     gridW = maxSide;
-    gridH = Math.max(6, Math.round(maxSide / (aspect * 1.12)));
+    gridH = Math.max(6, Math.round(maxSide / brickAspect));
   } else {
     gridH = maxSide;
-    gridW = Math.max(6, Math.round(maxSide * aspect * 1.12));
+    gridW = Math.max(6, Math.round(maxSide * brickAspect));
   }
 
   const silMask = new Uint8Array(gridW * gridH);
+  const coverageGrid = new Float32Array(gridW * gridH);
   const frontColors = new Array<string | undefined>(gridW * gridH);
 
   // Sample cropped foreground onto upright 2D front silhouette (y=0 bottom -> y=gridH-1 top)
@@ -322,58 +481,114 @@ export function convertImageDataTo3DSculptureGrid(
     // Flip image Y so top of image maps to highest voxel layer (gridH - 1)
     const imgRow = gridH - 1 - gy;
     const py0 = minPy + Math.floor((imgRow / gridH) * cropH);
-    const py1 = Math.min(maxPy + 1, Math.max(py0 + 1, minPy + Math.floor(((imgRow + 1) / gridH) * cropH)));
+    const py1 = Math.min(
+      maxPy + 1,
+      Math.max(py0 + 1, minPy + Math.floor(((imgRow + 1) / gridH) * cropH)),
+    );
 
     for (let gx = 0; gx < gridW; gx++) {
       const px0 = minPx + Math.floor((gx / gridW) * cropW);
-      const px1 = Math.min(maxPx + 1, Math.max(px0 + 1, minPx + Math.floor(((gx + 1) / gridW) * cropW)));
+      const px1 = Math.min(
+        maxPx + 1,
+        Math.max(px0 + 1, minPx + Math.floor(((gx + 1) / gridW) * cropW)),
+      );
 
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let fgCount = 0;
-      let totalCount = 0;
+      const { colorId, coverage } = sampleSharpCellColor(imageData, px0, py0, px1, py1, fgMask);
+      if (!colorId || coverage < 0.34) continue;
 
-      for (let py = py0; py < py1; py++) {
-        const row = py * imgW;
-        for (let px = px0; px < px1; px++) {
-          totalCount++;
-          if (fgMask[row + px]) {
-            const o = (row + px) * 4;
-            sumR += data[o];
-            sumG += data[o + 1];
-            sumB += data[o + 2];
-            fgCount++;
-          }
-        }
-      }
-
-      if (totalCount === 0 || fgCount / totalCount < 0.34) continue;
       const idx = gy * gridW + gx;
       silMask[idx] = 1;
-      const nearest = findNearestColor(
-        Math.round(sumR / fgCount),
-        Math.round(sumG / fgCount),
-        Math.round(sumB / fgCount),
-      );
-      frontColors[idx] = nearest.id;
+      coverageGrid[idx] = coverage;
+      frontColors[idx] = colorId;
     }
   }
 
-  // Compute dominant body color per horizontal band so high-contrast facial details (eyes/mouth)
-  // stay on the front +Z face without awkwardly duplicating onto the back (-Z) of the sculpture
+  // Prune low-coverage isolated anti-aliasing fringe spikes (0 orthogonal neighbors)
+  for (let gy = 0; gy < gridH; gy++) {
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = gy * gridW + gx;
+      if (!silMask[idx] || coverageGrid[idx] >= 0.55) continue;
+      let orthoNeighbors = 0;
+      if (gx > 0 && silMask[idx - 1]) orthoNeighbors++;
+      if (gx + 1 < gridW && silMask[idx + 1]) orthoNeighbors++;
+      if (gy > 0 && silMask[idx - gridW]) orthoNeighbors++;
+      if (gy + 1 < gridH && silMask[idx + gridW]) orthoNeighbors++;
+      if (orthoNeighbors === 0) {
+        silMask[idx] = 0;
+        frontColors[idx] = undefined;
+      }
+    }
+  }
+
+  // Compute color frequencies so high-contrast minority facial details (eyes, mouth, emblems)
+  // stay crisp on the front +Z face without duplicating awkwardly onto the back (-Z)
   const colorFreq = new Map<string, number>();
   for (const c of frontColors) {
     if (c) colorFreq.set(c, (colorFreq.get(c) ?? 0) + 1);
   }
   const totalFgCells = Array.from(colorFreq.values()).reduce((a, b) => a + b, 0);
 
-  const getBackColor = (gx: number, gy: number): string => {
-    const self = frontColors[gy * gridW + gx] ?? 'light_gray';
-    const selfRatio = (colorFreq.get(self) ?? 0) / Math.max(1, totalFgCells);
-    // Keep major structural colors on the back too; only smooth tiny minority accent pixels (eyes/buttons)
-    if (selfRatio >= 0.08) return self;
+  // Precompute local 3x3 same-color coherence for every silhouette cell so isolated facial details
+  // (eyes, pupils, nose dots, buttons) stay strictly on +Z and are NEVER copied onto neighboring back cells
+  const localCoherence = new Uint8Array(gridW * gridH);
+  for (let gy = 0; gy < gridH; gy++) {
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = gy * gridW + gx;
+      const self = frontColors[idx];
+      if (!self) continue;
+      let same = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = gy + dy;
+        if (ny < 0 || ny >= gridH) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gx + dx;
+          if (nx < 0 || nx >= gridW) continue;
+          if (frontColors[ny * gridW + nx] === self) same++;
+        }
+      }
+      localCoherence[idx] = same;
+    }
+  }
 
+  // Detect dominant crown/hair color in the top 2 rows of silhouette for clean back-of-head fill
+  const crownCounts = new Map<string, number>();
+  const crownStartY = Math.max(0, gridH - 2);
+  for (let gy = crownStartY; gy < gridH; gy++) {
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = gy * gridW + gx;
+      const c = frontColors[idx];
+      if (c && localCoherence[idx] >= 2) {
+        crownCounts.set(c, (crownCounts.get(c) ?? 0) + 1);
+      }
+    }
+  }
+  let crownColor: string | null = null;
+  let crownMax = 0;
+  for (const [c, cnt] of crownCounts.entries()) {
+    if (cnt > crownMax) {
+      crownMax = cnt;
+      crownColor = c;
+    }
+  }
+
+  const getBackColor = (gx: number, gy: number): string => {
+    const idx = gy * gridW + gx;
+    const self = frontColors[idx] ?? 'light_gray';
+    const selfCoherence = localCoherence[idx];
+    const selfRatio = (colorFreq.get(self) ?? 0) / Math.max(1, totalFgCells);
+    const isFacialAccent = self === 'white' || self === 'black' || self === 'purple' || self === 'indigo';
+
+    // Top crown/hair rows keep their own hair color cleanly
+    if (gy >= gridH - 2 && selfCoherence >= 2 && self !== 'white' && self !== 'indigo' && self !== 'purple') {
+      return self;
+    }
+
+    // Broad cohesive regions (shirt, pants, arms, hair) extrude cleanly through back
+    if (selfCoherence >= 3 && selfRatio >= 0.08 && !(isFacialAccent && gy >= Math.floor(gridH * 0.6))) {
+      return self;
+    }
+
+    // Replace isolated detail pixels using only cohesive surrounding neighbors (never another isolated eye pixel!)
     const counts = new Map<string, number>();
     for (let dy = -2; dy <= 2; dy++) {
       const ny = gy + dy;
@@ -381,8 +596,9 @@ export function convertImageDataTo3DSculptureGrid(
       for (let dx = -2; dx <= 2; dx++) {
         const nx = gx + dx;
         if (nx < 0 || nx >= gridW) continue;
-        const nc = frontColors[ny * gridW + nx];
-        if (!nc || nc === self) continue;
+        const nIdx = ny * gridW + nx;
+        const nc = frontColors[nIdx];
+        if (!nc || nc === self || localCoherence[nIdx] < 3) continue;
         counts.set(nc, (counts.get(nc) ?? 0) + 1);
       }
     }
@@ -394,25 +610,33 @@ export function convertImageDataTo3DSculptureGrid(
         bestColor = c;
       }
     }
+    if (bestCount === 0 && crownColor && gy >= Math.floor(gridH * 0.72)) {
+      return crownColor;
+    }
     return bestColor;
   };
 
-  // Sculptural distance-transform inflation shaped by selected DesignStyle
+  // True local-width-bounded distance-transform volumetric depth
   const dist = computeSilhouetteDistance(silMask, gridW, gridH);
+  const localMaxDist = computeLocalMaxDistance(dist, silMask, gridW, gridH, 2);
+
   let maxDist = 1;
   for (let i = 0; i < dist.length; i++) {
     if (dist[i] > maxDist) maxDist = dist[i];
   }
 
-  const depthFactorByStyle: Record<DesignStyle, { ratio: number; power: number; minDepth: number }> = {
-    brickheadz: { ratio: 0.62, power: 0.42, minDepth: 3 },
-    minecraft: { ratio: 0.58, power: 0.48, minDepth: 3 },
-    chibi: { ratio: 0.72, power: 0.55, minDepth: 2 },
-    mini: { ratio: 0.52, power: 0.5, minDepth: 2 },
+  // Bound max sculpture depth strictly by actual core silhouette width (2 * maxDist),
+  // preventing characters holding wide props (like Steve + sword) from bloating deeper than their body!
+  const styleDepthCap: Record<DesignStyle, { coreMult: number; maxCap: number; minBody: number }> = {
+    brickheadz: { coreMult: 1.9, maxCap: 8, minBody: 3 },
+    minecraft: { coreMult: 1.8, maxCap: 7, minBody: 3 },
+    chibi: { coreMult: 2.0, maxCap: 9, minBody: 2 },
+    mini: { coreMult: 1.45, maxCap: 5, minBody: 2 },
   };
-  const profile = depthFactorByStyle[style] ?? depthFactorByStyle.brickheadz;
-  const maxTotalDepth = Math.max(4, Math.min(12, Math.round(Math.min(gridW, gridH) * profile.ratio)));
-  const centerZ = Math.floor(maxTotalDepth / 2);
+  const cfg = styleDepthCap[style] ?? styleDepthCap.brickheadz;
+  const maxCoreDepth = Math.max(4, Math.min(cfg.maxCap, Math.round(maxDist * cfg.coreMult)));
+  const centerZ = Math.floor(maxCoreDepth / 2);
+  const coreFrontZ = centerZ + Math.floor(maxCoreDepth / 2);
 
   const voxels = new Map<string, string>();
   for (let gy = 0; gy < gridH; gy++) {
@@ -422,32 +646,77 @@ export function convertImageDataTo3DSculptureGrid(
 
       const frontCol = frontColors[idx] ?? 'light_gray';
       const backCol = getBackColor(gx, gy);
-      const normD = dist[idx] / maxDist;
-      let thickness = Math.max(
-        profile.minDepth,
-        Math.round(profile.minDepth + (maxTotalDepth - profile.minDepth) * Math.pow(normD, profile.power)),
-      );
+      const d = dist[idx];
+      const lMax = localMaxDist[idx];
 
-      // Quantize steps crisply for Minecraft / BrickHeadz feel
-      if (style === 'minecraft') {
-        thickness = Math.max(2, Math.round(thickness / 2) * 2);
-      } else if (style === 'brickheadz' && normD >= 0.32) {
-        thickness = Math.max(thickness, maxTotalDepth - 1);
+      // Classify region thickness cleanly by local cross-sectional radius (lMax):
+      // Thin props/weapons/ears (lMax <= 2.15) stay crisp 1-2 studs thin instead of bloating!
+      // Guard against shrinking a 1-cell corner sticking out of a chunky head/body (check direct neighbors' lMax).
+      let neighborMaxL = lMax;
+      if (gx > 0 && silMask[idx - 1]) neighborMaxL = Math.max(neighborMaxL, localMaxDist[idx - 1]);
+      if (gx + 1 < gridW && silMask[idx + 1]) neighborMaxL = Math.max(neighborMaxL, localMaxDist[idx + 1]);
+      if (gy > 0 && silMask[idx - gridW]) neighborMaxL = Math.max(neighborMaxL, localMaxDist[idx - gridW]);
+      if (gy + 1 < gridH && silMask[idx + gridW]) neighborMaxL = Math.max(neighborMaxL, localMaxDist[idx + gridW]);
+
+      let thickness: number;
+      const isThinProp = lMax <= 2.1 && neighborMaxL <= 2.35;
+
+      if (isThinProp) {
+        thickness = d >= 1.4 ? 2 : 1;
+      } else if (style === 'minecraft') {
+        // Crisp blocky cubic anatomy: head, torso, and limbs keep uniform flat-front slab depth
+        const target = Math.round(Math.min(maxCoreDepth, lMax * 1.65));
+        thickness = Math.max(cfg.minBody, Math.min(maxCoreDepth, target));
+        // Subtle 1-stud step-in on outermost corner edges only
+        if (d <= 1.05 && thickness >= 5) thickness -= 1;
+      } else if (style === 'brickheadz') {
+        // Iconic chunky square-head / torso depth with crisp flat front plane
+        const target = Math.round(Math.min(maxCoreDepth, lMax * 1.75));
+        thickness = Math.max(cfg.minBody, Math.min(maxCoreDepth, target));
+        if (d <= 1.05 && thickness >= 5) thickness -= 1;
+      } else if (style === 'chibi') {
+        // Smooth organic rounded dome curvature driven directly by local Euclidean distance
+        const normD = d / Math.max(1, maxDist);
+        thickness = Math.max(
+          2,
+          Math.min(maxCoreDepth, Math.round(2 + (maxCoreDepth - 2) * Math.pow(normD, 0.58))),
+        );
+      } else {
+        // Compact mini figure
+        const target = Math.round(Math.min(maxCoreDepth, lMax * 1.35));
+        thickness = Math.max(2, Math.min(maxCoreDepth, target));
       }
 
-      // Ensure bottom grounding layers have a stable footprint so the figure stands on a desk
-      if (gy <= 1) {
-        thickness = Math.max(thickness, Math.min(maxTotalDepth, 4));
+      // Grounding stability on bottom 2 layers ONLY for main body/feet (never inflate low prop tips)
+      if (gy <= 1 && !isThinProp) {
+        thickness = Math.max(thickness, Math.min(maxCoreDepth, 4));
       }
 
-      const halfBack = Math.floor((thickness - 1) / 2);
-      const halfFront = thickness - 1 - halfBack;
-      const zMin = centerZ - halfBack;
-      const zMax = centerZ + halfFront;
+      let zMin: number;
+      let zMax: number;
+
+      if (style === 'chibi') {
+        // Symmetric domed inflation around centerZ
+        const halfBack = Math.floor((thickness - 1) / 2);
+        const halfFront = thickness - 1 - halfBack;
+        zMin = centerZ - halfBack;
+        zMax = centerZ + halfFront;
+      } else if (isThinProp) {
+        // Thin held props (sword, wand, tail) sit naturally in the mid-front hand plane
+        const propFrontZ = Math.max(centerZ, coreFrontZ - 1);
+        zMax = propFrontZ;
+        zMin = propFrontZ - (thickness - 1);
+      } else {
+        // Clean flat-front alignment for Minecraft / BrickHeadz / Mini so eyes & face details lie on one crisp plane!
+        const frontRecess = style === 'brickheadz' && d <= 1.05 && thickness <= maxCoreDepth - 2 ? 1 : 0;
+        zMax = coreFrontZ - frontRecess;
+        zMin = zMax - (thickness - 1);
+      }
 
       for (let gz = zMin; gz <= zMax; gz++) {
-        // Front face (+Z) preserves crisp image colors; interior & rear use smooth body color
-        const col = gz >= zMax - (thickness >= 4 ? 1 : 0) ? frontCol : backCol;
+        // Keep sharp facial/image details strictly on the front surface (+Z); smooth interior & rear
+        const isFrontSurface = gz === zMax || (thickness <= 2 && gz === zMin);
+        const col = isFrontSurface ? frontCol : backCol;
         voxels.set(voxelKey(gx, gy, gz), col);
       }
     }

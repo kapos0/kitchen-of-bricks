@@ -362,6 +362,48 @@ function buildCastleRecipe(primary: string, accent: string, style: DesignStyle, 
   };
 }
 
+function buildSteveRecipe(primary: string, secondary: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Kılıçlı Blok Kahraman (Steve)',
+    description: 'Cam göbeği tişörtlü, çivit mavi pantolonlu, beyaz-mor gözlü ve ince piksel kılıçlı 3B kübik kahraman.',
+    style,
+    scale,
+    parts: [
+      // Ayakkabılar & Bacaklar (sağlam taban)
+      { name: 'Sol ayakkabı', x0: 5, x1: 7, y0: 0, y1: 0, z0: 3, z1: 6, colorId: 'anthracite', operation: 'add' },
+      { name: 'Sağ ayakkabı', x0: 8, x1: 10, y0: 0, y1: 0, z0: 3, z1: 6, colorId: 'anthracite', operation: 'add' },
+      { name: 'Sol bacak', x0: 5, x1: 7, y0: 1, y1: 5, z0: 3, z1: 6, colorId: secondary, operation: 'add' },
+      { name: 'Sağ bacak', x0: 8, x1: 10, y0: 1, y1: 5, z0: 3, z1: 6, colorId: secondary, operation: 'add' },
+      // Gövde (Cam göbeği tişört)
+      { name: 'Gövde tişört', x0: 5, x1: 10, y0: 6, y1: 11, z0: 3, z1: 6, colorId: primary, operation: 'add' },
+      // Kollar
+      { name: 'Sol kol üst', x0: 3, x1: 4, y0: 9, y1: 11, z0: 3, z1: 6, colorId: primary, operation: 'add' },
+      { name: 'Sol kol alt', x0: 3, x1: 4, y0: 6, y1: 8, z0: 3, z1: 6, colorId: 'light_brown', operation: 'add' },
+      { name: 'Sağ kol üst', x0: 11, x1: 12, y0: 9, y1: 11, z0: 3, z1: 6, colorId: primary, operation: 'add' },
+      { name: 'Sağ kol alt', x0: 11, x1: 12, y0: 6, y1: 8, z0: 3, z1: 6, colorId: 'light_brown', operation: 'add' },
+      // İnce 2B/3B Piksel Kılıç (sol elde, ince 1-2 stud kalınlıkta)
+      { name: 'Kılıç kabza', x0: 2, x1: 3, y0: 6, y1: 7, z0: 5, z1: 6, colorId: 'black', operation: 'add' },
+      { name: 'Kılıç koruma', x0: 2, x1: 2, y0: 5, y1: 8, z0: 5, z1: 6, colorId: 'black', operation: 'add' },
+      { name: 'Kılıç namlu', x0: 0, x1: 1, y0: 5, y1: 7, z0: 5, z1: 5, colorId: 'light_gray', operation: 'add' },
+      // Kafa
+      { name: 'Kafa', x0: 5, x1: 10, y0: 12, y1: 17, z0: 2, z1: 7, colorId: 'light_brown', operation: 'add' },
+      { name: 'Saç üst', x0: 5, x1: 10, y0: 16, y1: 17, z0: 2, z1: 7, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Saç arka', x0: 5, x1: 10, y0: 13, y1: 16, z0: 2, z1: 4, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Sakal / ağız', x0: 6, x1: 9, y0: 12, y1: 12, z0: 7, z1: 7, colorId: 'brown', operation: 'add' },
+    ],
+    details: [
+      { name: 'Sol göz akı', x: 5, y: 14, z: 7, colorId: 'white' },
+      { name: 'Sol göz bebeği', x: 6, y: 14, z: 7, colorId: secondary },
+      { name: 'Sağ göz bebeği', x: 9, y: 14, z: 7, colorId: secondary },
+      { name: 'Sağ göz akı', x: 10, y: 14, z: 7, colorId: 'white' },
+      { name: 'Burun', x: 7, y: 13, z: 7, colorId: 'brown' },
+      { name: 'Burun sağ', x: 8, y: 13, z: 7, colorId: 'brown' },
+      { name: 'Sol favori', x: 5, y: 15, z: 7, colorId: 'dark_brown' },
+      { name: 'Sağ favori', x: 10, y: 15, z: 7, colorId: 'dark_brown' },
+    ],
+  };
+}
+
 function buildDragonRecipe(primary: string, secondary: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
   return {
     title: 'Minik Ateş Ejderhası',
@@ -513,7 +555,9 @@ export function generateLocal3DModelFromPrompt(req: LocalPromptRequest): ModelRe
   let recipe: ModelRecipe | null = null;
 
   // 1. Check dedicated procedural archetypes not covered by the 14 presets
-  if (/(köpek|kopek|dog|puppy|kurt|wolf)/i.test(norm)) {
+  if (/(steve|minecraft karakter|kılıçlı|kilicli|şövalye|sovalye|kahraman)/i.test(norm)) {
+    recipe = buildSteveRecipe(primary ?? 'teal', secondary ?? 'indigo', req.style, req.scale);
+  } else if (/(köpek|kopek|dog|puppy|kurt|wolf)/i.test(norm)) {
     recipe = buildDogRecipe(primary ?? 'tan', secondary ?? 'cream', 'red', req.style, req.scale);
   } else if (/(tavşan|tavsan|rabbit|bunny)/i.test(norm)) {
     recipe = buildRabbitRecipe(primary ?? 'white', secondary ?? 'cream', 'pink', req.style, req.scale);

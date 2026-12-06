@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 import { PRESET_TEMPLATES } from './engine/presets';
 import { quantizeGridColors } from './engine/palette';
@@ -14,7 +14,13 @@ import {
   project3DGridTo2DMosaicGrid,
 } from './engine/localImageTo3d';
 import { generateLocal3DModelFromPrompt } from './engine/local3dGenerator';
-import type { DesignStyle, ModelRecipe, ScalePreset, VoxelGrid } from './engine/types';
+import type {
+  DesignStyle,
+  ExportMode,
+  ModelRecipe,
+  ScalePreset,
+  VoxelGrid,
+} from './engine/types';
 import { StudioTab } from './components/StudioTab';
 
 const AssemblyTab = lazy(() =>
@@ -72,20 +78,42 @@ export default function App() {
   const [sideLocksEnabled, setSideLocksEnabled] = useState<boolean>(true);
   const [variationCount, setVariationCount] = useState<number>(0);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<number>(0);
 
+  // Cache decoded ImageData by dataUrl so switching styles/scales/2D/3D is instant (<15ms)
+  const decodedImageCacheRef = useRef<{ url: string; data: ImageData } | null>(null);
+  // Tracks whether the currently displayed model is a live local image conversion
+  const localImageModeRef = useRef<'image-3d' | 'image-2d' | null>(null);
+
+  // Shared Print & STL settings synced 2-way across PrintExportTab and PrinterPreviewTab
+  const [exportMode, setExportMode] = useState<ExportMode>('modular');
+  const [pitchMm, setPitchMm] = useState<number>(8);
+  const [toleranceMm, setToleranceMm] = useState<number>(0.15);
+  const [bedGapMm, setBedGapMm] = useState<number>(3.0);
+  const [includeAutoSupports, setIncludeAutoSupports] = useState<boolean>(false);
+  const [selectedPlateColorId, setSelectedPlateColorId] = useState<string | null>(null);
+
   useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { aiConfigured?: boolean } | null) => {
+        if (active && d && typeof d.aiConfigured === 'boolean') {
+          setAiAvailable(d.aiConfigured);
+        }
+      })
+      .catch(() => {
+        if (active) setAiAvailable(false);
+      });
     return () => {
+      active = false;
       abortControllerRef.current?.abort();
     };
   }, []);
-
-  // Print calibration settings shared across Print & Printer tabs
-  const [pitchMm, setPitchMm] = useState<number>(8);
-  const [toleranceMm, setToleranceMm] = useState<number>(0.15);
 
   // Memoize connectivity + grounding separately so calibration sliders and shell toggles avoid re-running it
   const connectedRawGrid = useMemo(() => ensureConnectivityAndGrounding(rawGrid), [rawGrid]);
@@ -103,21 +131,24 @@ export default function App() {
     [connectedRawGrid, modelMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm],
   );
 
-  const commitNewGrid = (
-    nextGrid: VoxelGrid,
-    nextMeta?: { title: string; description: string },
-    options?: { skipUndoPush?: boolean; unquantizedSource?: VoxelGrid | null },
-  ) => {
-    if (!options?.skipUndoPush) {
-      setUndoStack((prev) => [...prev.slice(-24), cloneVoxelGrid(rawGrid)]);
-      setRedoStack([]);
-    }
-    if (options && 'unquantizedSource' in options) {
-      setSourceUnquantizedGrid(options.unquantizedSource ?? null);
-    }
-    setRawGrid(nextGrid);
-    if (nextMeta) setModelMeta(nextMeta);
-  };
+  const commitNewGrid = useCallback(
+    (
+      nextGrid: VoxelGrid,
+      nextMeta?: { title: string; description: string },
+      options?: { skipUndoPush?: boolean; unquantizedSource?: VoxelGrid | null },
+    ) => {
+      if (!options?.skipUndoPush) {
+        setUndoStack((prev) => [...prev.slice(-24), cloneVoxelGrid(rawGrid)]);
+        setRedoStack([]);
+      }
+      if (options && 'unquantizedSource' in options) {
+        setSourceUnquantizedGrid(options.unquantizedSource ?? null);
+      }
+      setRawGrid(nextGrid);
+      if (nextMeta) setModelMeta(nextMeta);
+    },
+    [rawGrid],
+  );
 
   const abortInFlightAi = () => {
     activeRequestIdRef.current += 1;
@@ -131,6 +162,7 @@ export default function App() {
   const handleUndo = () => {
     if (undoStack.length === 0) return;
     const previous = undoStack[undoStack.length - 1];
+    localImageModeRef.current = null;
     setRedoStack((r) => [...r, cloneVoxelGrid(rawGrid)]);
     setUndoStack((u) => u.slice(0, -1));
     setSourceUnquantizedGrid(null);
@@ -140,6 +172,7 @@ export default function App() {
   const handleRedo = () => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
+    localImageModeRef.current = null;
     setUndoStack((u) => [...u, cloneVoxelGrid(rawGrid)]);
     setRedoStack((r) => r.slice(0, -1));
     setSourceUnquantizedGrid(null);
@@ -151,7 +184,9 @@ export default function App() {
     if (!found) return;
     abortInFlightAi();
     saved3DStateRef.current = null;
+    localImageModeRef.current = null;
     setActivePresetId(found.id);
+    setSelectedPlateColorId(null);
     setErrorMessage(null);
     setInfoMessage(null);
     const fullSource = rasterizeRecipe(found.recipe, 16);
@@ -190,15 +225,23 @@ export default function App() {
     unquantized: VoxelGrid | null;
     meta: { title: string; description: string };
     presetId: string | null;
+    localMode: 'image-3d' | 'image-2d' | null;
   } | null>(null);
 
-  const loadImageDataFromUrl = (dataUrl: string): Promise<ImageData | null> => {
+  const loadImageDataFromUrl = useCallback((dataUrl: string): Promise<ImageData | null> => {
+    if (decodedImageCacheRef.current?.url === dataUrl) {
+      return Promise.resolve(decodedImageCacheRef.current.data);
+    }
+
     return new Promise((resolve) => {
       let settled = false;
       const finish = (imgData: ImageData | null) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(safetyTimer);
+        if (imgData) {
+          decodedImageCacheRef.current = { url: dataUrl, data: imgData };
+        }
         resolve(imgData);
       };
 
@@ -241,27 +284,35 @@ export default function App() {
         processLoadedImage(img);
       }
     });
-  };
+  }, []);
 
   const convertUploadedImageTo2DMosaic = async (
     dataUrl: string,
     fallbackNotice?: string,
+    overrideScale?: ScalePreset,
+    skipUndoPush = false,
   ): Promise<boolean> => {
     const imageData = await loadImageDataFromUrl(dataUrl);
     if (!imageData) return false;
     try {
-      const fullSource = convertImageDataTo2DMosaicGrid(imageData, scale, 16);
+      const targetScale = overrideScale ?? scale;
+      const fullSource = convertImageDataTo2DMosaicGrid(imageData, targetScale, 16);
       const grid = quantizeGridColors(fullSource, maxColors);
       if (grid.voxels.size === 0) {
         setErrorMessage('Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.');
         return false;
       }
+      localImageModeRef.current = 'image-2d';
       setActivePresetId(null);
+      setSelectedPlateColorId(null);
       setErrorMessage(null);
-      setInfoMessage(
-        fallbackNotice ??
+      if (fallbackNotice !== undefined) {
+        setInfoMessage(fallbackNotice);
+      } else {
+        setInfoMessage(
           'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü. Her renk ayrı tablada basılır ve yandan kilitlerle birleştirilir.',
-      );
+        );
+      }
       commitNewGrid(
         grid,
         {
@@ -269,7 +320,7 @@ export default function App() {
           description:
             'Yüklenen görselden yerel algoritma ile dönüştürülen, renk ayrımlı ve yandan geçmeli kilitli 2B brick mozaik tablosu.',
         },
-        { unquantizedSource: fullSource },
+        { unquantizedSource: fullSource, skipUndoPush },
       );
       return true;
     } catch {
@@ -281,23 +332,31 @@ export default function App() {
   const convertUploadedImageTo3DSculpture = async (
     dataUrl: string,
     fallbackNotice?: string,
+    overrides?: { style?: DesignStyle; scale?: ScalePreset; skipUndoPush?: boolean },
   ): Promise<boolean> => {
     const imageData = await loadImageDataFromUrl(dataUrl);
     if (!imageData) return false;
     try {
-      const fullSource = convertImageDataTo3DSculptureGrid(imageData, style, scale, 16);
+      const targetStyle = overrides?.style ?? style;
+      const targetScale = overrides?.scale ?? scale;
+      const fullSource = convertImageDataTo3DSculptureGrid(imageData, targetStyle, targetScale, 16);
       const grid = quantizeGridColors(fullSource, maxColors);
       if (grid.voxels.size === 0) {
         setErrorMessage('Görselden geçerli 3B brick hacmi çıkarılamadı. Farklı bir görsel deneyin.');
         return false;
       }
       saved3DStateRef.current = null;
+      localImageModeRef.current = 'image-3d';
       setActivePresetId(null);
+      setSelectedPlateColorId(null);
       setErrorMessage(null);
-      setInfoMessage(
-        fallbackNotice ??
-          'Görsel yerel 3B hacim algoritması ile çok katmanlı 3B brick figüre dönüştürüldü (AI kullanılmadı). İsterseniz üstten 2B Mozaik moduna geçebilirsiniz.',
-      );
+      if (fallbackNotice !== undefined) {
+        setInfoMessage(fallbackNotice);
+      } else {
+        setInfoMessage(
+          'Görsel yerel 3B hacim algoritması ile çok katmanlı 3B brick figüre dönüştürüldü (AI kullanılmadı). Stil, ölçek ve renk limitini anlık değiştirebilirsiniz.',
+        );
+      }
       commitNewGrid(
         grid,
         {
@@ -305,12 +364,49 @@ export default function App() {
           description:
             'Yüklenen görselden yerel 3B derinlik algoritması ile oluşturulan çok katmanlı 3B brick heykeli.',
         },
-        { unquantizedSource: fullSource },
+        { unquantizedSource: fullSource, skipUndoPush: overrides?.skipUndoPush },
       );
       return true;
     } catch {
       setErrorMessage('Görsel 3B figüre dönüştürülürken beklenmeyen bir hata oluştu.');
       return false;
+    }
+  };
+
+  const handleStyleChange = (nextStyle: DesignStyle) => {
+    setStyle(nextStyle);
+    if (uploadedImage && localImageModeRef.current === 'image-3d') {
+      void convertUploadedImageTo3DSculpture(
+        uploadedImage,
+        'Tasarım stili yerel 3B modele anlık uygulandı.',
+        { style: nextStyle, skipUndoPush: true },
+      );
+    }
+  };
+
+  const handleScaleChange = (nextScale: ScalePreset) => {
+    setScale(nextScale);
+    if (uploadedImage && localImageModeRef.current === 'image-3d') {
+      void convertUploadedImageTo3DSculpture(
+        uploadedImage,
+        'Yeni ölçek yerel 3B modele anlık uygulandı.',
+        { scale: nextScale, skipUndoPush: true },
+      );
+    } else if (uploadedImage && localImageModeRef.current === 'image-2d') {
+      void convertUploadedImageTo2DMosaic(
+        uploadedImage,
+        'Yeni ölçek yerel 2B mozaiğe anlık uygulandı.',
+        nextScale,
+        true,
+      );
+    }
+  };
+
+  const handleUploadedImageChange = (nextUrl: string | null) => {
+    setUploadedImage(nextUrl);
+    if (!nextUrl) {
+      decodedImageCacheRef.current = null;
+      localImageModeRef.current = null;
     }
   };
 
@@ -329,7 +425,9 @@ export default function App() {
     const fullSource = rasterizeRecipe(recipe, 16);
     const nextGrid = quantizeGridColors(fullSource, maxColors);
     saved3DStateRef.current = null;
+    localImageModeRef.current = null;
     setActivePresetId(null);
+    setSelectedPlateColorId(null);
     setErrorMessage(null);
     setInfoMessage(
       notice ??
@@ -374,9 +472,10 @@ export default function App() {
     setInfoMessage(null);
     setIsGenerating(true);
 
+    // Slightly above server 52s total budget so structured JSON fallback/error arrives before client abort
     const clientTimeout = window.setTimeout(() => {
       controller.abort();
-    }, 50_000);
+    }, 58_000);
 
     const nextVariationSeed = variation ? variationCount + 1 : undefined;
     if (variation) setVariationCount((v) => v + 1);
@@ -416,7 +515,7 @@ export default function App() {
       if (!response.ok || !data.recipe) {
         const prefix = data.error
           ? `${data.error} `
-          : 'AI servisi şu an kullanılamadığı için ';
+          : 'AI servisi şu an yanıt veremediği için ';
         if (uploadedImage) {
           await convertUploadedImageTo3DSculpture(
             uploadedImage,
@@ -451,7 +550,9 @@ export default function App() {
       }
 
       saved3DStateRef.current = null;
+      localImageModeRef.current = null;
       setActivePresetId(null);
+      setSelectedPlateColorId(null);
       commitNewGrid(
         nextGrid,
         {
@@ -512,6 +613,7 @@ export default function App() {
         unquantized: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
         meta: { ...modelMeta },
         presetId: activePresetId,
+        localMode: localImageModeRef.current,
       };
     }
     void convertUploadedImageTo2DMosaic(
@@ -530,6 +632,7 @@ export default function App() {
         unquantized: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
         meta: { ...modelMeta },
         presetId: activePresetId,
+        localMode: localImageModeRef.current,
       };
       if (uploadedImage && !activePresetId) {
         void convertUploadedImageTo2DMosaic(
@@ -540,7 +643,9 @@ export default function App() {
       }
       const full2D = project3DGridTo2DMosaicGrid(connectedRawGrid, 16);
       const quantized2D = quantizeGridColors(full2D, maxColors);
+      localImageModeRef.current = null;
       setActivePresetId(null);
+      setSelectedPlateColorId(null);
       setInfoMessage(
         'Model 2B mozaik moduna dönüştürüldü. Her renk kendi baskı tablasında ayrı basılır ve yandan geçmeli kırlangıç kilitlerle birbirine kilitlenir.',
       );
@@ -559,7 +664,9 @@ export default function App() {
       if (saved3DStateRef.current) {
         const restored = saved3DStateRef.current;
         saved3DStateRef.current = null;
+        localImageModeRef.current = restored.localMode;
         setActivePresetId(restored.presetId);
+        setSelectedPlateColorId(null);
         setInfoMessage('3B figür görünümüne geri dönüldü.');
         commitNewGrid(restored.grid, restored.meta, {
           unquantizedSource: restored.unquantized,
@@ -652,11 +759,11 @@ export default function App() {
             promptText={promptText}
             onPromptTextChange={setPromptText}
             uploadedImage={uploadedImage}
-            onUploadedImageChange={setUploadedImage}
+            onUploadedImageChange={handleUploadedImageChange}
             style={style}
-            onStyleChange={setStyle}
+            onStyleChange={handleStyleChange}
             scale={scale}
-            onScaleChange={setScale}
+            onScaleChange={handleScaleChange}
             maxColors={maxColors}
             onMaxColorsChange={handleMaxColorsChange}
             hollowEnabled={hollowEnabled}
@@ -664,6 +771,7 @@ export default function App() {
             sideLocksEnabled={sideLocksEnabled}
             onSideLocksToggle={setSideLocksEnabled}
             isGenerating={isGenerating}
+            aiAvailable={aiAvailable}
             errorMessage={errorMessage}
             infoMessage={infoMessage}
             onClearError={() => {
@@ -694,6 +802,7 @@ export default function App() {
               <EditorTab
                 model={builtModel}
                 onGridCommit={(next, isStrokeContinuation) => {
+                  localImageModeRef.current = null;
                   setActivePresetId(null);
                   commitNewGrid(next, undefined, {
                     skipUndoPush: Boolean(isStrokeContinuation),
@@ -710,16 +819,48 @@ export default function App() {
             {activeTab === 'print' && (
               <PrintExportTab
                 model={builtModel}
+                exportMode={exportMode}
+                onExportModeChange={setExportMode}
                 pitchMm={pitchMm}
                 onPitchMmChange={setPitchMm}
                 toleranceMm={toleranceMm}
                 onToleranceMmChange={setToleranceMm}
+                bedGapMm={bedGapMm}
+                onBedGapMmChange={setBedGapMm}
+                hollowEnabled={hollowEnabled}
+                onHollowToggle={setHollowEnabled}
                 sideLocksEnabled={sideLocksEnabled}
                 onSideLocksToggle={setSideLocksEnabled}
+                includeAutoSupports={includeAutoSupports}
+                onIncludeAutoSupportsToggle={setIncludeAutoSupports}
+                onPreviewInPrinter={(colorId) => {
+                  if (colorId) setSelectedPlateColorId(colorId);
+                  setActiveTab('printer');
+                }}
               />
             )}
 
-            {activeTab === 'printer' && <PrinterPreviewTab model={builtModel} />}
+            {activeTab === 'printer' && (
+              <PrinterPreviewTab
+                model={builtModel}
+                exportMode={exportMode}
+                onExportModeChange={setExportMode}
+                pitchMm={pitchMm}
+                onPitchMmChange={setPitchMm}
+                toleranceMm={toleranceMm}
+                onToleranceMmChange={setToleranceMm}
+                bedGapMm={bedGapMm}
+                onBedGapMmChange={setBedGapMm}
+                hollowEnabled={hollowEnabled}
+                onHollowToggle={setHollowEnabled}
+                sideLocksEnabled={sideLocksEnabled}
+                onSideLocksToggle={setSideLocksEnabled}
+                includeAutoSupports={includeAutoSupports}
+                onIncludeAutoSupportsToggle={setIncludeAutoSupports}
+                selectedPlateColorId={selectedPlateColorId}
+                onSelectedPlateColorIdChange={setSelectedPlateColorId}
+              />
+            )}
           </Suspense>
         )}
       </div>

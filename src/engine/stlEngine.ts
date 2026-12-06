@@ -10,9 +10,12 @@ import type {
   Brick,
   BuiltModel,
   ColorPlateBreakdownItem,
+  ColorPlateLayout,
   ColorPlateResult,
   ColorPlateSummary,
   ExternalStlAnalysis,
+  MonolithicPrintMetrics,
+  PackedPlatePlacement,
   SideLockConnector,
   SideLockDirection,
   StlExportOptions,
@@ -612,19 +615,6 @@ class MeshBuilder {
   }
 }
 
-interface PackedPlatePlacement {
-  brick: Brick;
-  x: number;
-  y: number;
-  sx: number;
-  sy: number;
-}
-
-interface PackedPlateLayout {
-  summary: ColorPlateSummary;
-  placements: PackedPlatePlacement[];
-}
-
 function estimatePrintableBrickTriangles(
   sx: number,
   sy: number,
@@ -649,7 +639,7 @@ function layoutColorPlate(
   pitchMm: number,
   toleranceMm: number,
   gapMm: number,
-): PackedPlateLayout {
+): ColorPlateLayout {
   const col = getColorById(colorId);
   const sorted = [...bricks].sort((a, b) => {
     const areaDiff = b.sizeX * b.sizeZ - a.sizeX * a.sizeZ;
@@ -693,7 +683,7 @@ function layoutColorPlate(
       rowDepth = 0;
     }
 
-    placements.push({ brick: b, x: cursorX, y: cursorY, sx, sy });
+    placements.push({ brick: b, xMm: cursorX, yMm: cursorY, sx, sy });
 
     const studs = sx * sy;
     const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm, b.sideLocks);
@@ -752,17 +742,18 @@ function layoutColorPlate(
       breakdown,
     },
     placements,
+    effectiveGapMm: Number(effectiveGap.toFixed(1)),
   };
 }
 
 function buildPlateStlFromLayout(
-  layout: PackedPlateLayout,
+  layout: ColorPlateLayout,
   pitchMm: number,
   toleranceMm: number,
 ): ColorPlateResult {
   const builder = new MeshBuilder(layout.summary.triangleCount);
   for (const p of layout.placements) {
-    builder.addPrintableBrick(p.x, p.y, p.sx, p.sy, pitchMm, toleranceMm, p.brick.sideLocks);
+    builder.addPrintableBrick(p.xMm, p.yMm, p.sx, p.sy, pitchMm, toleranceMm, p.brick.sideLocks);
   }
   return {
     ...layout.summary,
@@ -782,6 +773,29 @@ function groupBricksByColor(model: BuiltModel): Map<string, Brick[]> {
 }
 
 /**
+ * Lightweight O(N) per-color print plate layouts (exact millimeter coordinates + summaries,
+ * zero ArrayBuffer allocation) shared by PrintExportTab and PrinterPreviewTab 3D bed view.
+ */
+export function computeColorPlateLayouts(
+  model: BuiltModel,
+  options: StlExportOptions,
+): ColorPlateLayout[] {
+  const gapMm = options.bedGapMm ?? 3.0;
+  const byColor = groupBricksByColor(model);
+  const layouts: ColorPlateLayout[] = [];
+
+  for (const [colorId, bricks] of byColor.entries()) {
+    layouts.push(layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm));
+  }
+
+  return layouts.sort((a, b) =>
+    b.summary.brickCount !== a.summary.brickCount
+      ? b.summary.brickCount - a.summary.brickCount
+      : a.summary.colorName.localeCompare(b.summary.colorName, 'tr'),
+  );
+}
+
+/**
  * Lightweight O(N) per-color print plate summary (zero ArrayBuffer allocation).
  * Ideal for interactive UI display & slider calibration.
  */
@@ -789,21 +803,86 @@ export function computeColorPlateSummaries(
   model: BuiltModel,
   options: StlExportOptions,
 ): ColorPlateSummary[] {
-  const gapMm = options.bedGapMm ?? 3.0;
-  const byColor = groupBricksByColor(model);
-  const summaries: ColorPlateSummary[] = [];
+  return computeColorPlateLayouts(model, options).map((l) => l.summary);
+}
 
-  for (const [colorId, bricks] of byColor.entries()) {
-    summaries.push(
-      layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm).summary,
-    );
+/**
+ * Computes physical dimensions, infill-adjusted PLA weight, print duration, and auto-support
+ * pillar statistics for Mode B (Monolithic Single-Piece STL) matching generateMonolithicStl.
+ */
+export function computeMonolithicPrintMetrics(
+  model: BuiltModel,
+  options: StlExportOptions,
+): MonolithicPrintMetrics {
+  const pitch = options.pitchMm;
+  const h = pitch * 1.2;
+  const studRadius = (pitch * 0.6) / 2;
+  const studHeight = pitch * 0.2125;
+
+  const { width, height, depth, voxels } = model.rawGrid;
+  const widthMm = Number((width * pitch).toFixed(1));
+  const depthMm = Number((depth * pitch).toFixed(1));
+  const heightMm = Number((height * h + studHeight).toFixed(1));
+
+  // Solid shell volume from rawGrid voxels + exposed top studs
+  const voxelVolMm3 = pitch * pitch * h;
+  let exposedTopCount = 0;
+  for (const key of voxels.keys()) {
+    const [vx, vy, vz] = parseVoxelKey(key);
+    if (!voxels.has(voxelKey(vx, vy + 1, vz))) {
+      exposedTopCount++;
+    }
+  }
+  const studsVolMm3 = exposedTopCount * Math.PI * studRadius * studRadius * studHeight;
+  const solidBodyCm3 = (voxels.size * voxelVolMm3 + studsVolMm3) / 1000;
+
+  let supportPillarCount = 0;
+  let supportVolMm3 = 0;
+  if (options.includeAutoSupports && model.overhangs.length > 0) {
+    const pillarRadius = Math.max(0.9, pitch * 0.16);
+    const tipRadius = Math.max(0.45, pitch * 0.08);
+    const tipHeight = Math.min(1.6, h * 0.22);
+
+    for (const oh of model.overhangs) {
+      const zBottom = oh.supportBottomY * h;
+      const zTop = oh.y * h;
+      if (zTop - zBottom <= 0.5) continue;
+
+      const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
+      let shaftBottom = zBottom;
+      if (oh.supportBottomY === 0) {
+        const footTop = Math.min(0.8, shaftTop);
+        const r1 = pillarRadius * 1.6;
+        const r2 = pillarRadius;
+        supportVolMm3 += ((Math.PI * footTop) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
+        shaftBottom = footTop;
+      }
+      if (shaftTop > shaftBottom + 0.05) {
+        supportVolMm3 += Math.PI * pillarRadius * pillarRadius * (shaftTop - shaftBottom);
+      }
+      const th = zTop - shaftTop;
+      supportVolMm3 +=
+        ((Math.PI * th) / 3) * (pillarRadius * pillarRadius + pillarRadius * tipRadius + tipRadius * tipRadius);
+      supportPillarCount++;
+    }
   }
 
-  return summaries.sort((a, b) =>
-    b.brickCount !== a.brickCount
-      ? b.brickCount - a.brickCount
-      : a.colorName.localeCompare(b.colorName, 'tr'),
-  );
+  const supportVolumeCm3 = Number((supportVolMm3 / 1000).toFixed(2));
+  // Matches parseStlBuffer Mode B monolithic slicer factor (~20% infill + 2 walls = 0.45) + 100% solid breakaway supports
+  const effectiveVolumeCm3 = solidBodyCm3 * 0.45 + supportVolMm3 / 1000;
+  const estimatedGramsPla = Number((effectiveVolumeCm3 * PLA_DENSITY_G_PER_CM3).toFixed(1));
+  const estimatedPrintMinutes = Math.max(12, Math.round(estimatedGramsPla * 4.8 + 10));
+
+  return {
+    widthMm,
+    depthMm,
+    heightMm,
+    volumeCm3: Number(solidBodyCm3.toFixed(1)),
+    estimatedGramsPla,
+    estimatedPrintMinutes,
+    supportPillarCount,
+    supportVolumeCm3,
+  };
 }
 
 /**
