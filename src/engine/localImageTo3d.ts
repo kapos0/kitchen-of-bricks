@@ -8,11 +8,12 @@ import {
 } from './palette';
 import {
   ensureConnectivityAndGrounding,
+  getBrickPhysicalDims,
   normalizeVoxelGrid,
   parseVoxelKey,
   voxelKey,
 } from './voxelEngine';
-import type { DesignStyle, ScalePreset, VoxelGrid } from './types';
+import type { DesignStyle, PrintProfile, ScalePreset, VoxelGrid } from './types';
 
 export interface ImageDataLike {
   width: number;
@@ -33,11 +34,557 @@ const SCULPT_MAX_SIDE: Record<ScalePreset, number> = {
 };
 
 /**
+ * Computes approximate global share (0..1) of each palette color across the cropped foreground
+ * so resampling & despeckling can distinguish compact minority accents (eyes, pink cheeks, highlights)
+ * from broad structural regions (body, background, scarf, hood) without hardcoding color names.
+ */
+function computeGlobalColorShares(
+  imageData: ImageDataLike,
+  fgMask: Uint8Array | null,
+  minPx: number,
+  minPy: number,
+  cropW: number,
+  cropH: number,
+): Map<string, number> {
+  const { width: imgW, data } = imageData;
+  const stepX = Math.max(1, Math.floor(cropW / 72));
+  const stepY = Math.max(1, Math.floor(cropH / 72));
+  const counts = new Map<string, number>();
+  let totalFg = 0;
+
+  for (let py = minPy; py < minPy + cropH; py += stepY) {
+    const rowOffset = py * imgW;
+    for (let px = minPx; px < minPx + cropW; px += stepX) {
+      const idx = rowOffset + px;
+      const o = idx * 4;
+      const isFg = fgMask ? fgMask[idx] === 1 : (data[o + 3] ?? 255) >= 90;
+      if (!isFg) continue;
+      totalFg++;
+      const cid = findNearestColor(data[o], data[o + 1], data[o + 2]).id;
+      counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    }
+  }
+
+  const shares = new Map<string, number>();
+  if (totalFg > 0) {
+    for (const [cid, cnt] of counts.entries()) {
+      shares.set(cid, cnt / totalFg);
+    }
+  }
+  return shares;
+}
+
+interface DetectedPixelArtGrid {
+  width: number;
+  height: number;
+  mask: Uint8Array;
+  colors: Array<string | undefined>;
+  isSymmetric: boolean;
+}
+
+/**
+ * Automatically detects crisp upscaled pixel-art / voxel-art sprites (e.g. 20x22 sprite upscaled to 560x560
+ * or resized cleanly) by measuring run-length steps and validating 3x3 interior cell uniformity.
+ * Returns the exact native discrete color matrix when detected, or null for smooth photos / 3D renders.
+ */
+function detectPixelArtGrid(
+  imageData: ImageDataLike,
+  fgMask: Uint8Array | null,
+  minPx: number,
+  minPy: number,
+  cropW: number,
+  cropH: number,
+): DetectedPixelArtGrid | null {
+  if (cropW < 32 || cropH < 32) return null;
+
+  const { width: imgW, data } = imageData;
+  const isFgAt = (px: number, py: number): boolean => {
+    const idx = py * imgW + px;
+    return fgMask ? fgMask[idx] === 1 : (data[idx * 4 + 3] ?? 255) >= 90;
+  };
+  const rgbAt = (px: number, py: number): [number, number, number] => {
+    const o = (py * imgW + px) * 4;
+    return [data[o], data[o + 1], data[o + 2]];
+  };
+
+  // Sample horizontal and vertical color-change run lengths.
+  // Collapse single-pixel anti-aliased edge transitions between solid runs so lightly resized
+  // or JPEG-compressed pixel art still reveals its true underlying block pitch cleanly.
+  const runHist = new Map<number, number>();
+  let totalRuns = 0;
+  let shortRuns = 0;
+  const DIFF_SQ = 900;
+
+  const recordScanLine = (len: number, getAt: (i: number) => { fg: boolean; rgb: [number, number, number] }) => {
+    const rawRuns: number[] = [];
+    let runLen = 1;
+    let prev = getAt(0);
+    for (let i = 1; i < len; i++) {
+      const cur = getAt(i);
+      const changed = cur.fg !== prev.fg || (cur.fg && colorDistanceSq(prev.rgb, cur.rgb) > DIFF_SQ);
+      if (changed) {
+        rawRuns.push(runLen);
+        runLen = 1;
+        prev = cur;
+      } else {
+        runLen++;
+      }
+    }
+    rawRuns.push(runLen);
+
+    // Count effective runs: a 1-2px transition band sandwiched between two >=4px solid runs
+    // is a bilinear resize edge, so absorb it into the preceding run instead of treating it as texture noise.
+    for (let i = 0; i < rawRuns.length; i++) {
+      let r = rawRuns[i];
+      if (
+        r <= 2 &&
+        i > 0 &&
+        i + 1 < rawRuns.length &&
+        rawRuns[i - 1] >= 4 &&
+        rawRuns[i + 1] >= 4
+      ) {
+        continue;
+      }
+      if (
+        r >= 4 &&
+        i + 2 < rawRuns.length &&
+        rawRuns[i + 1] <= 2 &&
+        rawRuns[i + 2] >= 4
+      ) {
+        r += rawRuns[i + 1];
+      }
+      totalRuns++;
+      if (r <= 2) shortRuns++;
+      else runHist.set(r, (runHist.get(r) ?? 0) + 1);
+    }
+  };
+
+  const sampleRows = Math.min(28, cropH);
+  for (let r = 0; r < sampleRows; r++) {
+    const py = minPy + Math.floor(((r + 0.5) / sampleRows) * cropH);
+    recordScanLine(cropW, (dx) => {
+      const px = minPx + dx;
+      return { fg: isFgAt(px, py), rgb: rgbAt(px, py) };
+    });
+  }
+
+  const sampleCols = Math.min(28, cropW);
+  for (let c = 0; c < sampleCols; c++) {
+    const px = minPx + Math.floor(((c + 0.5) / sampleCols) * cropW);
+    recordScanLine(cropH, (dy) => {
+      const py = minPy + dy;
+      return { fg: isFgAt(px, py), rgb: rgbAt(px, py) };
+    });
+  }
+
+  // Smooth photos / shaded 3D renders have lots of 1-2px transitions; reject early
+  if (totalRuns < 10 || shortRuns / totalRuns > 0.48) return null;
+
+  // Collect candidate block sizes B from frequent smallest run lengths
+  const sortedRuns = Array.from(runHist.entries())
+    .filter(([len]) => len >= 3 && len <= Math.floor(Math.min(cropW, cropH) / 6))
+    .sort((a, b) => a[0] - b[0]);
+
+  const candidateSteps = new Set<number>();
+  const frequentSmall = sortedRuns.filter(([, cnt]) => cnt >= 3).slice(0, 6);
+  const topByCount = [...sortedRuns].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  for (const [len] of [...frequentSmall, ...topByCount]) {
+    candidateSteps.add(len);
+    if (len >= 4) candidateSteps.add(len - 0.5);
+    candidateSteps.add(len + 0.5);
+    if (len >= 6) candidateSteps.add(len / 2);
+    if (len >= 9) candidateSteps.add(len / 3);
+  }
+
+  // Convert step estimates into unique candidate (nativeW, nativeH) pairs, sorted coarsest-first
+  const candidateDims: Array<{ nw: number; nh: number }> = [];
+  const seenDims = new Set<string>();
+  for (const step of candidateSteps) {
+    if (step < 3) continue;
+    const nw = Math.round(cropW / step);
+    const nh = Math.round(cropH / step);
+    if (nw < 6 || nw > 48 || nh < 6 || nh > 48) continue;
+    const sx = cropW / nw;
+    const sy = cropH / nh;
+    if (sx < 3 || sy < 3) continue;
+    if (Math.abs(sx - sy) / Math.max(sx, sy) > 0.08) continue;
+    const key = `${nw}x${nh}`;
+    if (!seenDims.has(key)) {
+      seenDims.add(key);
+      candidateDims.push({ nw, nh });
+    }
+  }
+
+  candidateDims.sort((a, b) => a.nw * a.nh - b.nw * b.nh);
+
+  // Evaluate ALL candidates using interior probes [0.28, 0.5, 0.72] (clear of 1-2px resize blur
+  // yet wide enough that off-by-one grids like 20x21 drop sharply), picking highest uniformity.
+  const offsets = [0.28, 0.5, 0.72];
+  let bestCandidate: { nw: number; nh: number; uniformity: number } | null = null;
+
+  for (const { nw, nh } of candidateDims) {
+    let checked = 0;
+    let matched = 0;
+    const stepX = cropW / nw;
+    const stepY = cropH / nh;
+
+    for (let ny = 0; ny < nh; ny++) {
+      const cy = Math.min(minPy + cropH - 1, minPy + Math.floor((ny + 0.5) * stepY));
+      for (let nx = 0; nx < nw; nx++) {
+        const cx = Math.min(minPx + cropW - 1, minPx + Math.floor((nx + 0.5) * stepX));
+        const cFg = isFgAt(cx, cy);
+        const cRgb = rgbAt(cx, cy);
+
+        for (let oy = 0; oy < 3; oy++) {
+          const sy = Math.min(minPy + cropH - 1, minPy + Math.floor((ny + offsets[oy]) * stepY));
+          for (let ox = 0; ox < 3; ox++) {
+            if (ox === 1 && oy === 1) continue;
+            const sx = Math.min(minPx + cropW - 1, minPx + Math.floor((nx + offsets[ox]) * stepX));
+            const sFg = isFgAt(sx, sy);
+            checked++;
+            if (sFg === cFg && (!cFg || colorDistanceSq(cRgb, rgbAt(sx, sy)) <= 950)) {
+              matched++;
+            }
+          }
+        }
+      }
+    }
+
+    const uniformity = checked > 0 ? matched / checked : 0;
+    if (uniformity < 0.95) continue;
+
+    if (
+      !bestCandidate ||
+      uniformity > bestCandidate.uniformity + 0.006 ||
+      (Math.abs(uniformity - bestCandidate.uniformity) <= 0.006 &&
+        nw * nh < bestCandidate.nw * bestCandidate.nh)
+    ) {
+      bestCandidate = { nw, nh, uniformity };
+    }
+  }
+
+  if (bestCandidate) {
+    const { nw, nh } = bestCandidate;
+    const stepX = cropW / nw;
+    const stepY = cropH / nh;
+    const decodeOffsets = [0.32, 0.5, 0.68];
+
+    // Decode exact discrete sprite matrix cleanly from each cell's 3x3 interior
+    const mask = new Uint8Array(nw * nh);
+    const colors = new Array<string | undefined>(nw * nh);
+    const distinctColors = new Set<string>();
+
+    for (let ny = 0; ny < nh; ny++) {
+      for (let nx = 0; nx < nw; nx++) {
+        let fgVotes = 0;
+        const colorVotes = new Map<string, number>();
+        for (let oy = 0; oy < 3; oy++) {
+          const sy = Math.min(minPy + cropH - 1, minPy + Math.floor((ny + decodeOffsets[oy]) * stepY));
+          for (let ox = 0; ox < 3; ox++) {
+            const sx = Math.min(minPx + cropW - 1, minPx + Math.floor((nx + decodeOffsets[ox]) * stepX));
+            if (!isFgAt(sx, sy)) continue;
+            fgVotes++;
+            const rgb = rgbAt(sx, sy);
+            const cid = findNearestColor(rgb[0], rgb[1], rgb[2]).id;
+            const w = ox === 1 && oy === 1 ? 2 : 1;
+            colorVotes.set(cid, (colorVotes.get(cid) ?? 0) + w);
+          }
+        }
+        if (fgVotes >= 5) {
+          let bestId = '';
+          let bestW = -1;
+          for (const [cid, w] of colorVotes.entries()) {
+            if (w > bestW) {
+              bestW = w;
+              bestId = cid;
+            }
+          }
+          if (bestId) {
+            const idx = ny * nw + nx;
+            mask[idx] = 1;
+            colors[idx] = bestId;
+            distinctColors.add(bestId);
+          }
+        }
+      }
+    }
+
+    if (distinctColors.size > 0) {
+      // Measure horizontal silhouette mirror symmetry
+      let fgTotal = 0;
+      let symMatch = 0;
+      for (let ny = 0; ny < nh; ny++) {
+        for (let nx = 0; nx < nw; nx++) {
+          if (mask[ny * nw + nx]) {
+            fgTotal++;
+            if (mask[ny * nw + (nw - 1 - nx)]) symMatch++;
+          }
+        }
+      }
+      const isSymmetric = fgTotal > 0 && symMatch / fgTotal >= 0.88;
+      return { width: nw, height: nh, mask, colors, isSymmetric };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Content-aware symmetric discrete pixel-art resampler:
+ * - When downsampling (nw > targetW or nh > targetH), prunes the most visually redundant
+ *   duplicate rows and columns (in exact mirror pairs when the sprite is symmetric!) while
+ *   strictly guarding unique feature rows/cols (such as 1px pink cheeks, eyes, beak, scarf)
+ *   so there is ZERO 50/50 row blending, ZERO confetti bleed, ZERO L-shaped eyes, and ZERO
+ *   filled-in gaps between legs/feet.
+ * - When upsampling (targetW > nw or targetH > nh), uses crisp symmetric nearest-neighbor mapping.
+ */
+function resampleDiscreteSpriteGrid(
+  native: DetectedPixelArtGrid,
+  targetW: number,
+  targetH: number,
+): { mask: Uint8Array; coverage: Float32Array; colors: Array<string | undefined>; globalShares: Map<string, number> } {
+  const { width: nw, height: nh, mask: nMask, colors: nColors, isSymmetric } = native;
+  const globalCounts = new Map<string, number>();
+  let totalNativeFg = 0;
+  for (let i = 0; i < nMask.length; i++) {
+    if (nMask[i] && nColors[i]) {
+      totalNativeFg++;
+      globalCounts.set(nColors[i]!, (globalCounts.get(nColors[i]!) ?? 0) + 1);
+    }
+  }
+  const globalShares = new Map<string, number>();
+  for (const [cid, cnt] of globalCounts.entries()) {
+    globalShares.set(cid, cnt / Math.max(1, totalNativeFg));
+  }
+
+  const cellKey = (nx: number, ny: number): string => {
+    const idx = ny * nw + nx;
+    return nMask[idx] && nColors[idx] ? nColors[idx]! : '';
+  };
+
+  // Step 1: Select exact targetH source rows (preserving unique rows like 1-row cheeks & crisp boundaries)
+  let rowIndices: number[];
+  if (targetH === nh) {
+    rowIndices = Array.from({ length: nh }, (_, i) => i);
+  } else if (targetH > nh) {
+    rowIndices = Array.from({ length: targetH }, (_, ty) =>
+      Math.min(nh - 1, Math.floor(((ty + 0.5) / targetH) * nh)),
+    );
+  } else {
+    rowIndices = Array.from({ length: nh }, (_, i) => i);
+    while (rowIndices.length > targetH) {
+      // Track how many remaining rows contain each color so we never erase the sole row of a rare color
+      const colorRowPresence = new Map<string, number>();
+      for (const r of rowIndices) {
+        const seen = new Set<string>();
+        for (let x = 0; x < nw; x++) {
+          const c = cellKey(x, r);
+          if (c) seen.add(c);
+        }
+        for (const c of seen) colorRowPresence.set(c, (colorRowPresence.get(c) ?? 0) + 1);
+      }
+
+      let bestPos = 1;
+      let bestCost = Infinity;
+      // Keep top (0) and bottom (len-1) silhouette boundary rows intact whenever len > 2
+      const startPos = rowIndices.length > 2 ? 1 : 0;
+      const endPos = rowIndices.length > 2 ? rowIndices.length - 1 : rowIndices.length;
+
+      for (let pos = startPos; pos < endPos; pos++) {
+        const r = rowIndices[pos];
+        const rPrev = pos > 0 ? rowIndices[pos - 1] : -1;
+        const rNext = pos + 1 < rowIndices.length ? rowIndices[pos + 1] : -1;
+
+        let diffPrev = 0;
+        let diffNext = 0;
+        let featureLossPenalty = 0;
+        let soleColorPenalty = 0;
+        const rowColors = new Set<string>();
+
+        for (let x = 0; x < nw; x++) {
+          const c = cellKey(x, r);
+          const cp = rPrev >= 0 ? cellKey(x, rPrev) : '';
+          const cn = rNext >= 0 ? cellKey(x, rNext) : '';
+          if (c) rowColors.add(c);
+          const gShare = c ? (globalShares.get(c) ?? 1) : 1;
+          const cellWeight = c && gShare <= 0.085 ? 3.5 : 1.0;
+
+          if (c !== cp) diffPrev += cellWeight;
+          if (c !== cn) diffNext += cellWeight;
+          // Protect any 1-row-tall local feature (pink cheeks, thin beak ridge, narrow outline)
+          if (c && c !== cp && c !== cn) {
+            featureLossPenalty += gShare <= 0.085 ? 28 : 4.5;
+          }
+        }
+
+        for (const c of rowColors) {
+          if ((colorRowPresence.get(c) ?? 0) <= 1) {
+            soleColorPenalty += 1000;
+          }
+        }
+
+        // Strongly prefer removing a row that is nearly identical to an immediate neighbor;
+        // add gentle gap penalty to spread removals evenly across the sprite height
+        const gapSpan = (rNext >= 0 ? rNext : nh) - (rPrev >= 0 ? rPrev : -1);
+        const cost =
+          Math.min(diffPrev, diffNext) +
+          0.18 * Math.max(diffPrev, diffNext) +
+          featureLossPenalty +
+          soleColorPenalty +
+          gapSpan * 0.12;
+
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestPos = pos;
+        }
+      }
+      rowIndices.splice(bestPos, 1);
+    }
+  }
+
+  // Step 2: Select exact targetW source columns (in exact mirror pairs when sprite is left-right symmetric!)
+  let colIndices: number[];
+  if (targetW === nw) {
+    colIndices = Array.from({ length: nw }, (_, i) => i);
+  } else if (targetW > nw) {
+    colIndices = Array.from({ length: targetW }, (_, tx) =>
+      Math.min(nw - 1, Math.floor(((tx + 0.5) / targetW) * nw)),
+    );
+  } else {
+    colIndices = Array.from({ length: nw }, (_, i) => i);
+
+    const scoreColPos = (pos: number, colorColPresence: Map<string, number>): number => {
+      const cIdx = colIndices[pos];
+      const cPrev = pos > 0 ? colIndices[pos - 1] : -1;
+      const cNext = pos + 1 < colIndices.length ? colIndices[pos + 1] : -1;
+
+      let diffPrev = 0;
+      let diffNext = 0;
+      let featureLossPenalty = 0;
+      let soleColorPenalty = 0;
+      const colColors = new Set<string>();
+
+      for (const r of rowIndices) {
+        const c = cellKey(cIdx, r);
+        const cp = cPrev >= 0 ? cellKey(cPrev, r) : '';
+        const cn = cNext >= 0 ? cellKey(cNext, r) : '';
+        if (c) colColors.add(c);
+        const gShare = c ? (globalShares.get(c) ?? 1) : 1;
+        const cellWeight = c && gShare <= 0.085 ? 3.5 : 1.0;
+
+        if (c !== cp) diffPrev += cellWeight;
+        if (c !== cn) diffNext += cellWeight;
+
+        // Measure current horizontal run width of this color on row r across active colIndices
+        // so dropping a column from a wide 6-stud uniform area is strongly preferred over
+        // shrinking a narrow 1-3 stud facial feature (beak, eyes, pink cheeks, scarf tail)!
+        if (c) {
+          let runLen = 1;
+          for (let k = pos - 1; k >= 0 && cellKey(colIndices[k], r) === c; k--) runLen++;
+          for (let k = pos + 1; k < colIndices.length && cellKey(colIndices[k], r) === c; k++) runLen++;
+          if (runLen === 1) {
+            featureLossPenalty += gShare <= 0.085 ? 40 : 14;
+          } else if (runLen <= 3) {
+            featureLossPenalty += (gShare <= 0.085 ? 8 : 3.5) / runLen;
+          }
+        }
+      }
+
+      for (const c of colColors) {
+        if ((colorColPresence.get(c) ?? 0) <= 1) {
+          soleColorPenalty += 1000;
+        }
+      }
+
+      const gapSpan = (cNext >= 0 ? cNext : nw) - (cPrev >= 0 ? cPrev : -1);
+      return (
+        Math.min(diffPrev, diffNext) +
+        0.18 * Math.max(diffPrev, diffNext) +
+        featureLossPenalty +
+        soleColorPenalty +
+        gapSpan * 0.12
+      );
+    };
+
+    while (colIndices.length > targetW) {
+      const colorColPresence = new Map<string, number>();
+      for (const cIdx of colIndices) {
+        const seen = new Set<string>();
+        for (const r of rowIndices) {
+          const c = cellKey(cIdx, r);
+          if (c) seen.add(c);
+        }
+        for (const c of seen) colorColPresence.set(c, (colorColPresence.get(c) ?? 0) + 1);
+      }
+
+      const toRemove = colIndices.length - targetW;
+      if (isSymmetric && toRemove >= 2 && colIndices.length >= 4) {
+        // Drop exact mirror pairs (pos, len - 1 - pos) to maintain 100% left-right symmetry!
+        const half = Math.floor(colIndices.length / 2);
+        const startPos = colIndices.length > 4 ? 1 : 0;
+        let bestPos = startPos;
+        let bestPairCost = Infinity;
+
+        for (let pos = startPos; pos < half; pos++) {
+          const mirrorPos = colIndices.length - 1 - pos;
+          if (mirrorPos === pos) continue;
+          const pairCost = scoreColPos(pos, colorColPresence) + scoreColPos(mirrorPos, colorColPresence);
+          if (pairCost < bestPairCost) {
+            bestPairCost = pairCost;
+            bestPos = pos;
+          }
+        }
+
+        const mirrorPos = colIndices.length - 1 - bestPos;
+        colIndices.splice(mirrorPos, 1);
+        colIndices.splice(bestPos, 1);
+      } else {
+        const startPos = colIndices.length > 2 ? 1 : 0;
+        const endPos = colIndices.length > 2 ? colIndices.length - 1 : colIndices.length;
+        let bestPos = startPos;
+        let bestCost = Infinity;
+
+        for (let pos = startPos; pos < endPos; pos++) {
+          const cost = scoreColPos(pos, colorColPresence);
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestPos = pos;
+          }
+        }
+        colIndices.splice(bestPos, 1);
+      }
+    }
+  }
+
+  // Step 3: Materialize exact discrete output grid
+  const outMask = new Uint8Array(targetW * targetH);
+  const outCov = new Float32Array(targetW * targetH);
+  const outColors = new Array<string | undefined>(targetW * targetH);
+
+  for (let ty = 0; ty < targetH; ty++) {
+    const srcY = rowIndices[ty];
+    const srcRowOff = srcY * nw;
+    const outRowOff = ty * targetW;
+    for (let tx = 0; tx < targetW; tx++) {
+      const srcX = colIndices[tx];
+      const srcIdx = srcRowOff + srcX;
+      if (nMask[srcIdx] && nColors[srcIdx]) {
+        const outIdx = outRowOff + tx;
+        outMask[outIdx] = 1;
+        outCov[outIdx] = 1;
+        outColors[outIdx] = nColors[srcIdx];
+      }
+    }
+  }
+
+  return { mask: outMask, coverage: outCov, colors: outColors, globalShares };
+}
+
+/**
  * High-contrast salience-preserving cell sampler:
- * Instead of blindly averaging RGB across a sampling cell (which turns white eyes + skin into tan mud
- * and black outlines + silver blade into flat dark grey), maps foreground pixels via perceptual Oklab
- * to crisp filament colors and picks the center-weighted mode — while preserving small high-contrast
- * facial/accent details (like eyes, pupils, specular highlights) when strongly centered inside the cell.
+ * Maps foreground pixels via perceptual Oklab to crisp filament colors and picks the center-weighted
+ * mode — preserving genuinely compact minority details (eyes, pink cheeks, specular highlights) when
+ * anchored in the tight cell core, while preventing large adjacent regions from bleeding across borders.
  */
 function sampleSharpCellColor(
   imageData: ImageDataLike,
@@ -46,6 +593,7 @@ function sampleSharpCellColor(
   px1: number,
   py1: number,
   fgMask: Uint8Array | null,
+  globalColorShares?: Map<string, number>,
 ): { colorId: string | null; coverage: number } {
   const { width: imgW, height: imgH, data } = imageData;
   const xStart = Math.max(0, px0);
@@ -66,10 +614,10 @@ function sampleSharpCellColor(
 
   const weightedVotes = new Map<string, number>();
   const rawVotes = new Map<string, number>();
-  const centerVotes = new Map<string, number>();
+  const coreVotes = new Map<string, number>();
   let fgCount = 0;
   let totalCount = 0;
-  let totalCenterFg = 0;
+  let totalCoreFg = 0;
   let totalWeight = 0;
 
   for (let py = yStart; py < yEnd; py += stepY) {
@@ -84,15 +632,17 @@ function sampleSharpCellColor(
 
       fgCount++;
       const nx = Math.abs((px + 0.5 - centerX) * invHalfW);
-      const isInner = nx <= 0.65 && ny <= 0.65;
-      const w = isInner ? 1.55 : 0.85;
+      // Tight central core (central 45% radius) is immune to adjacent-row/edge bleed
+      const isCore = nx <= 0.48 && ny <= 0.48;
+      const isMid = nx <= 0.7 && ny <= 0.7;
+      const w = isCore ? 1.85 : isMid ? 1.2 : 0.75;
 
       const colorId = findNearestColor(data[o], data[o + 1], data[o + 2]).id;
       weightedVotes.set(colorId, (weightedVotes.get(colorId) ?? 0) + w);
       rawVotes.set(colorId, (rawVotes.get(colorId) ?? 0) + 1);
-      if (isInner) {
-        centerVotes.set(colorId, (centerVotes.get(colorId) ?? 0) + 1);
-        totalCenterFg++;
+      if (isCore) {
+        coreVotes.set(colorId, (coreVotes.get(colorId) ?? 0) + 1);
+        totalCoreFg++;
       }
       totalWeight += w;
     }
@@ -113,10 +663,9 @@ function sampleSharpCellColor(
     }
   }
 
-  // Salient high-contrast detail preservation (eyes, white sclera, bright speculars, crisp dark pupils):
-  // Require decent coverage (>= 0.58) and real center presence so silhouette anti-aliasing fringes
-  // on noisy photos never turn into harsh dark speckles, while crisp interior eyes stay sharp!
-  if (weightedVotes.size > 1 && modeWeight / totalWeight < 0.72 && coverage >= 0.58 && totalCenterFg > 0) {
+  // Salient compact-feature preservation (eyes, pink blush cheeks, white sclera, crisp dark pupils):
+  // Tight core check guarantees adjacent scarves/hoods/borders NEVER dilate across cell boundaries.
+  if (weightedVotes.size > 1 && modeWeight / totalWeight < 0.72 && coverage >= 0.55 && totalCoreFg > 0) {
     const modeLab = getColorOklab(modeId);
     let bestSalientId = '';
     let bestSalientScore = 0;
@@ -125,25 +674,28 @@ function sampleSharpCellColor(
       if (candId === modeId) continue;
       const rawShare = (rawVotes.get(candId) ?? 0) / fgCount;
       const weightShare = w / totalWeight;
-      const innerShare = (centerVotes.get(candId) ?? 0) / totalCenterFg;
+      const coreShare = (coreVotes.get(candId) ?? 0) / totalCoreFg;
+      const globalShare = globalColorShares?.get(candId) ?? 0.5;
+      const isMinorityFeature = globalShare <= 0.085;
       const isEyeOrHighlight =
         candId === 'white' ||
-        candId === 'cream' ||
-        candId === 'light_gray' ||
-        candId === 'silver_gray' ||
         candId === 'black' ||
         candId === 'indigo' ||
         candId === 'purple';
-      const minRaw = isEyeOrHighlight ? 0.14 : 0.2;
-      const minWeight = isEyeOrHighlight ? 0.17 : 0.23;
-      const minInner = isEyeOrHighlight ? 0.15 : 0.24;
-      if (rawShare < minRaw || weightShare < minWeight || innerShare < minInner) continue;
+
+      // Never artificially dilate broad non-eye regions (hoods, scarves, shirts, pants)
+      if (!isMinorityFeature && !isEyeOrHighlight) continue;
+
+      const minRaw = isMinorityFeature ? 0.14 : 0.18;
+      const minWeight = isMinorityFeature ? 0.17 : 0.22;
+      const minCore = isMinorityFeature ? 0.22 : 0.34;
+      if (rawShare < minRaw || weightShare < minWeight || coreShare < minCore) continue;
 
       const candLab = getColorOklab(candId);
       const contrast = oklabPerceptualDistSq(candLab, modeLab);
-      const contrastThreshold = isEyeOrHighlight ? 0.048 : 0.1;
+      const contrastThreshold = isMinorityFeature ? 0.032 : 0.055;
       if (contrast >= contrastThreshold) {
-        const score = weightShare * Math.sqrt(contrast) * (isEyeOrHighlight ? 1.3 : 1.0);
+        const score = weightShare * Math.sqrt(contrast) * (isMinorityFeature ? 1.35 : 1.05);
         if (score > bestSalientScore) {
           bestSalientScore = score;
           bestSalientId = candId;
@@ -217,21 +769,25 @@ function pruneTinyMaskComponents(mask: Uint8Array, w: number, h: number, minFrac
 
 /**
  * Gentle single-pixel noise cleanup on sampled 2D color grids:
- * Smooths isolated 1-cell non-eye speckles surrounded by 3+ identical orthogonal neighbors
- * so flat surfaces look cleaner and merge into larger, cheaper bricks.
+ * Smooths isolated 1-cell speckles surrounded by 3+ identical orthogonal neighbors
+ * while protecting ALL compact minority accents (eyes, pink cheeks, highlights) via global share.
  */
 function despeckleSampledColors(
   colors: Array<string | undefined>,
   w: number,
   h: number,
+  globalColorShares?: Map<string, number>,
 ): void {
   const snapshot = colors.slice();
-  const PROTECTED = new Set(['white', 'black', 'indigo', 'purple', 'yellow', 'red']);
+  const PROTECTED = new Set(['white', 'black', 'indigo', 'purple', 'yellow', 'red', 'pink', 'rose', 'coral']);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
       const self = snapshot[idx];
-      if (!self || PROTECTED.has(self)) continue;
+      if (!self) continue;
+      if (PROTECTED.has(self) || (globalColorShares && (globalColorShares.get(self) ?? 1) <= 0.085)) {
+        continue;
+      }
 
       const counts = new Map<string, number>();
       let same = 0;
@@ -262,8 +818,7 @@ function despeckleSampledColors(
 /**
  * Algorithmic 2D Brick Mosaic Converter (AI-free / Offline):
  * Converts an uploaded image directly into a flat 1-layer brick mosaic (height = 1, y = 0)
- * using perceptual Oklab mode + salience-preserving sampling so photos, pixel art, 3/4 characters,
- * and transparent PNGs retain crisp colors, eyes, and outlines on color-separated side-locked plates.
+ * using pixel-art grid auto-detection, exact symmetric sampling, and minority-feature preservation.
  */
 export function convertImageDataTo2DMosaicGrid(
   imageData: ImageDataLike,
@@ -292,24 +847,45 @@ export function convertImageDataTo2DMosaicGrid(
     targetWidth = Math.max(6, Math.round(maxSide * aspect));
   }
 
-  const sampledColors = new Array<string | undefined>(targetWidth * targetDepth);
+  const nativePixelArt = detectPixelArtGrid(imageData, null, 0, 0, imgW, imgH);
+  let sampledColors: Array<string | undefined>;
 
-  for (let z = 0; z < targetDepth; z++) {
-    const py0 = Math.floor((z / targetDepth) * imgH);
-    const py1 = Math.max(py0 + 1, Math.floor(((z + 1) / targetDepth) * imgH));
-
-    for (let x = 0; x < targetWidth; x++) {
-      const px0 = Math.floor((x / targetWidth) * imgW);
-      const px1 = Math.max(px0 + 1, Math.floor(((x + 1) / targetWidth) * imgW));
-
-      const { colorId, coverage } = sampleSharpCellColor(imageData, px0, py0, px1, py1, null);
-      if (!colorId || coverage < 0.35) continue;
-
-      sampledColors[z * targetWidth + x] = colorId;
+  if (nativePixelArt) {
+    if (nativePixelArt.isSymmetric && nativePixelArt.width % 2 !== targetWidth % 2) {
+      if (targetWidth + 1 <= maxSide) targetWidth += 1;
+      else if (targetWidth - 1 >= 6) targetWidth -= 1;
     }
-  }
+    const resampled = resampleDiscreteSpriteGrid(nativePixelArt, targetWidth, targetDepth);
+    sampledColors = resampled.colors;
+  } else {
+    const globalShares = computeGlobalColorShares(imageData, null, 0, 0, imgW, imgH);
+    sampledColors = new Array<string | undefined>(targetWidth * targetDepth);
 
-  despeckleSampledColors(sampledColors, targetWidth, targetDepth);
+    for (let z = 0; z < targetDepth; z++) {
+      const py0 = Math.round((z / targetDepth) * imgH);
+      const py1 = Math.min(imgH, Math.max(py0 + 1, Math.round(((z + 1) / targetDepth) * imgH)));
+
+      for (let x = 0; x < targetWidth; x++) {
+        const px0 = Math.round((x / targetWidth) * imgW);
+        const px1 = Math.min(imgW, Math.max(px0 + 1, Math.round(((x + 1) / targetWidth) * imgW)));
+
+        const { colorId, coverage } = sampleSharpCellColor(
+          imageData,
+          px0,
+          py0,
+          px1,
+          py1,
+          null,
+          globalShares,
+        );
+        if (!colorId || coverage < 0.35) continue;
+
+        sampledColors[z * targetWidth + x] = colorId;
+      }
+    }
+
+    despeckleSampledColors(sampledColors, targetWidth, targetDepth, globalShares);
+  }
 
   const voxels = new Map<string, string>();
   for (let z = 0; z < targetDepth; z++) {
@@ -585,14 +1161,285 @@ function computeLocalMaxDistance(
 }
 
 /**
+ * Topological outer-shell back-color synthesizer:
+ * Distinguishes structural outer-shell regions (hood, body perimeter, wrapping scarf bands,
+ * sleeves, legs, feet) from enclosed interior front-face details (eyes, blush cheeks, beaks,
+ * noses, white penguin faces/bellies, hanging scarf tails, chest emblems).
+ * Front-only features stay strictly on the +Z front face, while the back (-Z) and interior
+ * extrude the clean enclosing shell color so the 3D model looks coherent from all 360 degrees.
+ */
+function computeBackColorGrid(
+  silMask: Uint8Array,
+  frontColors: Array<string | undefined>,
+  thinPropGrid: Uint8Array,
+  gridW: number,
+  gridH: number,
+  isFullFramePhoto: boolean,
+): Array<string | undefined> {
+  const total = gridW * gridH;
+  const backColors = new Array<string | undefined>(total);
+
+  // 1) Find 4-connected color components on the front silhouette
+  const compIds = new Int32Array(total);
+  const compSizes: number[] = [0];
+  const compTopLeftRightTouches: number[] = [0];
+  const compBottomGroundTouches: number[] = [0];
+  const compColor: string[] = [''];
+  const queue = new Int32Array(total);
+  let nextComp = 1;
+  let totalFg = 0;
+
+  for (let i = 0; i < total; i++) {
+    if (silMask[i]) totalFg++;
+  }
+
+  for (let gy = 0; gy < gridH; gy++) {
+    for (let gx = 0; gx < gridW; gx++) {
+      const start = gy * gridW + gx;
+      const col = frontColors[start];
+      if (!silMask[start] || !col || compIds[start] !== 0) continue;
+
+      const cid = nextComp++;
+      let head = 0;
+      let tail = 0;
+      let tlrTouches = 0;
+      let groundTouches = 0;
+      compIds[start] = cid;
+      queue[tail++] = start;
+
+      while (head < tail) {
+        const curr = queue[head++];
+        const cy = (curr / gridW) | 0;
+        const cx = curr - cy * gridW;
+
+        const leftBg = cx === 0 || !silMask[curr - 1];
+        const rightBg = cx === gridW - 1 || !silMask[curr + 1];
+        const topBg = cy === gridH - 1 || !silMask[curr + gridW];
+        if (leftBg || rightBg || topBg) tlrTouches++;
+        if (cy <= 1) groundTouches++;
+
+        const tryPush = (nx: number, ny: number) => {
+          const nIdx = ny * gridW + nx;
+          if (silMask[nIdx] && !compIds[nIdx] && frontColors[nIdx] === col) {
+            compIds[nIdx] = cid;
+            queue[tail++] = nIdx;
+          }
+        };
+        if (cx > 0) tryPush(cx - 1, cy);
+        if (cx + 1 < gridW) tryPush(cx + 1, cy);
+        if (cy > 0) tryPush(cx, cy - 1);
+        if (cy + 1 < gridH) tryPush(cx, cy + 1);
+      }
+
+      compSizes[cid] = tail;
+      compTopLeftRightTouches[cid] = tlrTouches;
+      compBottomGroundTouches[cid] = groundTouches;
+      compColor[cid] = col;
+    }
+  }
+
+  // 2) Classify front-only interior details vs structural shell cells
+  const isFrontOnly = new Uint8Array(total);
+  const rowLeftX = new Int32Array(gridH).fill(-1);
+  const rowRightX = new Int32Array(gridH).fill(-1);
+
+  for (let gy = 0; gy < gridH; gy++) {
+    const rowOff = gy * gridW;
+    for (let gx = 0; gx < gridW; gx++) {
+      if (silMask[rowOff + gx]) {
+        if (rowLeftX[gy] < 0) rowLeftX[gy] = gx;
+        rowRightX[gy] = gx;
+      }
+    }
+  }
+
+  if (!isFullFramePhoto) {
+    for (let gy = 0; gy < gridH; gy++) {
+      const rowOff = gy * gridW;
+      const rLeft = rowLeftX[gy];
+      const rRight = rowRightX[gy];
+      const rWidth = rLeft >= 0 ? rRight - rLeft + 1 : 0;
+
+      // Scan horizontal same-color runs on this row so narrow hanging interior strips
+      // (like a scarf tail hanging onto a belly) stay front-only while full-width bands wrap around 3D!
+      let gx = 0;
+      while (gx < gridW) {
+        const idx = rowOff + gx;
+        const col = frontColors[idx];
+        if (!silMask[idx] || !col) {
+          gx++;
+          continue;
+        }
+        let end = gx + 1;
+        while (end < gridW && silMask[rowOff + end] && frontColors[rowOff + end] === col) {
+          end++;
+        }
+        const runLen = end - gx;
+        const touchesRowOuterEdge = gx <= rLeft + 1 || end - 1 >= rRight - 1;
+
+        for (let x = gx; x < end; x++) {
+          const cIdx = rowOff + x;
+          if (thinPropGrid[cIdx]) continue;
+          const cid = compIds[cIdx];
+          const tlr = compTopLeftRightTouches[cid] ?? 0;
+          const ground = compBottomGroundTouches[cid] ?? 0;
+          const size = compSizes[cid] ?? 0;
+
+          const completelyEnclosed = tlr === 0 && ground === 0;
+          const tinyNonBaseDetail = size <= totalFg * 0.045 && ground === 0 && tlr <= 1;
+          const narrowInteriorAppendage =
+            gy >= 2 &&
+            !touchesRowOuterEdge &&
+            runLen <= Math.max(2, Math.round(rWidth * 0.28)) &&
+            size < totalFg * 0.2;
+
+          if (completelyEnclosed || tinyNonBaseDetail || narrowInteriorAppendage) {
+            isFrontOnly[cIdx] = 1;
+          }
+        }
+        gx = end;
+      }
+    }
+  }
+
+  // 3) Compute dominant crown color (top 2 rows) and global dominant shell color
+  const crownCounts = new Map<string, number>();
+  const shellCounts = new Map<string, number>();
+  const crownStartY = Math.max(0, gridH - 2);
+
+  for (let gy = 0; gy < gridH; gy++) {
+    const rowOff = gy * gridW;
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = rowOff + gx;
+      const col = frontColors[idx];
+      if (!silMask[idx] || !col || isFrontOnly[idx] || thinPropGrid[idx]) continue;
+      shellCounts.set(col, (shellCounts.get(col) ?? 0) + 1);
+      if (gy >= crownStartY) {
+        crownCounts.set(col, (crownCounts.get(col) ?? 0) + 1);
+      }
+    }
+  }
+
+  let crownColor: string | null = null;
+  let crownTotal = 0;
+  let crownMax = 0;
+  for (const [col, cnt] of crownCounts.entries()) {
+    crownTotal += cnt;
+    if (cnt > crownMax) {
+      crownMax = cnt;
+      crownColor = col;
+    }
+  }
+  const hasStrongCrown = crownColor !== null && crownTotal > 0 && crownMax / crownTotal >= 0.65;
+
+  let dominantShellColor = 'light_gray';
+  let dominantShellMax = 0;
+  for (const [col, cnt] of shellCounts.entries()) {
+    if (cnt > dominantShellMax) {
+      dominantShellMax = cnt;
+      dominantShellColor = col;
+    }
+  }
+
+  // 4) Assign clean back color for every foreground cell
+  for (let gy = 0; gy < gridH; gy++) {
+    const rowOff = gy * gridW;
+
+    // Identify leftmost and rightmost structural outer-shell cells on this row
+    let leftShellX = -1;
+    let leftShellCol: string | null = null;
+    let rightShellX = -1;
+    let rightShellCol: string | null = null;
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = rowOff + gx;
+      if (silMask[idx] && frontColors[idx] && !isFrontOnly[idx] && !thinPropGrid[idx]) {
+        if (leftShellX < 0) {
+          leftShellX = gx;
+          leftShellCol = frontColors[idx]!;
+        }
+        rightShellX = gx;
+        rightShellCol = frontColors[idx]!;
+      }
+    }
+
+    for (let gx = 0; gx < gridW; gx++) {
+      const idx = rowOff + gx;
+      if (!silMask[idx]) continue;
+      const self = frontColors[idx] ?? dominantShellColor;
+
+      if (!isFrontOnly[idx]) {
+        backColors[idx] = self;
+        continue;
+      }
+
+      // Enclosed front-only cell -> fill back strictly from surrounding outer shell!
+      if (leftShellCol && rightShellCol && leftShellCol === rightShellCol) {
+        backColors[idx] = leftShellCol;
+        continue;
+      }
+
+      if (
+        hasStrongCrown &&
+        crownColor &&
+        gy >= Math.floor(gridH * 0.6) &&
+        (leftShellCol === crownColor || rightShellCol === crownColor)
+      ) {
+        backColors[idx] = crownColor;
+        continue;
+      }
+
+      if (leftShellCol && rightShellCol) {
+        const dL = Math.abs(gx - leftShellX);
+        const dR = Math.abs(gx - rightShellX);
+        if (dL < dR) backColors[idx] = leftShellCol;
+        else if (dR < dL) backColors[idx] = rightShellCol;
+        else {
+          const cL = shellCounts.get(leftShellCol) ?? 0;
+          const cR = shellCounts.get(rightShellCol) ?? 0;
+          backColors[idx] = cL >= cR ? leftShellCol : rightShellCol;
+        }
+        continue;
+      }
+
+      if (leftShellCol) {
+        backColors[idx] = leftShellCol;
+        continue;
+      }
+
+      // Search vertically in same column for nearest structural shell cell
+      let foundVert: string | null = null;
+      for (let d = 1; d < gridH; d++) {
+        if (gy + d < gridH) {
+          const uIdx = (gy + d) * gridW + gx;
+          if (silMask[uIdx] && frontColors[uIdx] && !isFrontOnly[uIdx] && !thinPropGrid[uIdx]) {
+            foundVert = frontColors[uIdx]!;
+            break;
+          }
+        }
+        if (gy - d >= 0) {
+          const dIdx = (gy - d) * gridW + gx;
+          if (silMask[dIdx] && frontColors[dIdx] && !isFrontOnly[dIdx] && !thinPropGrid[dIdx]) {
+            foundVert = frontColors[dIdx]!;
+            break;
+          }
+        }
+      }
+      backColors[idx] = foundVert ?? (hasStrongCrown && crownColor && gy >= Math.floor(gridH * 0.6) ? crownColor : dominantShellColor);
+    }
+  }
+
+  return backColors;
+}
+
+/**
  * Local / Offline Volumetric 3D Brick Sculpture Converter (AI-free):
- * Converts an uploaded photo, character art, or transparent PNG into a genuine multi-layered 3D brick sculpture:
- * - Perceptual Oklab salience-preserving sampling (keeps eyes, pupils, outfits, and crisp hues intact)
- * - Local-width-bounded distance-transform depth (thin props like swords stay 1–2 studs thin while
- *   head/torso reach realistic cubic depth proportional to their actual cross-section)
- * - Style-aware front-plane alignment (clean flat-front cubic faces for Minecraft/BrickHeadz,
- *   rounded dome curvature for Chibi, compact depth for Mini)
- * - Clean front/back color separation (facial features stay strictly on +Z front face)
+ * Converts an uploaded photo, pixel art, character art, or transparent PNG into a genuine
+ * multi-layered 3D brick sculpture:
+ * - Automatic pixel-art native grid decoding + exact symmetric parity-aware resampling
+ * - True physical brick height-ratio compensation for both Eco (0.9x) and Standard (1.2x) profiles
+ * - Perceptual Oklab minority-feature sampling (preserves eyes, pink cheeks, pupils without boundary bleed)
+ * - Local-width-bounded distance-transform depth (thin props like swords stay 1–2 studs thin)
+ * - Topological outer-shell back-face synthesis (eyes/beaks/cheeks/bellies stay strictly on +Z front)
  */
 export function convertImageDataTo3DSculptureGrid(
   imageData: ImageDataLike,
@@ -600,6 +1447,7 @@ export function convertImageDataTo3DSculptureGrid(
   scale: ScalePreset,
   maxColors: number,
   targetMaxStuds?: number,
+  printProfile: PrintProfile = 'standard',
 ): VoxelGrid {
   const { width: imgW, height: imgH } = imageData;
   if (imgW <= 0 || imgH <= 0) {
@@ -634,10 +1482,15 @@ export function convertImageDataTo3DSculptureGrid(
     typeof targetMaxStuds === 'number' && Number.isFinite(targetMaxStuds)
       ? Math.max(8, Math.min(32, Math.round(targetMaxStuds)))
       : (SCULPT_MAX_SIDE[scale] ?? 18);
-  const aspect = cropW / Math.max(1, cropH);
 
-  // Exact LEGO brick aspect ratio: height 9.6mm vs width 8.0mm -> 1.2x taller per vertical layer
-  const brickAspect = aspect * 1.2;
+  const nativePixelArt = detectPixelArtGrid(imageData, fgMask, minPx, minPy, cropW, cropH);
+  const aspect = nativePixelArt
+    ? nativePixelArt.width / Math.max(1, nativePixelArt.height)
+    : cropW / Math.max(1, cropH);
+
+  // Compensate exact physical brick height-to-width ratio (0.9x in Eco, 1.2x in Standard)
+  const brickHeightRatio = getBrickPhysicalDims(8, 0.15, printProfile).heightRatio;
+  const brickAspect = aspect * brickHeightRatio;
   let gridW: number;
   let gridH: number;
   if (brickAspect >= 1) {
@@ -648,154 +1501,102 @@ export function convertImageDataTo3DSculptureGrid(
     gridW = Math.max(6, Math.round(maxSide * brickAspect));
   }
 
+  // For symmetric pixel art, align horizontal parity (even<->even, odd<->odd) to prevent 1-stud drift
+  if (nativePixelArt && nativePixelArt.isSymmetric && nativePixelArt.width % 2 !== gridW % 2) {
+    const idealW = gridH * brickAspect;
+    const candUp = gridW + 1 <= maxSide ? gridW + 1 : -1;
+    const candDown = gridW - 1 >= 6 ? gridW - 1 : -1;
+    if (candUp > 0 && candDown > 0) {
+      gridW = Math.abs(candUp - idealW) <= Math.abs(candDown - idealW) ? candUp : candDown;
+    } else if (candDown > 0) {
+      gridW = candDown;
+    } else if (candUp > 0) {
+      gridW = candUp;
+    }
+  }
+
   const silMask = new Uint8Array(gridW * gridH);
   const coverageGrid = new Float32Array(gridW * gridH);
   const frontColors = new Array<string | undefined>(gridW * gridH);
 
-  // Sample cropped foreground onto upright 2D front silhouette (y=0 bottom -> y=gridH-1 top)
-  for (let gy = 0; gy < gridH; gy++) {
-    // Flip image Y so top of image maps to highest voxel layer (gridH - 1)
-    const imgRow = gridH - 1 - gy;
-    const py0 = minPy + Math.floor((imgRow / gridH) * cropH);
-    const py1 = Math.min(
-      maxPy + 1,
-      Math.max(py0 + 1, minPy + Math.floor(((imgRow + 1) / gridH) * cropH)),
-    );
+  if (nativePixelArt) {
+    const resampled = resampleDiscreteSpriteGrid(nativePixelArt, gridW, gridH);
+    // Flip image Y (top=0) to 3D voxel Y (bottom=0 -> top=gridH-1)
+    for (let gy = 0; gy < gridH; gy++) {
+      const imgRow = gridH - 1 - gy;
+      for (let gx = 0; gx < gridW; gx++) {
+        const srcIdx = imgRow * gridW + gx;
+        const dstIdx = gy * gridW + gx;
+        silMask[dstIdx] = resampled.mask[srcIdx];
+        coverageGrid[dstIdx] = resampled.coverage[srcIdx];
+        frontColors[dstIdx] = resampled.colors[srcIdx];
+      }
+    }
+  } else {
+    const globalShares = computeGlobalColorShares(imageData, fgMask, minPx, minPy, cropW, cropH);
 
-    for (let gx = 0; gx < gridW; gx++) {
-      const px0 = minPx + Math.floor((gx / gridW) * cropW);
-      const px1 = Math.min(
-        maxPx + 1,
-        Math.max(px0 + 1, minPx + Math.floor(((gx + 1) / gridW) * cropW)),
+    // Sample cropped foreground onto upright 2D front silhouette (y=0 bottom -> y=gridH-1 top)
+    for (let gy = 0; gy < gridH; gy++) {
+      // Flip image Y so top of image maps to highest voxel layer (gridH - 1)
+      const imgRow = gridH - 1 - gy;
+      const py0 = minPy + Math.round((imgRow / gridH) * cropH);
+      const py1 = Math.min(
+        maxPy + 1,
+        Math.max(py0 + 1, minPy + Math.round(((imgRow + 1) / gridH) * cropH)),
       );
 
-      const { colorId, coverage } = sampleSharpCellColor(imageData, px0, py0, px1, py1, fgMask);
-      if (!colorId || coverage < 0.34) continue;
+      for (let gx = 0; gx < gridW; gx++) {
+        const px0 = minPx + Math.round((gx / gridW) * cropW);
+        const px1 = Math.min(
+          maxPx + 1,
+          Math.max(px0 + 1, minPx + Math.round(((gx + 1) / gridW) * cropW)),
+        );
 
-      const idx = gy * gridW + gx;
-      silMask[idx] = 1;
-      coverageGrid[idx] = coverage;
-      frontColors[idx] = colorId;
-    }
-  }
+        const { colorId, coverage } = sampleSharpCellColor(
+          imageData,
+          px0,
+          py0,
+          px1,
+          py1,
+          fgMask,
+          globalShares,
+        );
+        if (!colorId || coverage < 0.34) continue;
 
-  // Prune low-coverage isolated anti-aliasing fringe spikes + tiny disconnected silhouette islands
-  for (let gy = 0; gy < gridH; gy++) {
-    for (let gx = 0; gx < gridW; gx++) {
-      const idx = gy * gridW + gx;
-      if (!silMask[idx] || coverageGrid[idx] >= 0.55) continue;
-      let orthoNeighbors = 0;
-      if (gx > 0 && silMask[idx - 1]) orthoNeighbors++;
-      if (gx + 1 < gridW && silMask[idx + 1]) orthoNeighbors++;
-      if (gy > 0 && silMask[idx - gridW]) orthoNeighbors++;
-      if (gy + 1 < gridH && silMask[idx + gridW]) orthoNeighbors++;
-      if (orthoNeighbors === 0) {
-        silMask[idx] = 0;
-        frontColors[idx] = undefined;
+        const idx = gy * gridW + gx;
+        silMask[idx] = 1;
+        coverageGrid[idx] = coverage;
+        frontColors[idx] = colorId;
       }
     }
-  }
-  pruneTinyMaskComponents(silMask, gridW, gridH, 0.04);
-  for (let i = 0; i < silMask.length; i++) {
-    if (!silMask[i]) frontColors[i] = undefined;
-  }
-  despeckleSampledColors(frontColors, gridW, gridH);
 
-  // Compute color frequencies so high-contrast minority facial details (eyes, mouth, emblems)
-  // stay crisp on the front +Z face without duplicating awkwardly onto the back (-Z)
-  const colorFreq = new Map<string, number>();
-  for (const c of frontColors) {
-    if (c) colorFreq.set(c, (colorFreq.get(c) ?? 0) + 1);
-  }
-  const totalFgCells = Array.from(colorFreq.values()).reduce((a, b) => a + b, 0);
-
-  // Precompute local 3x3 same-color coherence for every silhouette cell so isolated facial details
-  // (eyes, pupils, nose dots, buttons) stay strictly on +Z and are NEVER copied onto neighboring back cells
-  const localCoherence = new Uint8Array(gridW * gridH);
-  for (let gy = 0; gy < gridH; gy++) {
-    for (let gx = 0; gx < gridW; gx++) {
-      const idx = gy * gridW + gx;
-      const self = frontColors[idx];
-      if (!self) continue;
-      let same = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = gy + dy;
-        if (ny < 0 || ny >= gridH) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = gx + dx;
-          if (nx < 0 || nx >= gridW) continue;
-          if (frontColors[ny * gridW + nx] === self) same++;
+    // Prune low-coverage isolated anti-aliasing fringe spikes + tiny disconnected silhouette islands
+    for (let gy = 0; gy < gridH; gy++) {
+      for (let gx = 0; gx < gridW; gx++) {
+        const idx = gy * gridW + gx;
+        if (!silMask[idx] || coverageGrid[idx] >= 0.55) continue;
+        let orthoNeighbors = 0;
+        if (gx > 0 && silMask[idx - 1]) orthoNeighbors++;
+        if (gx + 1 < gridW && silMask[idx + 1]) orthoNeighbors++;
+        if (gy > 0 && silMask[idx - gridW]) orthoNeighbors++;
+        if (gy + 1 < gridH && silMask[idx + gridW]) orthoNeighbors++;
+        if (orthoNeighbors === 0) {
+          silMask[idx] = 0;
+          frontColors[idx] = undefined;
         }
       }
-      localCoherence[idx] = same;
     }
+    pruneTinyMaskComponents(silMask, gridW, gridH, 0.04);
+    for (let i = 0; i < silMask.length; i++) {
+      if (!silMask[i]) frontColors[i] = undefined;
+    }
+    despeckleSampledColors(frontColors, gridW, gridH, globalShares);
   }
 
-  // Detect dominant crown/hair color in the top 2 rows of silhouette for clean back-of-head fill
-  const crownCounts = new Map<string, number>();
-  const crownStartY = Math.max(0, gridH - 2);
-  for (let gy = crownStartY; gy < gridH; gy++) {
-    for (let gx = 0; gx < gridW; gx++) {
-      const idx = gy * gridW + gx;
-      const c = frontColors[idx];
-      if (c && localCoherence[idx] >= 2) {
-        crownCounts.set(c, (crownCounts.get(c) ?? 0) + 1);
-      }
-    }
+  let totalFgCells = 0;
+  for (let i = 0; i < silMask.length; i++) {
+    if (silMask[i]) totalFgCells++;
   }
-  let crownColor: string | null = null;
-  let crownMax = 0;
-  for (const [c, cnt] of crownCounts.entries()) {
-    if (cnt > crownMax) {
-      crownMax = cnt;
-      crownColor = c;
-    }
-  }
-
-  const getBackColor = (gx: number, gy: number): string => {
-    const idx = gy * gridW + gx;
-    const self = frontColors[idx] ?? 'light_gray';
-    const selfCoherence = localCoherence[idx];
-    const selfRatio = (colorFreq.get(self) ?? 0) / Math.max(1, totalFgCells);
-    const isFacialAccent = self === 'white' || self === 'black' || self === 'purple' || self === 'indigo';
-
-    // Top crown/hair rows keep their own hair color cleanly
-    if (gy >= gridH - 2 && selfCoherence >= 2 && self !== 'white' && self !== 'indigo' && self !== 'purple') {
-      return self;
-    }
-
-    // Broad cohesive regions (shirt, pants, arms, hair) extrude cleanly through back
-    if (selfCoherence >= 3 && selfRatio >= 0.08 && !(isFacialAccent && gy >= Math.floor(gridH * 0.6))) {
-      return self;
-    }
-
-    // Replace isolated detail pixels using only cohesive surrounding neighbors (never another isolated eye pixel!)
-    const counts = new Map<string, number>();
-    for (let dy = -2; dy <= 2; dy++) {
-      const ny = gy + dy;
-      if (ny < 0 || ny >= gridH) continue;
-      for (let dx = -2; dx <= 2; dx++) {
-        const nx = gx + dx;
-        if (nx < 0 || nx >= gridW) continue;
-        const nIdx = ny * gridW + nx;
-        const nc = frontColors[nIdx];
-        if (!nc || nc === self || localCoherence[nIdx] < 3) continue;
-        counts.set(nc, (counts.get(nc) ?? 0) + 1);
-      }
-    }
-    let bestColor = self;
-    let bestCount = 0;
-    for (const [c, cnt] of counts.entries()) {
-      if (cnt > bestCount) {
-        bestCount = cnt;
-        bestColor = c;
-      }
-    }
-    if (bestCount === 0 && crownColor && gy >= Math.floor(gridH * 0.72)) {
-      return crownColor;
-    }
-    return bestColor;
-  };
 
   // True local-width-bounded distance-transform volumetric depth
   const dist = computeSilhouetteDistance(silMask, gridW, gridH);
@@ -882,6 +1683,16 @@ export function convertImageDataTo3DSculptureGrid(
     }
   }
 
+  // Synthesize clean outer-shell back colors (enclosed facial/belly features stay strictly on +Z)
+  const backColors = computeBackColorGrid(
+    silMask,
+    frontColors,
+    thinPropGrid,
+    gridW,
+    gridH,
+    isFullFramePhoto,
+  );
+
   // Gentle 1-pass median smoothing on body thickness (skipping thin props) eliminates
   // awkward 1-stud jagged back ledges -> fewer tiny 1x1 bricks, fewer overhangs, and lower PLA!
   const smoothedThickness = new Uint8Array(thicknessGrid);
@@ -908,7 +1719,7 @@ export function convertImageDataTo3DSculptureGrid(
       if (!silMask[idx]) continue;
 
       const frontCol = frontColors[idx] ?? 'light_gray';
-      const backCol = getBackColor(gx, gy);
+      const backCol = backColors[idx] ?? frontCol;
       const d = dist[idx];
       const thickness = Math.max(1, smoothedThickness[idx]);
       const isThinProp = thinPropGrid[idx] === 1;

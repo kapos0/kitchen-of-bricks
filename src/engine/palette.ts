@@ -257,15 +257,15 @@ export function quantizeGridColors(grid: VoxelGrid, maxColors: number): VoxelGri
   }
 
   const computeEffectiveWeight = (c: ColorCluster): number => {
-    let w = Math.pow(Math.max(1, c.count), 0.85);
+    let w = Math.pow(Math.max(1, c.count), 0.65);
     if (c.repId === 'black' && limit >= 3) {
-      w = Math.max(w, Math.pow(totalVoxels * 0.05, 0.85) * 1.45);
+      w = Math.max(w, Math.pow(totalVoxels * 0.05, 0.65) * 1.5);
     } else if (c.repId === 'white' && limit >= 5 && c.count >= 2) {
-      w = Math.max(w, Math.pow(totalVoxels * 0.036, 0.85) * 1.35);
+      w = Math.max(w, Math.pow(totalVoxels * 0.04, 0.65) * 1.4);
     }
     const chroma = Math.hypot(c.sumA / c.count, c.sumB / c.count);
     if (chroma >= 0.075) {
-      w *= 1.12;
+      w *= 1.1;
     }
     return w;
   };

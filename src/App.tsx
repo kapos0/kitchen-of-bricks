@@ -291,7 +291,7 @@ export default function App() {
       const processLoadedImage = (img: HTMLImageElement) => {
         try {
           const canvas = document.createElement('canvas');
-          const maxDim = 256;
+          const maxDim = 640;
           const naturalW = img.naturalWidth || img.width || 64;
           const naturalH = img.naturalHeight || img.height || 64;
           const ratio = Math.min(1, maxDim / Math.max(naturalW, naturalH, 1));
@@ -375,6 +375,7 @@ export default function App() {
       style?: DesignStyle;
       scale?: ScalePreset;
       targetStuds?: number;
+      printProfile?: PrintProfile;
       skipUndoPush?: boolean;
     },
   ): Promise<boolean> => {
@@ -384,12 +385,14 @@ export default function App() {
       const targetStyle = overrides?.style ?? style;
       const targetScale = overrides?.scale ?? scale;
       const resolvedStuds = overrides?.targetStuds ?? targetStuds;
+      const resolvedProfile = overrides?.printProfile ?? printProfile;
       const fullSource = convertImageDataTo3DSculptureGrid(
         imageData,
         targetStyle,
         targetScale,
         16,
         resolvedStuds,
+        resolvedProfile,
       );
       const grid = quantizeGridColors(fullSource, maxColors);
       if (grid.voxels.size === 0) {
@@ -458,6 +461,20 @@ export default function App() {
     const quantized = quantizeGridColors(resampled, maxColors);
     setSelectedPlateColorId(null);
     commitNewGrid(quantized, undefined, { skipUndoPush: true });
+  };
+
+  const handlePrintProfileChange = (nextProfile: PrintProfile) => {
+    if (isGenerating) return;
+    setPrintProfile(nextProfile);
+    if (uploadedImage && localImageModeRef.current === 'image-3d') {
+      void convertUploadedImageTo3DSculpture(
+        uploadedImage,
+        nextProfile === 'eco'
+          ? 'Ekonomik profil uygulandı — oranlar 0,9× tuğla yüksekliğine göre dengelendi.'
+          : 'Standart LEGO profili uygulandı — oranlar 1,2× tuğla yüksekliğine göre dengelendi.',
+        { printProfile: nextProfile, targetStuds, skipUndoPush: true },
+      );
+    }
   };
 
   const handleStyleChange = (nextStyle: DesignStyle) => {
@@ -889,7 +906,7 @@ export default function App() {
             sideLocksEnabled={sideLocksEnabled}
             onSideLocksToggle={setSideLocksEnabled}
             printProfile={printProfile}
-            onPrintProfileChange={setPrintProfile}
+            onPrintProfileChange={handlePrintProfileChange}
             isGenerating={isGenerating}
             aiAvailable={aiAvailable}
             errorMessage={errorMessage}
@@ -943,7 +960,7 @@ export default function App() {
                 exportMode={exportMode}
                 onExportModeChange={setExportMode}
                 printProfile={printProfile}
-                onPrintProfileChange={setPrintProfile}
+                onPrintProfileChange={handlePrintProfileChange}
                 pitchMm={pitchMm}
                 onPitchMmChange={setPitchMm}
                 toleranceMm={toleranceMm}
@@ -969,7 +986,7 @@ export default function App() {
                 exportMode={exportMode}
                 onExportModeChange={setExportMode}
                 printProfile={printProfile}
-                onPrintProfileChange={setPrintProfile}
+                onPrintProfileChange={handlePrintProfileChange}
                 pitchMm={pitchMm}
                 onPitchMmChange={setPitchMm}
                 toleranceMm={toleranceMm}

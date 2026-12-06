@@ -1307,6 +1307,111 @@ test('local3dGenerator uses Turkish word boundaries to avoid false substring mat
   );
 });
 
+test('pixel-art character sprites preserve all 6 colors (including pastel pink cheeks), clean outer-shell back face, and eco aspect ratio', () => {
+  // Build an upscaled 160x176 (20x22 @ 8px per pixel-art block) penguin-like character sprite:
+  // Navy outer hood/flippers, white enclosed face & belly, 2x2 black eyes, 2x1 pink cheeks,
+  // centered orange beak, full-width red scarf with hanging right tail, and two orange feet.
+  const rows = [
+    '      NNNNNNNN      ',
+    '    NNNNNNNNNNNN    ',
+    '   NNNNNNNNNNNNNN   ',
+    '  NNNN........NNNN  ',
+    '  NNN..........NNN  ',
+    ' NNN............NNN ',
+    ' NNN.BB......BB.NNN ',
+    ' NNN.BB......BB.NNN ',
+    ' NNN..PP.OOO.PP.NNN ',
+    ' NNN....OOOOO...NNN ',
+    '  NNN....OOO...NNN  ',
+    '  RRRRRRRRRRRRRRRR  ',
+    ' NRRRRRRRRRRRRRRRRN ',
+    'NNN...........RR..NN',
+    'NNN...........RR..NN',
+    'NNN...........RR..NN',
+    'NNN..............NNN',
+    ' NN..............NN ',
+    ' NNN............NNN ',
+    '  NNNN........NNNN  ',
+    '  OOOOO      OOOOO  ',
+    ' OOOOOO      OOOOOO ',
+  ];
+  const paletteRgb: Record<string, [number, number, number, number]> = {
+    ' ': [0, 0, 0, 0],
+    N: [10, 52, 99, 255],
+    '.': [255, 255, 255, 255],
+    B: [5, 19, 29, 255],
+    P: [228, 173, 200, 255],
+    O: [254, 138, 24, 255],
+    R: [201, 26, 9, 255],
+  };
+
+  const block = 8;
+  const w = 20 * block;
+  const h = 22 * block;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let ry = 0; ry < 22; ry++) {
+    for (let rx = 0; rx < 20; rx++) {
+      const rgba = paletteRgb[rows[ry][rx]] ?? [0, 0, 0, 0];
+      for (let dy = 0; dy < block; dy++) {
+        for (let dx = 0; dx < block; dx++) {
+          const o = ((ry * block + dy) * w + (rx * block + dx)) * 4;
+          data[o] = rgba[0];
+          data[o + 1] = rgba[1];
+          data[o + 2] = rgba[2];
+          data[o + 3] = rgba[3];
+        }
+      }
+    }
+  }
+
+  // 1) 3D Eco sculpture at 17 studs must keep ALL 6 colors (including pink!) and accurate physical aspect ratio
+  const eco3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'brickheadz', 'balanced', 6, 17, 'eco');
+  const ecoModel = buildModelFromGrid(
+    eco3d,
+    { title: 'Penguen', description: 'Test' },
+    { hollowEnabled: true, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15, printProfile: 'eco' },
+  );
+  const colors = new Set(ecoModel.bom.map((b) => b.colorId));
+  assert.equal(colors.size, 6, `Expected all 6 colors preserved, got [${Array.from(colors).join(',')}]`);
+  assert.ok(colors.has('pink'), 'Pastel pink cheeks must survive 3D conversion');
+  assert.ok(colors.has('black'), 'Black eyes must survive 3D conversion');
+  assert.ok(colors.has('orange'), 'Orange beak and feet must survive 3D conversion');
+
+  // Physical aspect ratio in Eco mode (0.9x height) must stay taller than wide matching 20/22 (~0.91)
+  const physRatio = ecoModel.stats.widthMm / ecoModel.stats.heightMm;
+  assert.ok(
+    physRatio >= 0.8 && physRatio <= 1.0,
+    `Expected physical width/height near 0.91 in Eco mode, got ${physRatio.toFixed(3)} (${ecoModel.stats.widthMm}x${ecoModel.stats.heightMm}mm)`,
+  );
+
+  // Back face (-Z) above the feet (y >= 2) must NEVER contain facial beak/eyes/pink cheeks or white belly leaks
+  for (let y = 2; y < eco3d.height; y++) {
+    for (let x = 0; x < eco3d.width; x++) {
+      let backCol: string | undefined;
+      for (let z = 0; z < eco3d.depth; z++) {
+        const c = eco3d.voxels.get(voxelKey(x, y, z));
+        if (c) {
+          backCol = c;
+          break;
+        }
+      }
+      if (!backCol) continue;
+      assert.ok(
+        backCol === 'navy' || backCol === 'red',
+        `Back face at (${x},${y}) should only have clean shell navy or wrapping red scarf, got "${backCol}"`,
+      );
+    }
+  }
+
+  // 2) 2D Mosaic at 22 studs must decode exact 20x22 1:1 native pixel-art grid
+  const mosaic = convertImageDataTo2DMosaicGrid({ width: w, height: h, data }, 'balanced', 6, 22);
+  assert.equal(mosaic.height, 1);
+  assert.equal(mosaic.width, 20);
+  assert.equal(mosaic.depth, 22);
+  assert.ok(new Set(mosaic.voxels.values()).has('pink'), '2D mosaic must preserve pink cheeks');
+});
+
+
 
 
 
