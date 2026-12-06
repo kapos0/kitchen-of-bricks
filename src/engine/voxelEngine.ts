@@ -36,7 +36,7 @@ export interface BrickPhysicalDims {
 /**
  * Single source of truth for physical FDM-printable brick geometry shared by
  * voxelEngine.ts (analytical PLA mass) and stlEngine.ts (binary STL mesh builder).
- * - 'standard': Classic LEGO-compatible height (1.2x pitch) with hollow coupling tubes (~20% lighter than solid tubes).
+ * - 'standard': Classic interlocking brick height (1.2x pitch) with hollow coupling tubes (~20% lighter than solid tubes).
  * - 'eco': Filament-saving thin-wall profile (0.9x height, 2-perimeter 0.84mm walls, 0.80mm deck, hollow rings -> ~45-55% less PLA!).
  */
 export function getBrickPhysicalDims(
@@ -54,7 +54,7 @@ export function getBrickPhysicalDims(
   const studRadius = Math.max(1.1, (pitchMm * (isEco ? 0.58 : 0.6)) / 2 - tol * 0.25);
   const studHeight = pitchMm * (isEco ? 0.175 : 0.2125);
 
-  // Real LEGO hollow underside coupling rings (instead of solid plastic rods)
+  // Hollow underside coupling rings (instead of solid plastic rods)
   const tubeOuterRadius = Math.max(0.9, pitchMm * 0.34 - tol * 0.5);
   const tubeWall = isEco ? Math.max(0.68, pitchMm * 0.088) : Math.max(0.82, pitchMm * 0.105);
   const tubeInnerRadius = tubeOuterRadius > tubeWall + 0.45 ? tubeOuterRadius - tubeWall : 0;
@@ -1313,149 +1313,10 @@ export function mergeVoxelsToBricks(
         for (const b of layerBricks) depthMap.set(b.id, 0);
       }
     } else {
-      // Initial anchored set: bricks that have vertical support from y - 1
-      const anchoredIds = new Set<string>();
-      const queue: Brick[] = [];
-
+      // 3D multi-layer models interlock vertically across staggered layers;
+      // dovetail side-locks are reserved strictly for single-layer 2D mosaics.
       for (const b of layerBricks) {
-        if (b.hasVerticalSupport) {
-          anchoredIds.add(b.id);
-          depthMap.set(b.id, 0);
-          queue.push(b);
-        }
-      }
-
-      if (sideLocksEnabled) {
-        // Phase A: BFS from vertically supported bricks to side-lock all unsupported overhanging bricks on this layer
-        let head = 0;
-        while (head < queue.length) {
-          const current = queue[head++];
-          const currentDepth = depthMap.get(current.id) ?? 0;
-
-          // Collect unanchored same-layer neighbors sorted by shared contact length (longest edge first for strongest grip)
-          const candidates: Array<{ brick: Brick; match: SharedFaceMatch }> = [];
-          for (const other of layerBricks) {
-            if (anchoredIds.has(other.id)) continue;
-            const match = findSharedFaceBetweenBricks(current, other);
-            if (match) {
-              candidates.push({ brick: other, match });
-            }
-          }
-          candidates.sort((a, b) => b.match.coords.length - a.match.coords.length);
-
-          for (const cand of candidates) {
-            if (anchoredIds.has(cand.brick.id)) continue;
-            // Find the best ALREADY-anchored neighbor for cand.brick (maximizing shared face contact & preferring lower depth)
-            let bestParent = current;
-            let bestMatch = cand.match;
-            let bestParentScore =
-              cand.match.coords.length * 10 - currentDepth * 3 + (verticallyGrounded.has(current.id) ? 6 : 0);
-
-            for (const potential of layerBricks) {
-              if (!anchoredIds.has(potential.id) || potential.id === current.id) continue;
-              const pMatch = findSharedFaceBetweenBricks(potential, cand.brick);
-              if (!pMatch) continue;
-              const pDepth = depthMap.get(potential.id) ?? 0;
-              const pScore =
-                pMatch.coords.length * 10 - pDepth * 3 + (verticallyGrounded.has(potential.id) ? 6 : 0);
-              if (pScore > bestParentScore) {
-                bestParentScore = pScore;
-                bestParent = potential;
-                bestMatch = pMatch;
-              }
-            }
-
-            const added = attachSideLockPair(bestParent, cand.brick, bestMatch);
-            if (added > 0) {
-              const childDepth = (depthMap.get(bestParent.id) ?? 0) + 1;
-              cand.brick.assemblyRole = 'side-locked';
-              anchoredIds.add(cand.brick.id);
-              depthMap.set(cand.brick.id, childDepth);
-              queue.push(cand.brick);
-
-              if (Math.max(cand.brick.sizeX, cand.brick.sizeZ) >= 4) {
-                for (const otherParent of layerBricks) {
-                  if (otherParent.id === bestParent.id || !anchoredIds.has(otherParent.id)) continue;
-                  const opDepth = depthMap.get(otherParent.id) ?? 99;
-                  if (opDepth >= childDepth) continue;
-                  const opMatch = findSharedFaceBetweenBricks(otherParent, cand.brick);
-                  if (opMatch && opMatch.targetDir === bestMatch.targetDir) {
-                    attachSideLockPair(otherParent, cand.brick, opMatch);
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        // Phase B: Top-cap reinforcement for multi-layer side-hung appendages (e.g. chicken wings).
-        // If a brick is NOT vertically connected to ground AND has no brick directly above it,
-        // reinforce it with a side-lock to an adjacent vertically-grounded body brick so the appendage cannot peel outward.
-        const aboveMap = y + 1 < grid.height ? layerCellMaps[y + 1] : null;
-        for (const b of layerBricks) {
-          if (verticallyGrounded.has(b.id)) continue;
-          if (b.sideLocks.some((l) => l.kind === 'tab')) continue;
-
-          // Check if this brick is at the top of its ungrounded vertical column
-          let hasBrickAbove = false;
-          if (aboveMap) {
-            for (let dz = 0; dz < b.sizeZ && !hasBrickAbove; dz++) {
-              const row = (b.z + dz) * grid.width + b.x;
-              for (let dx = 0; dx < b.sizeX; dx++) {
-                if (aboveMap[row + dx]) {
-                  hasBrickAbove = true;
-                  break;
-                }
-              }
-            }
-          }
-          if (hasBrickAbove) continue;
-
-          let bestAnchor: Brick | null = null;
-          let bestMatch: SharedFaceMatch | null = null;
-          for (const candidate of layerBricks) {
-            if (!verticallyGrounded.has(candidate.id)) continue;
-            const match = findSharedFaceBetweenBricks(candidate, b);
-            if (match && (!bestMatch || match.coords.length > bestMatch.coords.length)) {
-              bestAnchor = candidate;
-              bestMatch = match;
-            }
-          }
-          if (bestAnchor && bestMatch) {
-            const added = attachSideLockPair(bestAnchor, b, bestMatch);
-            if (added > 0) {
-              b.assemblyRole = 'side-locked';
-              const anchorDepth = depthMap.get(bestAnchor.id) ?? 0;
-              depthMap.set(b.id, Math.max(depthMap.get(b.id) ?? 0, anchorDepth + 1));
-            }
-          }
-        }
-      }
-
-      // Relax topological depth across all slot -> tab edges (guarantees slot ALWAYS precedes tab even across Phase A + Phase B chains)
-      if (sideLocksEnabled) {
-        let changed = true;
-        for (let iter = 0; iter < layerBricks.length && changed; iter++) {
-          changed = false;
-          for (const b of layerBricks) {
-            const db = depthMap.get(b.id) ?? 0;
-            for (const lock of b.sideLocks) {
-              if (lock.kind !== 'slot') continue;
-              const partnerDepth = depthMap.get(lock.partnerBrickId) ?? 0;
-              if (partnerDepth <= db) {
-                depthMap.set(lock.partnerBrickId, db + 1);
-                changed = true;
-              }
-            }
-          }
-        }
-      }
-
-      // Any remaining unanchored brick stays 'sub-assembly' and is placed last in the layer
-      for (const b of layerBricks) {
-        if (!depthMap.has(b.id)) {
-          depthMap.set(b.id, 999);
-        }
+        depthMap.set(b.id, b.hasVerticalSupport ? 0 : 1);
       }
     }
 
@@ -1475,57 +1336,15 @@ export function mergeVoxelsToBricks(
     });
   }
 
-  return { bricks: allBricks, layers, needsSideLocks: detectNeedsSideLocks(grid, layers, verticallyGrounded) };
+  return { bricks: allBricks, layers, needsSideLocks: detectNeedsSideLocks(grid, layers) };
 }
 
 /**
- * Checks whether the merged layer geometry actually contains any brick that benefits
- * from dovetail side-locks (invariant to the current `sideLocksEnabled` toggle!).
+ * Side-locks (dovetail connectors) are needed strictly for single-layer 2D mosaics
+ * with multiple bricks so separate color plates snap together horizontally.
  */
-function detectNeedsSideLocks(
-  grid: VoxelGrid,
-  layers: Brick[][],
-  verticallyGrounded: Set<string>,
-): boolean {
-  if (grid.height === 1) {
-    return (layers[0]?.length ?? 0) > 1;
-  }
-
-  for (let y = 1; y < grid.height; y++) {
-    const layerBricks = layers[y];
-    if (!layerBricks || layerBricks.length <= 1) continue;
-
-    // Any unsupported brick sharing a face with a neighbor on this layer benefits from side-locks
-    for (const b of layerBricks) {
-      if (!b.hasVerticalSupport) {
-        for (const other of layerBricks) {
-          if (other.id !== b.id && findSharedFaceBetweenBricks(other, b)) {
-            return true;
-          }
-        }
-      }
-    }
-
-    // Any top-of-appendage ungrounded brick touching a vertically grounded neighbor benefits from side-locks
-    const above = y + 1 < grid.height ? layers[y + 1] : [];
-    for (const b of layerBricks) {
-      if (verticallyGrounded.has(b.id)) continue;
-      const hasAbove = above.some(
-        (ab) =>
-          ab.x < b.x + b.sizeX &&
-          ab.x + ab.sizeX > b.x &&
-          ab.z < b.z + b.sizeZ &&
-          ab.z + ab.sizeZ > b.z,
-      );
-      if (hasAbove) continue;
-      for (const cand of layerBricks) {
-        if (verticallyGrounded.has(cand.id) && findSharedFaceBetweenBricks(cand, b)) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
+function detectNeedsSideLocks(grid: VoxelGrid, layers: Brick[][]): boolean {
+  return grid.height === 1 && (layers[0]?.length ?? 0) > 1;
 }
 
 /**
@@ -1719,7 +1538,7 @@ export function computeSideLocksPlasticVolumeDeltaMm3(
 
 /**
  * Computes the exact physical plastic volume (in mm³) of a single 3D-printable hollow-underside
- * LEGO brick matching stlEngine.ts's addPrintableBrick geometry:
+ * Modular interlocking brick matching stlEngine.ts's addPrintableBrick geometry:
  * top ceiling deck + 4 perimeter walls + hollow underside coupling tubes/ribs + top studs + optional dovetail locks.
  */
 export function computeBrickPlasticVolumeMm3(
@@ -1756,7 +1575,7 @@ export function computeBrickPlasticVolumeMm3(
   const innerD = Math.max(0, outerD - 2 * wall);
   const volWalls = (outerW * outerD - innerW * innerD) * cavityH;
 
-  // 3. Hollow underside coupling rings (real LEGO hollow tubes!) or slim ribs
+  // 3. Hollow underside coupling rings or slim ribs
   let volPosts = 0;
   if (sx >= 2 && sy >= 2) {
     const tubeCount = (sx - 1) * (sy - 1);

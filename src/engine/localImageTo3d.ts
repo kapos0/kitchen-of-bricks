@@ -528,7 +528,23 @@ function resampleDiscreteSpriteGrid(
         for (let pos = startPos; pos < half; pos++) {
           const mirrorPos = colIndices.length - 1 - pos;
           if (mirrorPos === pos) continue;
-          const pairCost = scoreColPos(pos, colorColPresence) + scoreColPos(mirrorPos, colorColPresence);
+          // Penalize dropping a mirror pair if one column hits a rare facial detail while its mirror does not
+          let mismatchPenalty = 0;
+          const colA = colIndices[pos];
+          const colB = colIndices[mirrorPos];
+          for (const r of rowIndices) {
+            const cA = cellKey(colA, r);
+            const cB = cellKey(colB, r);
+            if (cA !== cB) {
+              const rareA = cA && (globalShares.get(cA) ?? 1) <= 0.085;
+              const rareB = cB && (globalShares.get(cB) ?? 1) <= 0.085;
+              if (rareA || rareB) mismatchPenalty += 12;
+            }
+          }
+          const pairCost =
+            scoreColPos(pos, colorColPresence) +
+            scoreColPos(mirrorPos, colorColPresence) +
+            mismatchPenalty;
           if (pairCost < bestPairCost) {
             bestPairCost = pairCost;
             bestPos = pos;
@@ -1613,14 +1629,14 @@ export function convertImageDataTo3DSculptureGrid(
   const isFullFramePhoto = silhouetteFillRatio >= 0.91 && gridW >= 10 && gridH >= 10;
 
   // Bound max sculpture depth strictly by actual core silhouette width (2 * maxDist),
-  // preventing characters holding wide props (like Steve + sword) from bloating deeper than their body!
+  // preventing characters holding wide props from bloating deeper than their body!
   const styleDepthCap: Record<DesignStyle, { coreMult: number; maxCap: number; minBody: number }> = {
-    brickheadz: { coreMult: 1.75, maxCap: 7, minBody: 3 },
-    minecraft: { coreMult: 1.7, maxCap: 7, minBody: 3 },
+    blockfig: { coreMult: 1.75, maxCap: 7, minBody: 3 },
+    voxel: { coreMult: 1.7, maxCap: 7, minBody: 3 },
     chibi: { coreMult: 1.85, maxCap: 8, minBody: 2 },
-    mini: { coreMult: 1.35, maxCap: 5, minBody: 2 },
+    mini: { coreMult: 1.25, maxCap: 4, minBody: 2 },
   };
-  const cfg = styleDepthCap[style] ?? styleDepthCap.brickheadz;
+  const cfg = styleDepthCap[style] ?? styleDepthCap.blockfig;
   const maxCoreDepth = isFullFramePhoto
     ? Math.min(4, cfg.maxCap)
     : Math.max(4, Math.min(cfg.maxCap, Math.round(maxDist * cfg.coreMult)));
@@ -1656,11 +1672,11 @@ export function convertImageDataTo3DSculptureGrid(
         thickness = Math.max(2, Math.min(maxCoreDepth, (d >= 2 ? 3 : 2) + reliefBoost));
       } else if (isThinProp) {
         thickness = d >= 1.4 ? 2 : 1;
-      } else if (style === 'minecraft') {
+      } else if (style === 'voxel') {
         const target = Math.round(Math.min(maxCoreDepth, lMax * 1.6));
         thickness = Math.max(cfg.minBody, Math.min(maxCoreDepth, target));
         if (d <= 1.05 && thickness >= 5) thickness -= 1;
-      } else if (style === 'brickheadz') {
+      } else if (style === 'blockfig') {
         const target = Math.round(Math.min(maxCoreDepth, lMax * 1.7));
         thickness = Math.max(cfg.minBody, Math.min(maxCoreDepth, target));
         if (d <= 1.05 && thickness >= 5) thickness -= 1;
@@ -1738,7 +1754,7 @@ export function convertImageDataTo3DSculptureGrid(
         zMin = propFrontZ - (thickness - 1);
       } else {
         const frontRecess =
-          !isFullFramePhoto && style === 'brickheadz' && d <= 1.05 && thickness <= maxCoreDepth - 2
+          !isFullFramePhoto && style === 'blockfig' && d <= 1.05 && thickness <= maxCoreDepth - 2
             ? 1
             : 0;
         zMax = coreFrontZ - frontRecess;

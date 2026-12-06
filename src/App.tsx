@@ -34,18 +34,14 @@ const EditorTab = lazy(() =>
 const PrintExportTab = lazy(() =>
   import('./components/PrintExportTab').then((m) => ({ default: m.PrintExportTab })),
 );
-const PrinterPreviewTab = lazy(() =>
-  import('./components/PrinterPreviewTab').then((m) => ({ default: m.PrinterPreviewTab })),
-);
 
-type TabKey = 'studio' | 'assembly' | 'editor' | 'print' | 'printer';
+type TabKey = 'studio' | 'assembly' | 'editor' | 'print';
 
 const NAV_TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'studio', label: 'Stüdyo' },
   { key: 'assembly', label: 'Montaj Kılavuzu' },
   { key: 'editor', label: 'Katman Editörü' },
   { key: 'print', label: 'Baskı & STL' },
-  { key: 'printer', label: 'Yazıcı Önizleme' },
 ];
 
 const INITIAL_MAX_COLORS = 6;
@@ -68,6 +64,20 @@ function getGridMaxDimension(grid: VoxelGrid): number {
     : Math.max(grid.width, grid.height, grid.depth);
 }
 
+function formatImageFileTitle(fileName?: string | null): string | null {
+  if (!fileName) return null;
+  const stem = fileName
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stem || /^(img|image|photo|media|screenshot|ekran|unnamed|download)[\s0-9]*$/i.test(stem)) {
+    return null;
+  }
+  const clipped = stem.length > 44 ? stem.slice(0, 44).trim() : stem;
+  return clipped.charAt(0).toLocaleUpperCase('tr-TR') + clipped.slice(1);
+}
+
 export default function App() {
   const initialPreset = PRESET_TEMPLATES[0];
 
@@ -85,13 +95,14 @@ export default function App() {
   const [rawGrid, setRawGrid] = useState<VoxelGrid>(() =>
     rasterizeRecipe(initialPreset.recipe, INITIAL_MAX_COLORS),
   );
-  const [undoStack, setUndoStack] = useState<VoxelGrid[]>([]);
-  const [redoStack, setRedoStack] = useState<VoxelGrid[]>([]);
+  const [undoStack, setUndoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
+  const [redoStack, setRedoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
 
   // Studio controls
   const [promptText, setPromptText] = useState('');
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
-  const [style, setStyle] = useState<DesignStyle>('brickheadz');
+  const [uploadedImageName, setUploadedImageName] = useState<string | null>(null);
+  const [style, setStyle] = useState<DesignStyle>('blockfig');
   const [scale, setScale] = useState<ScalePreset>('balanced');
   const [targetStuds, setTargetStuds] = useState<number>(() =>
     getGridMaxDimension(rasterizeRecipe(initialPreset.recipe, 16)),
@@ -106,6 +117,8 @@ export default function App() {
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<number>(0);
+  // Tracks the last prompt that produced a model so uploading a fresh image never inherits a stale title
+  const lastCommittedPromptRef = useRef<string>('');
 
   // Cache decoded ImageData by dataUrl so switching styles/scales/studs/2D/3D is instant (<15ms)
   const decodedImageCacheRef = useRef<{ url: string; data: ImageData } | null>(null);
@@ -163,7 +176,10 @@ export default function App() {
       options?: { skipUndoPush?: boolean; unquantizedSource?: VoxelGrid | null },
     ) => {
       if (!options?.skipUndoPush) {
-        setUndoStack((prev) => [...prev.slice(-24), cloneVoxelGrid(rawGrid)]);
+        setUndoStack((prev) => [
+          ...prev.slice(-24),
+          { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } },
+        ]);
         setRedoStack([]);
       }
       if (options && 'unquantizedSource' in options) {
@@ -172,7 +188,7 @@ export default function App() {
       setRawGrid(nextGrid);
       if (nextMeta) setModelMeta(nextMeta);
     },
-    [rawGrid],
+    [rawGrid, modelMeta],
   );
 
   const abortInFlightAi = () => {
@@ -188,22 +204,24 @@ export default function App() {
     if (undoStack.length === 0) return;
     const previous = undoStack[undoStack.length - 1];
     localImageModeRef.current = null;
-    setRedoStack((r) => [...r, cloneVoxelGrid(rawGrid)]);
+    setRedoStack((r) => [...r, { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } }]);
     setUndoStack((u) => u.slice(0, -1));
     setSourceUnquantizedGrid(null);
-    setRawGrid(previous);
-    setTargetStuds(getGridMaxDimension(previous));
+    setRawGrid(previous.grid);
+    setModelMeta(previous.meta);
+    setTargetStuds(getGridMaxDimension(previous.grid));
   };
 
   const handleRedo = () => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
     localImageModeRef.current = null;
-    setUndoStack((u) => [...u, cloneVoxelGrid(rawGrid)]);
+    setUndoStack((u) => [...u, { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } }]);
     setRedoStack((r) => r.slice(0, -1));
     setSourceUnquantizedGrid(null);
-    setRawGrid(next);
-    setTargetStuds(getGridMaxDimension(next));
+    setRawGrid(next.grid);
+    setModelMeta(next.meta);
+    setTargetStuds(getGridMaxDimension(next.grid));
   };
 
   const handleSelectPreset = (presetId: string) => {
@@ -352,10 +370,20 @@ export default function App() {
           'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü. Stud boyutu ve renk limitini anlık ayarlayabilirsiniz.',
         );
       }
+      const freshPrompt =
+        promptText.trim() && promptText.trim() !== lastCommittedPromptRef.current
+          ? promptText.trim()
+          : '';
+      const imageBaseTitle = freshPrompt || uploadedImageName || '2B Brick Mozaik';
+      const mosaicTitle = imageBaseTitle.includes('(2B')
+        ? imageBaseTitle
+        : imageBaseTitle === '2B Brick Mozaik'
+          ? imageBaseTitle
+          : `${imageBaseTitle} (2B Mozaik)`;
       commitNewGrid(
         grid,
         {
-          title: promptText.trim() || '2B Brick Mozaik',
+          title: mosaicTitle,
           description:
             'Yüklenen görselden yerel algoritma ile dönüştürülen, renk ayrımlı ve yandan geçmeli kilitli 2B brick mozaik tablosu.',
         },
@@ -412,10 +440,14 @@ export default function App() {
           'Görsel yerel 3B motor ile dönüştürüldü (AI kullanılmadı). Stil, stud boyutu ve renk sayısını anlık değiştirebilirsiniz.',
         );
       }
+      const freshPrompt =
+        promptText.trim() && promptText.trim() !== lastCommittedPromptRef.current
+          ? promptText.trim()
+          : '';
       commitNewGrid(
         grid,
         {
-          title: promptText.trim() || 'Yerel 3B Brick Figürü',
+          title: freshPrompt || uploadedImageName || 'Yerel 3B Brick Figürü',
           description:
             'Yüklenen görselden yerel 3B derinlik algoritması ile oluşturulan çok katmanlı 3B brick heykeli.',
         },
@@ -471,7 +503,7 @@ export default function App() {
         uploadedImage,
         nextProfile === 'eco'
           ? 'Ekonomik profil uygulandı — oranlar 0,9× tuğla yüksekliğine göre dengelendi.'
-          : 'Standart LEGO profili uygulandı — oranlar 1,2× tuğla yüksekliğine göre dengelendi.',
+          : 'Standart profil uygulandı — oranlar 1,2× tuğla yüksekliğine göre dengelendi.',
         { printProfile: nextProfile, targetStuds, skipUndoPush: true },
       );
     }
@@ -515,12 +547,23 @@ export default function App() {
     applyTargetStudsToActiveModel(nextStuds, inferredScale);
   };
 
-  const handleUploadedImageChange = (nextUrl: string | null) => {
+  const handleUploadedImageChange = (nextUrl: string | null, fileName?: string | null) => {
     if (isGenerating) return;
     setUploadedImage(nextUrl);
     if (!nextUrl) {
+      setUploadedImageName(null);
       decodedImageCacheRef.current = null;
       localImageModeRef.current = null;
+    } else {
+      const formatted = formatImageFileTitle(fileName);
+      if (fileName !== undefined) {
+        setUploadedImageName(formatted);
+      }
+      // If prompt box still holds the prompt of an earlier completed model, clear it
+      // so the previous model's name (e.g. "kalpli kupa") never leaks onto this new image!
+      if (promptText.trim() && promptText.trim() === lastCommittedPromptRef.current) {
+        setPromptText('');
+      }
     }
   };
 
@@ -529,6 +572,10 @@ export default function App() {
     variationSeed?: number,
     notice?: string,
   ) => {
+    const cleanedPrompt = promptInput.trim();
+    if (cleanedPrompt) {
+      lastCommittedPromptRef.current = cleanedPrompt;
+    }
     const recipe = generateLocal3DModelFromPrompt({
       prompt: promptInput,
       style,
@@ -679,11 +726,16 @@ export default function App() {
       setActivePresetId(null);
       setSelectedPlateColorId(null);
       setTargetStuds(getGridMaxDimension(fullSource));
+      if (trimmed) {
+        lastCommittedPromptRef.current = trimmed;
+      }
+      const resolvedAiTitle =
+        data.recipe.title?.trim() || trimmed || uploadedImageName || '3B Brick Modeli';
       commitNewGrid(
         nextGrid,
         {
-          title: data.recipe.title,
-          description: data.recipe.description,
+          title: resolvedAiTitle,
+          description: data.recipe.description || 'AI destekli 3B brick modeli.',
         },
         { unquantizedSource: fullSource },
       );
@@ -716,15 +768,16 @@ export default function App() {
     }
   };
 
-  const handleGenerateLocal3D = () => {
+  const handleGenerateLocal3D = (preferImage = false) => {
     if (isGenerating) return;
     setErrorMessage(null);
     const studs3D = Math.max(8, Math.min(28, targetStuds > 28 ? DEFAULT_STUDS_3D[scale] : targetStuds));
-    if (uploadedImage) {
+    const trimmed = promptText.trim();
+    if (uploadedImage && (preferImage || !trimmed)) {
       void convertUploadedImageTo3DSculpture(uploadedImage, undefined, { targetStuds: studs3D });
       return;
     }
-    const effectivePrompt = promptText.trim() || modelMeta.title || 'Özel 3B Figür';
+    const effectivePrompt = trimmed || modelMeta.title || 'Özel 3B Figür';
     const nextSeed = variationCount + 1;
     setVariationCount(nextSeed);
     generateLocal3DFromPrompt(effectivePrompt, nextSeed);
@@ -763,7 +816,7 @@ export default function App() {
         localMode: localImageModeRef.current,
         studs: targetStuds,
       };
-      if (uploadedImage && !activePresetId) {
+      if (uploadedImage && localImageModeRef.current === 'image-3d') {
         void convertUploadedImageTo2DMosaic(
           uploadedImage,
           '2B mozaik moduna geçildi. Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
@@ -781,7 +834,7 @@ export default function App() {
       commitNewGrid(
         quantized2D,
         {
-          title: modelMeta.title.includes('(2B)') ? modelMeta.title : `${modelMeta.title} (2B Mozaik)`,
+          title: modelMeta.title.includes('(2B') ? modelMeta.title : `${modelMeta.title} (2B Mozaik)`,
           description: 'Renk bazlı ayrı baskı için 2B mozaik görünümü.',
         },
         { unquantizedSource: full2D },
@@ -811,7 +864,7 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#F7F7F5] text-[#1E2022]">
-      {/* Top Bar Contract: Single Row, 3 Clean Zones (Brand | 5 Nav Tabs | 1 Primary Action) */}
+      {/* Top Bar Contract: Single Row, 3 Clean Zones (Brand | 4 Nav Tabs | 1 Primary Action) */}
       <header className="h-14 shrink-0 bg-white border-b border-[#E4E4DF] px-4 lg:px-6 flex items-center justify-between gap-6">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
@@ -833,7 +886,7 @@ export default function App() {
           </span>
         </button>
 
-        {/* Zone 2: 5 Clean Single-Line Navigation Tabs */}
+        {/* Zone 2: 4 Clean Single-Line Navigation Tabs */}
         <nav
           aria-label="Ana sekmeler"
           className="flex items-center overflow-x-auto no-scrollbar h-full"
@@ -892,6 +945,7 @@ export default function App() {
             promptText={promptText}
             onPromptTextChange={setPromptText}
             uploadedImage={uploadedImage}
+            uploadedImageName={uploadedImageName}
             onUploadedImageChange={handleUploadedImageChange}
             style={style}
             onStyleChange={handleStyleChange}
@@ -956,32 +1010,6 @@ export default function App() {
 
             {activeTab === 'print' && (
               <PrintExportTab
-                model={builtModel}
-                exportMode={exportMode}
-                onExportModeChange={setExportMode}
-                printProfile={printProfile}
-                onPrintProfileChange={handlePrintProfileChange}
-                pitchMm={pitchMm}
-                onPitchMmChange={setPitchMm}
-                toleranceMm={toleranceMm}
-                onToleranceMmChange={setToleranceMm}
-                bedGapMm={bedGapMm}
-                onBedGapMmChange={setBedGapMm}
-                hollowEnabled={hollowEnabled}
-                onHollowToggle={setHollowEnabled}
-                sideLocksEnabled={sideLocksEnabled}
-                onSideLocksToggle={setSideLocksEnabled}
-                includeAutoSupports={includeAutoSupports}
-                onIncludeAutoSupportsToggle={setIncludeAutoSupports}
-                onPreviewInPrinter={(colorId) => {
-                  if (colorId) setSelectedPlateColorId(colorId);
-                  setActiveTab('printer');
-                }}
-              />
-            )}
-
-            {activeTab === 'printer' && (
-              <PrinterPreviewTab
                 model={builtModel}
                 exportMode={exportMode}
                 onExportModeChange={setExportMode}

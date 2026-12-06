@@ -1,4 +1,4 @@
-export type DesignStyle = 'brickheadz' | 'minecraft' | 'chibi' | 'mini';
+export type DesignStyle = 'blockfig' | 'voxel' | 'chibi' | 'mini';
 
 export type ScalePreset = 'compact' | 'balanced' | 'detailed';
 
@@ -145,7 +145,7 @@ export interface BuiltModel {
   printProfile: PrintProfile;
 }
 
-export type ExportMode = 'modular' | 'monolithic';
+export type ExportMode = 'modular' | 'monolithic' | 'mosaic2d';
 
 export interface StlExportOptions {
   pitchMm: number;
@@ -254,12 +254,12 @@ export const SCALE_SPECS: Record<
 };
 
 export const STYLE_SPECS: Record<DesignStyle, { label: string; hint: string }> = {
-  brickheadz: {
-    label: 'LEGO BrickHeadz',
-    hint: 'Kare kafalı, ikonik orantılı koleksiyon figürü',
+  blockfig: {
+    label: 'Küp Figür',
+    hint: 'Büyük kare kafalı, koleksiyonluk blok figür',
   },
-  minecraft: {
-    label: 'Minecraft Voxel',
+  voxel: {
+    label: 'Küp Voxel',
     hint: 'Keskin kübik bloklar ve net piksel detayları',
   },
   chibi: {

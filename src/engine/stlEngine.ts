@@ -198,7 +198,7 @@ class MeshBuilder {
   }
 
   /**
-   * Watertight vertical hollow annular tube (real LEGO underside coupling ring!) from z0 to z1 (Z-up).
+   * Watertight vertical hollow annular tube (underside coupling ring) from z0 to z1 (Z-up).
    * Cuts underside coupling plastic by ~45-55% while preserving genuine stud friction clutch.
    */
   addHollowCylinder(
@@ -315,7 +315,7 @@ class MeshBuilder {
   }
 
   /**
-   * Generates a real, 3D-printable hollow-underside LEGO brick with:
+   * Generates a real, 3D-printable hollow-underside interlocking brick with:
    * - Outer shell inset by toleranceMm/2
    * - 4 perimeter walls + solid ceiling deck (genuine underside socket cavity for stud interlocking)
    * - Optional vertical sliding dovetail slots ('slot') and support-free 45-deg beveled male tenons ('tab')
@@ -568,7 +568,7 @@ class MeshBuilder {
       }
     }
 
-    // 3. Underside hollow coupling rings (real LEGO hollow tubes — saves ~45-55% tube PLA!)
+    // 3. Underside hollow coupling rings (saves ~45-55% tube PLA!)
     if (sizeX >= 2 && sizeY >= 2) {
       for (let ix = 1; ix < sizeX; ix++) {
         for (let iy = 1; iy < sizeY; iy++) {
@@ -968,7 +968,7 @@ export function generateSingleColorPlateStl(
 }
 
 /**
- * MODE A — Parçalı LEGO Brick Baskı:
+ * MODE A — Parçalı 3B Brick Baskı:
  * Groups bricks by color and packs each color onto a flat build plate (Z=0),
  * with real studs, underside hollow coupling tubes, and configurable tolerance & filament profile.
  * NEVER adds auto-support pillars (all bricks rest flat on the print bed).

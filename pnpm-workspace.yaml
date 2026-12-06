@@ -1,5 +1,5 @@
 allowBuilds:
-  electron: true
-  electron-winstaller: false
-  esbuild: true
-  protobufjs: true
+    electron: true
+    electron-winstaller: true
+    esbuild: true
+    protobufjs: true

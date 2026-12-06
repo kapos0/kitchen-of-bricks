@@ -21,6 +21,7 @@ exports.default = async function afterPack(context) {
   fs.renameSync(binPath, realBinPath);
 
   const wrapper = `#!/bin/sh
+unset ELECTRON_RUN_AS_NODE
 HERE="$(dirname "$(readlink -f "$0")")"
 RESTRICTED=0
 if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then

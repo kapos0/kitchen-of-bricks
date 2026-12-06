@@ -1,6 +1,6 @@
 # Brick'kitchen — 3B Brick Tasarım ve Baskı Atölyesi
 
-Fotoğraftan, şeffaf PNG görsellerden veya Türkçe/İngilizce metin tariflerinden 3B yazıcıda basılabilir, ekonomik filamentli LEGO/brick figür ve 2B mozaik tasarımları üreten; katmanlı montaj kılavuzu, canlı voksel editörü, parçalı/monolitik STL üreticisi ve 3B yazıcı tabla önizleyicisi içeren web uygulaması.
+Fotoğraftan, şeffaf PNG görsellerden veya Türkçe/İngilizce metin tariflerinden 3B yazıcıda basılabilir, ekonomik filamentli 3B brick figür ve 2B mozaik tasarımları üreten; katmanlı montaj kılavuzu, canlı voksel editörü ve tümleşik STL + 3B yazıcı tabla önizleyicisi içeren uygulama.
 
 ## Özellikler
 
@@ -10,10 +10,11 @@ Fotoğraftan, şeffaf PNG görsellerden veya Türkçe/İngilizce metin tarifleri
   - 14 hazır 3B örnek model, 3B ↔ 2B anlık geçiş, ekonomik iç boşaltma kabuğu ve desteksiz 45° yandan geçmeli kırlangıç kilitleri.
 - **Montaj Kılavuzu:** Adım adım tuğla/katman animasyonu, 2B üstten yerleşim planı, parça kutusu ve yazdırılabilir HTML/PDF kitapçık dışa aktarımı.
 - **Katman Editörü:** 40 renkli PLA filament paleti, fırça/silgi/doldur/damlalık araçları, X ekseni simetri, geri/ileri alma (Ctrl+Z / Ctrl+Y).
-- **Baskı & STL:**
-  - **Mod A (Parçalı LEGO Brick):** Renk bazlı baskı tablaları, 8 mm / 6 mm ölçek, geçme toleransı, tabla parça aralığı, yandan kilit geometrisi, toplu ZIP paketi (STL + CSV BOM + Montaj Kitapçığı).
+- **Baskı & STL (Tümleşik Yazıcı Önizleme):**
+  - **Mod A (Parçalı 3B Brick):** Renk bazlı baskı tablaları, 5–10 mm ölçek, Ekonomik/Standart profil, geçme toleransı, tabla parça aralığı, toplu ZIP paketi (STL + CSV BOM + Montaj Kitapçığı).
   - **Mod B (Monolitik STL):** Tek parça kabuk STL, sarkma (overhang) analizi ve kırılabilir konik otomatik destek direkleri.
-- **Yazıcı Önizleme:** `Baskı & STL` sekmesindeki tüm ayarlarla canlı iki yönlü eşlenen 3B yazıcı tablası önizlemesi, renk tablası seçici, Mod B destek direği görselleştirmesi, sığma kontrolü, gramaj/maliyet hesabı ve harici `.STL` analizi.
+  - **Mod C (2B Mozaik):** Tek katmanlı renk ayrımlı ve 45° yandan geçmeli kilitli 2B mozaik tablaları.
+  - Aynı ekranda canlı 3B yazıcı tablası önizlemesi, X/Y/Z doluluk analizi, PLA maliyet hesabı ve harici `.STL` analizi.
 
 ## Kurulum ve Çalıştırma
 
@@ -56,11 +57,12 @@ Uygulama Node.js veya kurulum gerektirmeden doğrudan çalışabilen tek dosyal�
 
 ```bash
 pnpm electron:start   # Yerel Electron masaüstü penceresini hemen başlatır
-pnpm pack:linux       # release/Brick-kitchen-1.0.0-linux-x64.AppImage üretir
+pnpm pack:linux       # Linux AppImage + FUSE gerektirmeyen taşınabilir .tar.gz üretir
 pnpm pack:win         # release/Brick-kitchen-1.0.0-windows-portable-x64.exe üretir
-pnpm pack:all         # Hem Linux AppImage hem Windows taşınabilir .exe üretir
+pnpm pack:all         # Hem Linux (AppImage + tar.gz) hem Windows taşınabilir .exe üretir
 ```
 
+- **Linux FUSE Notu (Ubuntu 24.04/26.04):** Sisteminizde `libfuse2` kurulu değilse AppImage dosyasını `APPIMAGE_EXTRACT_AND_RUN=1 ./release/Brick-kitchen-1.0.0-linux-x86_64.AppImage` komutuyla çalıştırabilir veya hiç FUSE gerektirmeyen `release/Brick-kitchen-1.0.0-linux-x64.tar.gz` arşivini açıp `./brick-kitchen` dosyasını doğrudan başlatabilirsiniz.
 - **Çevrimdışı Kullanım:** Yerel 3B/2B motorlar, tüm hazır modeller, katman editörü, montaj kılavuzu ve STL dışa aktarım internet ve API anahtarı olmadan doğrudan çalışır.
 - **İsteğe Bağlı AI Anahtarı:** Taşınabilir uygulamanın yanına (`.AppImage` veya `.exe` ile aynı klasöre) veya uygulamadaki **Dosya → API Anahtarı (.env) Klasörünü Aç** menüsündeki klasöre `GEMINI_API_KEY=...` içeren bir `.env` dosyası bırakabilirsiniz.
 

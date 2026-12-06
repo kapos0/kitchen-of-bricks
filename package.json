@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Brick'kitchen — 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi",
   "author": "Brick'kitchen",
+  "desktopName": "brick-kitchen.desktop",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -11,10 +12,10 @@
     "start": "NODE_ENV=production node server.ts",
     "build": "vite build",
     "build:electron": "node scripts/build-electron.mjs",
-    "electron:start": "pnpm build && pnpm build:electron && electron .",
-    "pack:linux": "pnpm build && pnpm build:electron && electron-builder --linux AppImage --x64",
+    "electron:start": "pnpm build && pnpm build:electron && env -u ELECTRON_RUN_AS_NODE electron .",
+    "pack:linux": "pnpm build && pnpm build:electron && electron-builder --linux AppImage tar.gz --x64",
     "pack:win": "pnpm build && pnpm build:electron && electron-builder --win portable --x64",
-    "pack:all": "pnpm build && pnpm build:electron && electron-builder --linux AppImage --win portable --x64",
+    "pack:all": "pnpm build && pnpm build:electron && electron-builder --linux AppImage tar.gz --win portable --x64",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/engine/__tests__/engine.test.ts",
     "check": "pnpm lint && pnpm test && pnpm build && pnpm build:electron"

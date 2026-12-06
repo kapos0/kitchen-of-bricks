@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { getPalettePromptSummary } from './src/engine/palette.ts';
+import { getPalettePromptSummary, isValidColorId } from './src/engine/palette.ts';
 import { SCALE_SPECS, STYLE_SPECS } from './src/engine/types.ts';
 import type { DesignStyle, ScalePreset } from './src/engine/types.ts';
 
@@ -259,7 +259,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
       prompt = '',
       imageBase64,
       imageMimeType = 'image/png',
-      style = 'brickheadz',
+      style = 'blockfig',
       scale = 'balanced',
       targetStuds,
       maxColors = 6,
@@ -310,10 +310,13 @@ app.post('/api/generate-brick-model', async (req, res) => {
       typeof scale === 'string' && Object.prototype.hasOwnProperty.call(SCALE_SPECS, scale)
         ? (scale as ScalePreset)
         : 'balanced';
-    const safeStyle: DesignStyle =
-      typeof style === 'string' && Object.prototype.hasOwnProperty.call(STYLE_SPECS, style)
-        ? (style as DesignStyle)
-        : 'brickheadz';
+    const normalizeStyle = (rawStyle: unknown): DesignStyle => {
+      if (typeof rawStyle === 'string' && Object.prototype.hasOwnProperty.call(STYLE_SPECS, rawStyle)) {
+        return rawStyle as DesignStyle;
+      }
+      return 'blockfig';
+    };
+    const safeStyle: DesignStyle = normalizeStyle(style);
     const scaleSpec = SCALE_SPECS[safeScale];
     const styleSpec = STYLE_SPECS[safeStyle];
     const clampedMaxColors = Math.max(4, Math.min(12, Math.round(Number(maxColors) || 6)));
@@ -324,34 +327,32 @@ app.post('/api/generate-brick-model', async (req, res) => {
     const minStuds = Math.max(6, resolvedTargetStuds - 4);
 
     const styleGuidance: Record<DesignStyle, string> = {
-      brickheadz:
-        'BrickHeadz oranları: Büyük ikonik kare/köşeleri pahlı baş (toplam yüksekliğin ~%45-55i), kompakt gövde, belirgin aksesuar/saç/şapka katmanları ve parlak ifadeli gözler.',
-      minecraft:
-        'Minecraft Voxel estetiği: Keskin kübik anatomi, temiz blok geçişleri, belirgin kollar/bacaklar ve ikonik piksel yüz detayları.',
+      blockfig:
+        'Küp Figür oranları: Büyük ikonik kare/köşeleri pahlı baş (toplam yüksekliğin ~%45-55i), kompakt gövde, belirgin aksesuar/saç/şapka katmanları ve canlı ifadeli gözler.',
+      voxel:
+        'Küp Voxel estetiği: Keskin kübik anatomi, temiz blok geçişleri, belirgin kollar/bacaklar ve keskin piksel yüzey detayları.',
       chibi:
-        'Sevimli Chibi oranları: Yuvarlatılmış/köşeleri oyulmuş (carve) büyük kafa, tombul gövde, sevimli küçük patiler/eller ve öne çıkan yanak/burun hacmi.',
+        'Sevimli Chibi oranları: Köşeleri "carve" ile yumuşatılmış büyük kafa, tombul gövde, sevimli küçük patiler/eller ve öne çıkan yanak/burun hacmi.',
       mini:
         'Sade Mini Figür: Az parçalı ama ilk bakışta tanınan net silüet, temiz renk blokları ve sağlam masaüstü dengesi.',
     };
 
     const centerX = Math.floor(resolvedTargetStuds / 2);
 
-    const systemInstruction = `Sen ödüllü bir LEGO / Brick 3B heykel ve karakter tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften ilk bakışta tanınan, estetik, 360° derinliğe sahip, 3B yazıcıda ekonomik basılabilen ve montajı sağlam bir 3B brick figür tarifi üretmektir.
+    const systemInstruction = `Sen ödüllü bir 3B modüler blok / voksel heykel tasarımcısısın. Görevin, verilen görselden ve/veya Türkçe tariften ilk bakışta tanınan, orantılı, 360° gerçek hacme sahip, 3B yazıcıda ekonomik basılabilen ve montajı sağlam bir 3B blok model tarifi üretmektir.
 
-KRİTİK 3B HEYKEL TASARIM KURALLARI:
-1. GERÇEK 3B HACİM VE SİLÜET: Asla düz duvar veya yassı kabartma yapma. Figür önden (+Z), yandan (±X), arkadan (-Z) ve 3/4 açıdan heykelsi derinliğe sahip olmalı (Z derinliği genelde X genişliğinin %60-%100'ü). Kaba tek bir kutu yerine katmanlı hacimler kur; baş, omuz veya gövde köşelerini yumuşatmak için "carve" (oyma/pah) işlemlerini bilinçli kullan.
-2. SİMETRİ VE ANATOMİK KATMANLAMA: Figürü X=${centerX} ekseni etrafında dengeli kur (asimetrik aksesuar/kuyruk hariç):
-   - Taban & Ayaklar (y0=0): Geniş ve dengeli basan ayaklar veya sergileme kaidesi.
-   - Bacaklar & Alt Gövde: Gövdeye kesintisiz bağlı.
-   - Gövde + Ön Göğüs/Karın Yaması (+Z) + Yan Kollar/Kanatlar (±X) + Arka Kuyruk/Pelerin/Çanta (-Z).
-   - Belirgin 3B Kafa + Öne 1-2 stud çıkıntılı burun/gaga/ağızlık (+Z) + Üst kulaklar/saç/şapka/taç/antenler.
-3. FİZİKSEL SAĞLAMLIK: Her parça mutlaka y0=0 tabanına bağlı ana gövdeye doğrudan temas etmeli (havada kopuk blok bırakma).
-4. ÖLÇEK BÜTÇESİ: Toplam boyutlar ${minStuds} ile ${resolvedTargetStuds} stud arasında olsun (X genişlik, Y yükseklik, Z derinlik).
+KRİTİK 3B TASARIM VE GEOMETRİ KURALLARI:
+1. KONUYA ÖZGÜ GERÇEK FORM: Her şeyi insansı figüre zorlama!
+   - Karakter/hayvan/yaratık istenirse (örn. zombi, penguen, kedi, robot): dengeli ayaklar/taban (y0=0), gövde, belirgin kol/kanat/kuyruk, orantılı 3B kafa ve öne (+Z) çıkıntılı yüz/burun/gaga katmanları kur.
+   - Nesne/mimari/araç istenirse (örn. kalpli kupa, ev, araba, kılıç, roket, kale): o nesnenin gerçek 3B formunu yap! Örneğin kupa için "carve" ile içi oyulmuş hazne, +X yanında C-şekilli kulp ve +Z ön yüzünde net piksel motif/kalp oluştur.
+2. GERÇEK 3B HACİM VE DENGELİ KOORDİNATLAR: Asla yassı duvar/kabartma yapma (Z derinliği en az genişliğin %55-100'ü). Tüm koordinatlar 0 ile ${resolvedTargetStuds - 1} arasında tamsayı olsun; x0<=x1, y0<=y1, z0<=z1 sağlansın ve model mutlaka y0=0 zeminine geniş ve sağlam bassın.
+3. SİMETRİ VE SAĞLAM BAĞLANTI: Figürü X=${centerX} ekseni etrafında simetrik kur (kulp, kılıç, kuyruk gibi kasıtlı asimetrik detaylar hariç). Her "add" parçası ana gövdeye doğrudan temas etsin veya en az 1 stud üst üste binsin; havada kopuk blok bırakma.
+4. ÖLÇEK BÜTÇESİ: Ana boyutlar ${minStuds}–${resolvedTargetStuds} stud aralığında kalsın.
 5. STİL KİMLİĞİ (${styleSpec.label}): ${styleGuidance[safeStyle]}
-6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} uyumlu, yüksek kontrastlı ana renk seç (gövde + ikincil karın/kıyafet + parlak vurgu + göz/detay için siyah/beyaz). Sadece şu geçerli colorId değerlerini kullan:
+6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} net, yüksek kontrastlı renk seç (ana gövde + ikincil detay + vurgu + göz/kontrast). Sadece şu geçerli colorId değerlerini kullan:
 ${getPalettePromptSummary()}
-7. YÖN VE YÜZ İFADESİ: Ön yüz DAİMA büyük Z (+Z) tarafına baksın. Gözler (siyah + isteğe bağlı beyaz parıltı), burun, gaga, düğme ve amblemleri tam olarak ön yüzeydeki (+Z) dolu blok koordinatlarına yerleştir ki yüz ifadesi keskin ve canlı görünsün.
-8. PARÇA ZENGİNLİĞİ: 14 ile 32 arasında anlamlı 3B yapı parçası (parts) ve 4 ile 12 arasında yüksek kontrastlı yüzey detayı (details) üret.`;
+7. ÖN YÜZ (+Z) VE GÖRÜNÜR DETAYLAR: Ön yüz DAİMA en büyük Z (+Z) tarafına baksın. "details" dizisindeki her göz, ağız, yanak, düğme, kalp veya amblem mutlaka bir "add" parçasının EN DIŞTAKİ görünür +Z yüzey koordinatında (z = parçanın z1 değeri) olsun — asla gövde içine gömme veya boşluğa koyma!
+8. PARÇA KALİTESİ VE BAŞLIK: 14–34 arası anlamlı yapı parçası (parts) ve 6–20 arası net yüzey detayı (details) üret. "title" alanı yalnızca bu yeni isteği yansıtan kısa, temiz Türkçe bir başlık olsun.`;
 
     const userText = [
       trimmedPrompt
@@ -557,21 +558,33 @@ ${getPalettePromptSummary()}
       return Number.isFinite(n) ? Math.round(n) : null;
     };
 
+    const clampCoord = (n: number): number => Math.max(0, Math.min(28, n));
+    const sanitizeColor = (raw: unknown): string => {
+      const c = typeof raw === 'string' ? raw.trim() : '';
+      return isValidColorId(c) ? c : 'light_gray';
+    };
+
     const sanitizedParts = Array.isArray(parsed.parts)
       ? parsed.parts
           .slice(0, 120)
           .map((rawPart) => {
             if (!rawPart || typeof rawPart !== 'object') return null;
             const p = rawPart as Record<string, unknown>;
-            const x0 = toFiniteInt(p.x0);
-            const x1 = toFiniteInt(p.x1);
-            const y0 = toFiniteInt(p.y0);
-            const y1 = toFiniteInt(p.y1);
-            const z0 = toFiniteInt(p.z0);
-            const z1 = toFiniteInt(p.z1);
-            if (x0 === null || x1 === null || y0 === null || y1 === null || z0 === null || z1 === null) {
+            const rx0 = toFiniteInt(p.x0);
+            const rx1 = toFiniteInt(p.x1);
+            const ry0 = toFiniteInt(p.y0);
+            const ry1 = toFiniteInt(p.y1);
+            const rz0 = toFiniteInt(p.z0);
+            const rz1 = toFiniteInt(p.z1);
+            if (rx0 === null || rx1 === null || ry0 === null || ry1 === null || rz0 === null || rz1 === null) {
               return null;
             }
+            const x0 = clampCoord(Math.min(rx0, rx1));
+            const x1 = clampCoord(Math.max(rx0, rx1));
+            const y0 = clampCoord(Math.min(ry0, ry1));
+            const y1 = clampCoord(Math.max(ry0, ry1));
+            const z0 = clampCoord(Math.min(rz0, rz1));
+            const z1 = clampCoord(Math.max(rz0, rz1));
             return {
               name: typeof p.name === 'string' ? p.name.trim().slice(0, 80) : undefined,
               x0,
@@ -580,14 +593,14 @@ ${getPalettePromptSummary()}
               y1,
               z0,
               z1,
-              colorId: typeof p.colorId === 'string' ? p.colorId.trim() : 'light_gray',
+              colorId: sanitizeColor(p.colorId),
               operation: p.operation === 'carve' ? ('carve' as const) : ('add' as const),
             };
           })
           .filter((p): p is NonNullable<typeof p> => p !== null)
       : [];
 
-    if (sanitizedParts.length === 0) {
+    if (!sanitizedParts.some((p) => p.operation === 'add')) {
       res.status(502).json({
         error: 'Üretilen 3B modelde geçerli yapı parçaları bulunamadı. Lütfen tarifi biraz daha detaylandırın.',
       });
@@ -606,10 +619,10 @@ ${getPalettePromptSummary()}
             if (x === null || y === null || z === null) return null;
             return {
               name: typeof d.name === 'string' ? d.name.trim().slice(0, 80) : undefined,
-              x,
-              y,
-              z,
-              colorId: typeof d.colorId === 'string' ? d.colorId.trim() : 'black',
+              x: clampCoord(x),
+              y: clampCoord(y),
+              z: clampCoord(z),
+              colorId: sanitizeColor(d.colorId),
             };
           })
           .filter((d): d is NonNullable<typeof d> => d !== null)

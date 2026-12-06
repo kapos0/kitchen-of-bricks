@@ -22,11 +22,15 @@ files:
 
 linux:
   executableName: brick-kitchen
+  syncDesktopName: true
   icon: electron/icons/icon.png
   category: Graphics
   synopsis: 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi
   target:
     - target: AppImage
+      arch:
+        - x64
+    - target: tar.gz
       arch:
         - x64
   artifactName: Brick-kitchen-${version}-linux-${arch}.${ext}

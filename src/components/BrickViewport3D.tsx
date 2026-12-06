@@ -985,7 +985,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       const showingFlatPlate =
         !showExternalStl &&
         printerViewMode === 'print-layout' &&
-        exportMode === 'modular' &&
+        (exportMode === 'modular' || exportMode === 'mosaic2d') &&
         plateLayout !== null;
       const showingMonolithic =
         !showExternalStl && printerViewMode === 'print-layout' && exportMode === 'monolithic';

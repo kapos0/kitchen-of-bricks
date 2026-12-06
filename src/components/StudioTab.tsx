@@ -31,7 +31,8 @@ interface StudioTabProps {
   promptText: string;
   onPromptTextChange: (val: string) => void;
   uploadedImage: string | null;
-  onUploadedImageChange: (dataUrl: string | null) => void;
+  uploadedImageName?: string | null;
+  onUploadedImageChange: (dataUrl: string | null, fileName?: string | null) => void;
   style: DesignStyle;
   onStyleChange: (style: DesignStyle) => void;
   scale: ScalePreset;
@@ -52,7 +53,7 @@ interface StudioTabProps {
   infoMessage?: string | null;
   onClearError: () => void;
   onGenerateAi: (variation?: boolean) => void;
-  onGenerateLocal3D: () => void;
+  onGenerateLocal3D: (preferImage?: boolean) => void;
   onCancelGenerate?: () => void;
   onConvertLocalImage: () => void;
   onSwitchDimension: (target: '3d' | '2d') => void;
@@ -74,6 +75,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   promptText,
   onPromptTextChange,
   uploadedImage,
+  uploadedImageName = null,
   onUploadedImageChange,
   style,
   onStyleChange,
@@ -103,6 +105,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
+  const [aiStylePickerOpen, setAiStylePickerOpen] = useState(false);
   const [isPresetsOpen, setIsPresetsOpen] = useState(false);
   const [presetCategory, setPresetCategory] = useState<string>('Tümü');
   const [visibleMaxLayer, setVisibleMaxLayer] = useState<number>(model.stats.layerCount - 1);
@@ -129,6 +132,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       setElapsedSec(0);
       return;
     }
+    setAiStylePickerOpen(false);
     const start = Date.now();
     const timer = window.setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - start) / 1000));
@@ -169,7 +173,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           const natH = img.naturalHeight || img.height || 1;
           const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 800_000;
           if (!needsResize) {
-            onUploadedImageChange(rawDataUrl);
+            onUploadedImageChange(rawDataUrl, file.name);
             onClearError();
             return;
           }
@@ -179,7 +183,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           canvas.height = Math.max(16, Math.round(natH * ratio));
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            onUploadedImageChange(rawDataUrl);
+            onUploadedImageChange(rawDataUrl, file.name);
             onClearError();
             return;
           }
@@ -198,10 +202,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           const optimized = hasAlpha
             ? canvas.toDataURL('image/png')
             : canvas.toDataURL('image/jpeg', 0.88);
-          onUploadedImageChange(optimized);
+          onUploadedImageChange(optimized, file.name);
           onClearError();
         } catch {
-          onUploadedImageChange(rawDataUrl);
+          onUploadedImageChange(rawDataUrl, file.name);
           onClearError();
         }
       };
@@ -320,7 +324,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-[#1E2022] truncate">
-                      Referans görsel hazır
+                      {uploadedImageName ? `${uploadedImageName}` : 'Referans görsel hazır'}
                     </p>
                     <div className="flex items-center gap-2 mt-1.5">
                       <button
@@ -335,7 +339,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       <button
                         type="button"
                         disabled={isGenerating}
-                        onClick={() => onUploadedImageChange(null)}
+                        onClick={() => onUploadedImageChange(null, null)}
                         aria-label="Görseli kaldır"
                         className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#5C6166] hover:text-[#D9381E] disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap cursor-pointer"
                       >
@@ -349,7 +353,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   <button
                     type="button"
                     disabled={isGenerating}
-                    onClick={onGenerateLocal3D}
+                    onClick={() => onGenerateLocal3D(true)}
                     data-testid="studio-image-local-3d-btn"
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
@@ -378,34 +382,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           </section>
 
           <hr className="border-[#ECECE7]" />
-
-          {/* Design Style */}
-          <section className="space-y-2">
-            <span className="block font-display text-sm font-semibold text-[#1E2022]">
-              Tasarım Stili
-            </span>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(Object.keys(STYLE_SPECS) as DesignStyle[]).map((key) => {
-                const active = style === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    disabled={isGenerating}
-                    onClick={() => onStyleChange(key)}
-                    aria-pressed={active}
-                    className={`px-2.5 py-2 text-left rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
-                      active
-                        ? 'border-[#1E2022] bg-[#1E2022] text-white'
-                        : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
-                    }`}
-                  >
-                    <span className="block truncate">{STYLE_SPECS[key].label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
 
           {/* Scale Presets + Fine Model Stud Resolution Control */}
           <section className="space-y-2.5">
@@ -542,7 +518,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  Standart LEGO
+                  Standart Profil
                 </button>
               </div>
             </div>
@@ -630,21 +606,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                         htmlFor="sidelocks-toggle"
                         className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
                       >
-                        {model.stats.layerCount === 1
-                          ? 'Yandan Geçmeli Kilit (2B Parça Birleştirici)'
-                          : 'Yandan Geçmeli Kilit (Çıkıntı Tutucu)'}
+                        Yandan Geçmeli Kilit (2B Parça Birleştirici)
                       </label>
                       <p
                         className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
                         data-testid="studio-sidelocks-summary"
                       >
                         {sideLocksEnabled
-                          ? model.stats.layerCount === 1
-                            ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
-                            : `${model.stats.sideLockPairCount} kırlangıç geçme · ${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi`
-                          : model.stats.layerCount === 1
-                            ? 'Kapalı · 2B renk parçaları birbirine kilitlenmez'
-                            : 'Kapalı · Çıkıntı parçalarında yan geçme üretilmez'}
+                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
+                          : 'Kapalı · 2B renk parçaları birbirine kilitlenmez'}
                       </p>
                     </div>
                     <button
@@ -707,12 +677,74 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             </div>
           )}
 
-          {/* Primary AI + Local 3D Action Buttons */}
+          {/* Primary AI + Compact On-Demand Style Selector + Local 3D Action Buttons */}
           <section className="space-y-2">
+            {aiStylePickerOpen && !isGenerating && (
+              <div
+                className="rounded-xl border border-[#D9381E]/35 bg-[#FFF9F7] p-3 space-y-2.5"
+                data-testid="ai-style-popover"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1E2022]">
+                    AI Tasarım Stili Seç
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAiStylePickerOpen(false)}
+                    aria-label="Stil seçiciyi kapat"
+                    className="p-0.5 text-[#5C6166] hover:text-[#1E2022] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(Object.keys(STYLE_SPECS) as DesignStyle[]).map((key) => {
+                    const active = style === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => onStyleChange(key)}
+                        aria-pressed={active}
+                        className={`px-2.5 py-1.5 text-left rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#1E2022] bg-[#1E2022] text-white'
+                            : 'border-[#E4E4DF] bg-white text-[#1E2022] hover:border-[#BCBCB4]'
+                        }`}
+                      >
+                        <span className="block truncate">{STYLE_SPECS[key].label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-[#5C6166] leading-snug">
+                  {STYLE_SPECS[style].hint}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiStylePickerOpen(false);
+                    onGenerateAi(false);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {STYLE_SPECS[style].label} Stiliyle Üret
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => onGenerateAi(false)}
+              onClick={() => {
+                if (!aiStylePickerOpen) {
+                  setAiStylePickerOpen(true);
+                } else {
+                  setAiStylePickerOpen(false);
+                  onGenerateAi(false);
+                }
+              }}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
             >
               {isGenerating ? (
@@ -723,7 +755,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  AI ile 3B Model Üret
+                  <span>AI ile 3B Model Üret</span>
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-medium">
+                    {STYLE_SPECS[style].label}
+                  </span>
                 </>
               )}
             </button>
@@ -738,7 +773,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <button
                 type="button"
                 disabled={isGenerating}
-                onClick={onGenerateLocal3D}
+                onClick={() => onGenerateLocal3D(false)}
                 data-testid="studio-local-3d-btn"
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -1037,7 +1072,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
         <ImageCropModal
           imageDataUrl={uploadedImage}
           onApply={(cropped) => {
-            onUploadedImageChange(cropped);
+            onUploadedImageChange(cropped, uploadedImageName);
             setCropOpen(false);
           }}
           onClose={() => setCropOpen(false)}

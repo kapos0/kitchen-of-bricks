@@ -61,7 +61,7 @@ test('rasterizeRecipe supports add/carve operations and grounds model to y=0', (
   const recipe: ModelRecipe = {
     title: 'Test Küp',
     description: 'Test',
-    style: 'minecraft',
+    style: 'voxel',
     scale: 'compact',
     parts: [
       { x0: 5, x1: 8, y0: 4, y1: 7, z0: 3, z1: 6, colorId: 'blue', operation: 'add' },
@@ -556,7 +556,7 @@ test('Mode B monolithic STL with ground-level supports parses cleanly with finit
   assert.ok(parsed.volumeCm3 > 0);
 });
 
-test('Hybrid cantilever + dovetail side-locks eliminate falling bricks on Minecraft Chicken Layer 5', () => {
+test('3D modular brick models omit dovetail side-locks while preserving vertically grounded layer ordering', () => {
   const chicken = PRESET_TEMPLATES[0];
   const withLocks = buildModelFromRecipe(chicken.recipe, {
     hollowEnabled: true,
@@ -565,47 +565,38 @@ test('Hybrid cantilever + dovetail side-locks eliminate falling bricks on Minecr
     toleranceMm: 0.15,
     maxColors: 6,
   });
-  const withoutLocks = buildModelFromRecipe(chicken.recipe, {
-    hollowEnabled: true,
-    sideLocksEnabled: false,
-    pitchMm: 8,
-    toleranceMm: 0.15,
-    maxColors: 6,
-  });
 
-  assert.equal(withLocks.sideLocksEnabled, true);
-  assert.equal(withoutLocks.sideLocksEnabled, false);
-  assert.equal(withoutLocks.stats.sideLockPairCount, 0);
-  assert.ok(withLocks.stats.sideLockPairCount >= 8, 'Expected reciprocal dovetail side-locks on overhanging chicken layers');
+  assert.equal(withLocks.stats.needsSideLocks, false, '3D models must not require dovetail side-locks');
+  assert.equal(withLocks.stats.sideLockPairCount, 0, '3D models must attach zero dovetail side-locks');
+  for (const b of withLocks.bricks) {
+    assert.equal(b.sideLocks.length, 0);
+  }
 
-  // Layer 5 (index 4): every brick must either be vertically supported (cantilevered on legs) or side-locked!
+  // Layer 5 (index 4): vertically supported cantilever belly bricks must be ordered first
   const layer5 = withLocks.layers[4] ?? [];
   assert.ok(layer5.length >= 4);
-  for (const b of layer5) {
-    assert.ok(
-      b.hasVerticalSupport || b.assemblyRole === 'side-locked',
-      `Layer 5 brick #${b.indexInLayer} (${b.typeLabel}) must be anchored or side-locked, got ${b.assemblyRole}`,
-    );
-  }
-  // Anchored cantilever belly bricks must come FIRST in Layer 5 before side-locked outer rim bricks
-  const firstLockedIdx = layer5.findIndex((b) => b.assemblyRole === 'side-locked');
-  assert.ok(firstLockedIdx >= 2, 'Anchored leg-supported bricks must be placed before side-locked bricks');
-  for (let i = 0; i < firstLockedIdx; i++) {
-    assert.equal(layer5[i].hasVerticalSupport, true);
-  }
+  assert.equal(layer5[0].hasVerticalSupport, true);
 });
 
-test('Reciprocal dovetail side-locks match slot/tab pairs 1:1 and strictly order slots before tabs across all 14 presets', () => {
+test('2D projected mosaics attach 1:1 reciprocal dovetail side-locks strictly ordered slots before tabs across all 14 presets', () => {
   const OPPOSITE: Record<string, string> = { 'x-': 'x+', 'x+': 'x-', 'z-': 'z+', 'z+': 'z-' };
 
   for (const preset of PRESET_TEMPLATES) {
-    const model = buildModelFromRecipe(preset.recipe, {
-      hollowEnabled: true,
-      sideLocksEnabled: true,
-      pitchMm: 8,
-      toleranceMm: 0.15,
-      maxColors: 6,
-    });
+    const raw3d = rasterizeRecipe(preset.recipe, 6);
+    const mosaic2d = project3DGridTo2DMosaicGrid(raw3d, 6);
+    const model = buildModelFromGrid(
+      mosaic2d,
+      { title: `${preset.name} (2B)`, description: '2B test' },
+      {
+        hollowEnabled: false,
+        sideLocksEnabled: true,
+        pitchMm: 8,
+        toleranceMm: 0.15,
+      },
+    );
+
+    assert.equal(model.stats.layerCount, 1);
+    assert.equal(model.stats.needsSideLocks, model.bricks.length > 1);
 
     const byId = new Map(model.bricks.map((b) => [b.id, b]));
     let totalSlots = 0;
@@ -615,7 +606,7 @@ test('Reciprocal dovetail side-locks match slot/tab pairs 1:1 and strictly order
       for (const lock of brick.sideLocks) {
         const partner = byId.get(lock.partnerBrickId);
         assert.ok(partner, `${preset.name}: missing sideLock partner ${lock.partnerBrickId}`);
-        assert.equal(partner.y, brick.y, `${preset.name}: sideLock partner must be on the same layer`);
+        assert.equal(partner.y, 0);
 
         const expectedKind = lock.kind === 'slot' ? 'tab' : 'slot';
         const expectedDir = OPPOSITE[lock.dir];
@@ -631,7 +622,7 @@ test('Reciprocal dovetail side-locks match slot/tab pairs 1:1 and strictly order
           totalSlots++;
           assert.ok(
             brick.indexInLayer < partner.indexInLayer,
-            `${preset.name} L${brick.y + 1}: anchor slot brick #${brick.indexInLayer} must precede tab brick #${partner.indexInLayer}`,
+            `${preset.name} 2B: anchor slot brick #${brick.indexInLayer} must precede tab brick #${partner.indexInLayer}`,
           );
         } else {
           totalTabs++;
@@ -644,22 +635,28 @@ test('Reciprocal dovetail side-locks match slot/tab pairs 1:1 and strictly order
   }
 });
 
-test('Mode A dovetail STL adds printable lock geometry and reconciles signed-tetrahedron mesh volume within 3%', () => {
-  const chicken = PRESET_TEMPLATES[0];
-  const withLocks = buildModelFromRecipe(chicken.recipe, {
-    hollowEnabled: true,
-    sideLocksEnabled: true,
-    pitchMm: 8,
-    toleranceMm: 0.15,
-    maxColors: 6,
-  });
-  const withoutLocks = buildModelFromRecipe(chicken.recipe, {
-    hollowEnabled: true,
-    sideLocksEnabled: false,
-    pitchMm: 8,
-    toleranceMm: 0.15,
-    maxColors: 6,
-  });
+test('2D dovetail STL adds printable lock geometry and reconciles signed-tetrahedron mesh volume within 3%', () => {
+  const mosaicGrid = project3DGridTo2DMosaicGrid(rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 6), 6);
+  const withLocks = buildModelFromGrid(
+    mosaicGrid,
+    { title: '2B Kilit Testi', description: '2B' },
+    {
+      hollowEnabled: false,
+      sideLocksEnabled: true,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+    },
+  );
+  const withoutLocks = buildModelFromGrid(
+    mosaicGrid,
+    { title: '2B Kilitsiz Testi', description: '2B' },
+    {
+      hollowEnabled: false,
+      sideLocksEnabled: false,
+      pitchMm: 8,
+      toleranceMm: 0.15,
+    },
+  );
 
   const platesWith = generateColorPlateStls(withLocks, { pitchMm: 8, toleranceMm: 0.15 });
   const platesWithout = generateColorPlateStls(withoutLocks, { pitchMm: 8, toleranceMm: 0.15 });
@@ -668,7 +665,7 @@ test('Mode A dovetail STL adds printable lock geometry and reconciles signed-tet
   const trisWithout = platesWithout.reduce((s, p) => s + p.triangleCount, 0);
   assert.ok(
     trisWith > trisWithout,
-    `Expected dovetail STL (${trisWith} tris) to have more triangles than plain STL (${trisWithout} tris)`,
+    `Expected 2D dovetail STL (${trisWith} tris) to have more triangles than plain STL (${trisWithout} tris)`,
   );
 
   for (const plate of platesWith) {
@@ -677,7 +674,7 @@ test('Mode A dovetail STL adds printable lock geometry and reconciles signed-tet
     const relDiff = Math.abs(parsed.volumeCm3 - plate.estimatedVolumeCm3) / plate.estimatedVolumeCm3;
     assert.ok(
       relDiff < 0.03,
-      `Locked plate ${plate.colorName}: analytical ${plate.estimatedVolumeCm3}cm3 vs STL ${parsed.volumeCm3}cm3 (diff ${(relDiff * 100).toFixed(2)}%)`,
+      `Locked 2D plate ${plate.colorName}: analytical ${plate.estimatedVolumeCm3}cm3 vs STL ${parsed.volumeCm3}cm3 (diff ${(relDiff * 100).toFixed(2)}%)`,
     );
   }
 });
@@ -686,7 +683,7 @@ test('rasterizeRecipe ignores malformed non-finite part and detail coordinates c
   const recipe: ModelRecipe = {
     title: 'Bozuk Tarif Testi',
     description: 'NaN koruma testi',
-    style: 'minecraft',
+    style: 'voxel',
     scale: 'compact',
     parts: [
       { x0: 0, x1: 2, y0: 0, y1: 1, z0: 0, z1: 2, colorId: 'red', operation: 'add' },
@@ -888,7 +885,7 @@ test('generateLocal3DModelFromPrompt creates valid grounded 3D models offline fo
   for (const tc of prompts) {
     const recipe = generateLocal3DModelFromPrompt({
       prompt: tc.prompt,
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'balanced',
       maxColors: 6,
     });
@@ -977,7 +974,7 @@ test('local 3D sculpture keeps thin held props (sword) thin while giving charact
   paint(4, 31, 29, 35, [30, 32, 35]);
   paint(6, 32, 27, 34, [160, 165, 170]);
 
-  const grid3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'minecraft', 'balanced', 7);
+  const grid3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'voxel', 'balanced', 7);
   const depthByXY = new Map<string, number>();
   for (const key of grid3d.voxels.keys()) {
     const [x, y] = parseVoxelKey(key);
@@ -1062,7 +1059,7 @@ test('computeColorPlateLayouts and computeMonolithicPrintMetrics stay synced wit
 test('local 3D prompt generator includes dedicated Minecraft Steve archetype', () => {
   const recipe = generateLocal3DModelFromPrompt({
     prompt: 'Minecraft Steve',
-    style: 'minecraft',
+    style: 'voxel',
     scale: 'balanced',
     maxColors: 6,
   });
@@ -1158,7 +1155,7 @@ test('resampleVoxelGrid cleanly scales 3D and 2D models to target stud resolutio
   assert.ok(Math.max(scaled2d.width, scaled2d.depth) >= 22 && Math.max(scaled2d.width, scaled2d.depth) <= 24);
 });
 
-test('needsSideLocks is false on self-supporting cubes and true (invariant to toggle) on overhangs and 2D mosaics', () => {
+test('needsSideLocks is strictly 2D-only: false on all 3D models and true (invariant to toggle) on multi-brick 2D mosaics', () => {
   // Grounded solid 6x6x6 cube has zero overhangs and needs zero side-locks
   const cubeVoxels = new Map<string, string>();
   for (let x = 0; x < 6; x++) {
@@ -1178,7 +1175,7 @@ test('needsSideLocks is false on self-supporting cubes and true (invariant to to
   assert.equal(cubeModel.stats.needsSideLocks, false);
   assert.equal(cubeModel.stats.sideLockPairCount, 0);
 
-  // Minecraft Chicken has beak/wings -> needsSideLocks must be true EVEN when sideLocksEnabled is false
+  // 3D modular models (even with overhangs like wings/beak) rely on vertical studs, NOT dovetail side-locks
   const chickenOn = buildModelFromRecipe(PRESET_TEMPLATES[0].recipe, {
     hollowEnabled: true,
     sideLocksEnabled: true,
@@ -1189,18 +1186,25 @@ test('needsSideLocks is false on self-supporting cubes and true (invariant to to
     sideLocksEnabled: false,
     maxColors: 6,
   });
-  assert.equal(chickenOn.stats.needsSideLocks, true);
-  assert.equal(chickenOff.stats.needsSideLocks, true);
-  assert.ok(chickenOn.stats.sideLockPairCount > 0);
+  assert.equal(chickenOn.stats.needsSideLocks, false);
+  assert.equal(chickenOff.stats.needsSideLocks, false);
+  assert.equal(chickenOn.stats.sideLockPairCount, 0);
   assert.equal(chickenOff.stats.sideLockPairCount, 0);
 
-  // Multi-brick 2D mosaic needs side-locks regardless of toggle
+  // Multi-brick 2D mosaic needs side-locks regardless of toggle, and attaches them only when enabled
   const mosaicGrid = project3DGridTo2DMosaicGrid(rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 6), 6);
+  const mosaicOn = buildModelFromGrid(
+    mosaicGrid,
+    { title: '2B Mozaik', description: 'Test' },
+    { hollowEnabled: true, sideLocksEnabled: true },
+  );
   const mosaicOff = buildModelFromGrid(
     mosaicGrid,
     { title: '2B Mozaik', description: 'Test' },
     { hollowEnabled: true, sideLocksEnabled: false },
   );
+  assert.equal(mosaicOn.stats.needsSideLocks, true);
+  assert.ok(mosaicOn.stats.sideLockPairCount > 0);
   assert.equal(mosaicOff.stats.needsSideLocks, true);
   assert.equal(mosaicOff.stats.sideLockPairCount, 0);
 });
@@ -1228,7 +1232,7 @@ test('localImageTo3d removes checkerboard backgrounds, prunes stray flecks, caps
       checkerData[o + 3] = 255;
     }
   }
-  const checker3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: checkerData }, 'minecraft', 'balanced', 6, 14);
+  const checker3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: checkerData }, 'voxel', 'balanced', 6, 14);
   const checkerColors = new Set(checker3d.voxels.values());
   assert.ok(checkerColors.has('red'), 'Subject color should survive checkerboard removal');
   assert.ok(!checkerColors.has('white') && !checkerColors.has('light_gray'), 'Checkerboard backdrop must be completely stripped');
@@ -1269,7 +1273,7 @@ test('localImageTo3d removes checkerboard backgrounds, prunes stray flecks, caps
       photoData[o + 3] = 255;
     }
   }
-  const photo3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: photoData }, 'brickheadz', 'detailed', 6, 16);
+  const photo3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data: photoData }, 'blockfig', 'detailed', 6, 16);
   assert.ok(photo3d.depth <= 4, `Full-frame photo must stay shallow bas-relief (depth <= 4), got ${photo3d.depth}`);
 
   // 4) 2D mosaic respects explicit targetMaxStuds
@@ -1296,7 +1300,7 @@ test('local3dGenerator uses Turkish word boundaries to avoid false substring mat
   // "metal kartal" must NOT falsely trigger red ("al") inside "kartal"
   const eagle = generateLocal3DModelFromPrompt({
     prompt: 'metal kartal',
-    style: 'brickheadz',
+    style: 'blockfig',
     scale: 'balanced',
     maxColors: 6,
   });
@@ -1365,7 +1369,7 @@ test('pixel-art character sprites preserve all 6 colors (including pastel pink c
   }
 
   // 1) 3D Eco sculpture at 17 studs must keep ALL 6 colors (including pink!) and accurate physical aspect ratio
-  const eco3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'brickheadz', 'balanced', 6, 17, 'eco');
+  const eco3d = convertImageDataTo3DSculptureGrid({ width: w, height: h, data }, 'blockfig', 'balanced', 6, 17, 'eco');
   const ecoModel = buildModelFromGrid(
     eco3d,
     { title: 'Penguen', description: 'Test' },
@@ -1409,6 +1413,83 @@ test('pixel-art character sprites preserve all 6 colors (including pastel pink c
   assert.equal(mosaic.width, 20);
   assert.equal(mosaic.depth, 22);
   assert.ok(new Set(mosaic.voxels.values()).has('pink'), '2D mosaic must preserve pink cheeks');
+});
+
+test('local3dGenerator builds dedicated grounded 3D models for kalpli kupa, zombi, hayalet, ördek, ayıcık, ev, and kılıç', () => {
+  // 1) "kalpli kupa" must build a hollow mug with handle + red heart (not a standalone flat heart!)
+  const mugRecipe = generateLocal3DModelFromPrompt({
+    prompt: 'kalpli kupa',
+    style: 'blockfig',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  assert.ok(
+    mugRecipe.title.toLocaleLowerCase('tr-TR').includes('kupa'),
+    `Expected "Kupa" in title for "kalpli kupa", got "${mugRecipe.title}"`,
+  );
+  assert.ok(mugRecipe.parts.some((p) => p.operation === 'carve'), 'Mug recipe must carve a hollow top cavity');
+  const mugModel = buildModelFromRecipe(mugRecipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+  assert.ok(mugModel.bom.some((b) => b.colorId === 'red'), 'Kalpli kupa must include red heart bricks');
+  assert.equal(mugModel.stats.sideLockPairCount, 0, '3D mug must not use 2D dovetail side-locks');
+
+  // 2) "zombi" must build the dedicated zombie archetype (green skin, teal shirt, indigo pants)
+  const zombieRecipe = generateLocal3DModelFromPrompt({
+    prompt: 'zombi',
+    style: 'voxel',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  assert.ok(
+    zombieRecipe.title.toLocaleLowerCase('tr-TR').includes('zombi'),
+    `Expected "Zombi" in title, got "${zombieRecipe.title}"`,
+  );
+  const zombieModel = buildModelFromRecipe(zombieRecipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+  const zombieColors = new Set(zombieModel.bom.map((b) => b.colorId));
+  assert.ok(zombieColors.has('green') || zombieColors.has('lime'), 'Zombie must have green skin');
+  assert.ok(zombieColors.has('teal'), 'Zombie must have teal shirt');
+
+  // 3) Remaining new archetypes all build valid grounded 3D models with zero LEGO terms
+  for (const prompt of ['hayalet', 'sarı ördek', 'sevimli ayıcık', 'kırmızı çatılı ev', 'elmas kılıç']) {
+    const recipe = generateLocal3DModelFromPrompt({ prompt, style: 'chibi', scale: 'balanced', maxColors: 6 });
+    const model = buildModelFromRecipe(recipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+    assert.ok(model.stats.brickCount >= 8, `Expected valid multi-brick model for "${prompt}"`);
+    assert.ok(model.finalGrid.height >= 3, `Expected 3D height >= 3 for "${prompt}"`);
+    assert.ok(!/lego|brickhead/i.test(recipe.title + ' ' + recipe.description), `Trademark term found in "${prompt}"`);
+  }
+
+  // 4) Switching models from Kalpli Kupa -> Zombi updates HTML booklet title/H1 cleanly with zero stale text or LEGO wording
+  const mugHtml = generatePrintableBookletHtml(mugModel);
+  const zombieHtml = generatePrintableBookletHtml(zombieModel);
+  assert.ok(mugHtml.includes(mugModel.title));
+  assert.ok(zombieHtml.includes(zombieModel.title));
+  assert.ok(!zombieHtml.includes(mugModel.title), 'Zombie HTML booklet must NEVER retain previous Kalpli Kupa title');
+  assert.ok(!/lego|brickhead/i.test(mugHtml + zombieHtml), 'HTML booklets must contain zero trademark terms');
+});
+
+test('2D mosaic export mode from 3D model produces single-layer STL plates with reciprocal 2D dovetails', () => {
+  const mugRecipe = generateLocal3DModelFromPrompt({
+    prompt: 'kalpli kupa',
+    style: 'blockfig',
+    scale: 'compact',
+    maxColors: 5,
+  });
+  const mug3d = buildModelFromRecipe(mugRecipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 5 });
+  const mosaicGrid = project3DGridTo2DMosaicGrid(mug3d.rawGrid, 5);
+  const mosaicModel = buildModelFromGrid(
+    mosaicGrid,
+    { title: `${mug3d.title} (2B Mozaik)`, description: mug3d.description },
+    { hollowEnabled: false, sideLocksEnabled: true, pitchMm: 8, toleranceMm: 0.15, printProfile: 'eco' },
+  );
+  assert.equal(mosaicModel.finalGrid.height, 1);
+  assert.equal(mosaicModel.stats.needsSideLocks, true);
+  assert.ok(mosaicModel.stats.sideLockPairCount > 0, '2D mosaic export should include dovetail side-locks');
+  const plates = generateColorPlateStls(mosaicModel, { pitchMm: 8, toleranceMm: 0.15, printProfile: 'eco' });
+  assert.ok(plates.length >= 2, '2D mosaic should export per-color STL plates');
+  for (const plate of plates) {
+    assert.ok(plate.buffer.byteLength > 84, `STL plate ${plate.colorName} should be non-empty`);
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}.stl`);
+    assert.ok(parsed.triangleCount > 0 && parsed.volumeCm3 > 0, `2D mosaic STL plate ${plate.colorName} must have valid manifold geometry`);
+  }
 });
 
 

@@ -20,7 +20,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'minecraft-tavuk',
       title: 'Minecraft Tavuğu',
       description: 'Klasik bloklu tavuk figürü: beyaz gövde, açılı kanatlar, sarı gaga ve kırmızı ibik.',
-      style: 'minecraft',
+      style: 'voxel',
       scale: 'balanced',
       parts: [
         { name: 'Sol ayak', x0: 2, x1: 3, y0: 0, y1: 0, z0: 4, z1: 6, colorId: 'yellow', operation: 'add' },
@@ -100,7 +100,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'minik-penguen',
       title: 'Minik Penguen',
       description: 'Antrasit sırtlı, kırmızı atkılı, kar beyazı göbekli ve turuncu gagalı kompakt kutup pengueni.',
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'compact',
       parts: [
         { name: 'Sol ayak', x0: 2, x1: 4, y0: 0, y1: 0, z0: 4, z1: 8, colorId: 'orange', operation: 'add' },
@@ -133,7 +133,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'masaustu-robot',
       title: 'Masaüstü Robotu',
       description: 'Retro-modern kobalt ve gümüş detaylı, turkuaz vizörlü ve kırmızı antenli masaüstü robotu.',
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'balanced',
       parts: [
         { name: 'Sol bot', x0: 2, x1: 4, y0: 0, y1: 1, z0: 3, z1: 7, colorId: 'anthracite', operation: 'add' },
@@ -204,7 +204,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'minecraft-creeper',
       title: 'Minecraft Creeper',
       description: 'Dört kısa ayaklı, iki tonlu yeşil gövdeli ve ikonik siyah piksel ifadeli Creeper figürü.',
-      style: 'minecraft',
+      style: 'voxel',
       scale: 'balanced',
       parts: [
         // 4 chunky feet
@@ -287,7 +287,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'sevimli-panda',
       title: 'Bambu Yiyen Panda',
       description: 'Siyah göz halkaları, yuvarlak kulakları ve elinde yeşil bambu dalıyla oturan sevimli panda.',
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'balanced',
       parts: [
         // Seated black legs
@@ -330,7 +330,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'minik-astronot',
       title: 'Minik Astronot',
       description: 'Altın aynalı kask vizörü, yaşam destek sırt çantası ve kontrol panelli minik astronot.',
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'balanced',
       parts: [
         // Space boots
@@ -493,7 +493,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       id: 'minik-baykus',
       title: 'Bilge Minik Baykuş',
       description: 'Kocaman sarı gözlü, kum kahvesi göbekli ve kulak püsküllü sevimli masaüstü baykuşu.',
-      style: 'brickheadz',
+      style: 'blockfig',
       scale: 'compact',
       parts: [
         // Orange talons

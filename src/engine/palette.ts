@@ -11,7 +11,7 @@ function def(id: string, name: string, hex: string): ColorDef {
 }
 
 /**
- * 40-color realistic PLA / LEGO filament palette with Turkish names.
+ * 40-color realistic PLA filament palette with Turkish names.
  */
 export const PLA_PALETTE: ColorDef[] = [
   def('white', 'Kar Beyazı', '#F4F4F0'),
