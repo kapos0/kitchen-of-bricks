@@ -2,14 +2,22 @@
   "name": "kitchen-of-bricks",
   "private": true,
   "version": "1.0.0",
+  "description": "Brick'kitchen — 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi",
+  "author": "Brick'kitchen",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "NODE_ENV=development tsx server.ts",
     "start": "NODE_ENV=production node server.ts",
     "build": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "electron:start": "pnpm build && pnpm build:electron && electron .",
+    "pack:linux": "pnpm build && pnpm build:electron && electron-builder --linux AppImage --x64",
+    "pack:win": "pnpm build && pnpm build:electron && electron-builder --win portable --x64",
+    "pack:all": "pnpm build && pnpm build:electron && electron-builder --linux AppImage --win portable --x64",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/engine/__tests__/engine.test.ts",
-    "check": "pnpm lint && pnpm test && pnpm build"
+    "check": "pnpm lint && pnpm test && pnpm build && pnpm build:electron"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -30,6 +38,9 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

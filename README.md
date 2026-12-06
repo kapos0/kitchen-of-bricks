@@ -43,12 +43,26 @@ pnpm dev
 
 Uygulama varsayılan olarak `http://localhost:3000` adresinde açılır.
 
-### 4. Üretim derlemesi ve başlatma (Ship)
+### 4. Üretim derlemesi ve başlatma (Web)
 
 ```bash
-pnpm check   # TypeScript tip kontrolü + birim testleri + üretim derlemesi
+pnpm check   # TypeScript tip kontrolü + birim testleri + web ve Electron derlemesi
 pnpm start   # NODE_ENV=production node server.ts
 ```
+
+### 5. Taşınabilir Masaüstü Uygulaması (Electron — Linux & Windows)
+
+Uygulama Node.js veya kurulum gerektirmeden doğrudan çalışabilen tek dosyalı taşınabilir masaüstü paketleri olarak derlenebilir:
+
+```bash
+pnpm electron:start   # Yerel Electron masaüstü penceresini hemen başlatır
+pnpm pack:linux       # release/Brick-kitchen-1.0.0-linux-x64.AppImage üretir
+pnpm pack:win         # release/Brick-kitchen-1.0.0-windows-portable-x64.exe üretir
+pnpm pack:all         # Hem Linux AppImage hem Windows taşınabilir .exe üretir
+```
+
+- **Çevrimdışı Kullanım:** Yerel 3B/2B motorlar, tüm hazır modeller, katman editörü, montaj kılavuzu ve STL dışa aktarım internet ve API anahtarı olmadan doğrudan çalışır.
+- **İsteğe Bağlı AI Anahtarı:** Taşınabilir uygulamanın yanına (`.AppImage` veya `.exe` ile aynı klasöre) veya uygulamadaki **Dosya → API Anahtarı (.env) Klasörünü Aç** menüsündeki klasöre `GEMINI_API_KEY=...` içeren bir `.env` dosyası bırakabilirsiniz.
 
 ## Sağlık ve API Uç Noktaları
 

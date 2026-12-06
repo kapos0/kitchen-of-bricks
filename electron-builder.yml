@@ -1,0 +1,43 @@
+appId: com.brickkitchen.app
+productName: Brick'kitchen
+copyright: Copyright © 2026 Brick'kitchen
+electronVersion: 45.6.1
+asar: true
+compression: normal
+npmRebuild: false
+nodeGypRebuild: false
+afterPack: scripts/after-pack.cjs
+
+directories:
+  output: release
+
+files:
+  - dist/**
+  - dist-electron/**
+  - electron/icons/icon.png
+  - package.json
+  - "!node_modules/**"
+  - "!**/*.map"
+  - "!.env*"
+
+linux:
+  executableName: brick-kitchen
+  icon: electron/icons/icon.png
+  category: Graphics
+  synopsis: 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: Brick-kitchen-${version}-linux-${arch}.${ext}
+
+win:
+  icon: electron/icons/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+  artifactName: Brick-kitchen-${version}-windows-portable-${arch}.${ext}
+
+portable:
+  requestExecutionLevel: user
