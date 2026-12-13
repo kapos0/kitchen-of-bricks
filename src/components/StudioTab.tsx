@@ -28,6 +28,15 @@ import { PRESET_TEMPLATES } from '../engine/presets';
 import { SCALE_SPECS, STYLE_SPECS } from '../engine/types';
 import type { BuiltModel, DesignStyle, PrintProfile, ScalePreset } from '../engine/types';
 import { CREATOR_INFO } from '../config/creator';
+import { useI18n } from '../i18n/i18n';
+import {
+  getLocalizedCategory,
+  PRESET_EN_META,
+  SCALE_EN_SPECS,
+  SCALE_TR_SHORT,
+  STYLE_EN_SPECS,
+  STYLE_TR_SHORT,
+} from '../i18n/catalog';
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 import { ImageCropModal } from './ImageCropModal';
 import { SupportModal } from './SupportModal';
@@ -72,13 +81,13 @@ interface StudioTabProps {
   onImportProjectJson?: (file: File) => void;
 }
 
-const CAMERA_BUTTONS: Array<{ key: CameraPresetKey; label: string }> = [
-  { key: 'iso', label: '3B Açılı' },
-  { key: 'front', label: 'Ön' },
-  { key: 'back', label: 'Arka' },
-  { key: 'side', label: 'Yan' },
-  { key: 'top', label: 'Üst' },
-  { key: 'reset', label: 'Sıfırla' },
+const CAMERA_BUTTONS: Array<{ key: CameraPresetKey; tr: string; en: string }> = [
+  { key: 'iso', tr: '3B Açılı', en: '3D Iso' },
+  { key: 'front', tr: 'Ön', en: 'Front' },
+  { key: 'back', tr: 'Arka', en: 'Back' },
+  { key: 'side', tr: 'Yan', en: 'Side' },
+  { key: 'top', tr: 'Üst', en: 'Top' },
+  { key: 'reset', tr: 'Sıfırla', en: 'Reset' },
 ];
 
 export const StudioTab: React.FC<StudioTabProps> = ({
@@ -120,6 +129,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onExportProjectJson,
   onImportProjectJson,
 }) => {
+  const { lang, tx } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
@@ -144,6 +154,11 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       ? PRESET_TEMPLATES
       : PRESET_TEMPLATES.filter((p) => p.category === presetCategory);
   const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
+  const activePresetDisplayName = activePreset
+    ? lang === 'en'
+      ? PRESET_EN_META[activePreset.id]?.name ?? activePreset.name
+      : activePreset.name
+    : null;
 
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -163,10 +178,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const effectiveBuildAnimNonce = buildAnimNonce + localAnimNonce;
   const generatingStageLabel =
     elapsedSec < 3
-      ? '3B geometri planlanıyor'
+      ? tx('3B geometri planlanıyor', 'Planning 3D geometry')
       : elapsedSec < 8
-        ? 'Parçalar ve detaylar oluşturuluyor'
-        : 'Bağlantı ve baskı kontrolü yapılıyor';
+        ? tx('Parçalar ve detaylar oluşturuluyor', 'Building parts & details')
+        : tx('Bağlantı ve baskı kontrolü yapılıyor', 'Checking grounding & printability');
 
   // Clamp visible layer if model height changes
   const maxLayerIdx = Math.max(0, model.stats.layerCount - 1);
@@ -181,12 +196,22 @@ export const StudioTab: React.FC<StudioTabProps> = ({
     if (!file) return;
     setUploadError(null);
     if (!file.type.startsWith('image/')) {
-      setUploadError('Lütfen yalnızca PNG, JPG veya WEBP formatında bir görsel dosyası seçin.');
+      setUploadError(
+        tx(
+          'Lütfen yalnızca PNG, JPG veya WEBP formatında bir görsel dosyası seçin.',
+          'Please select a PNG, JPG, or WEBP image file.',
+        ),
+      );
       return;
     }
     const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024;
     if (file.size > MAX_RAW_IMAGE_BYTES) {
-      setUploadError('Görsel dosyası 20 MB sınırını aşıyor. Lütfen daha küçük bir görsel seçin.');
+      setUploadError(
+        tx(
+          'Görsel dosyası 20 MB sınırını aşıyor. Lütfen daha küçük bir görsel seçin.',
+          'Image file exceeds the 20 MB limit. Please choose a smaller image.',
+        ),
+      );
       return;
     }
     const reader = new FileReader();
@@ -238,12 +263,17 @@ export const StudioTab: React.FC<StudioTabProps> = ({
         }
       };
       img.onerror = () => {
-        setUploadError('Görsel okunamadı. Lütfen geçerli bir PNG, JPG veya WEBP dosyası deneyin.');
+        setUploadError(
+          tx(
+            'Görsel okunamadı. Lütfen geçerli bir PNG, JPG veya WEBP dosyası deneyin.',
+            'Could not read image. Please try a valid PNG, JPG, or WEBP file.',
+          ),
+        );
       };
       img.src = rawDataUrl;
     };
     reader.onerror = () => {
-      setUploadError('Dosya okunurken bir hata oluştu.');
+      setUploadError(tx('Dosya okunurken bir hata oluştu.', 'Failed to read file.'));
     };
     reader.readAsDataURL(file);
   };
@@ -292,10 +322,13 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 htmlFor="studio-prompt-input"
                 className="block font-display text-sm font-semibold text-[#1E2022]"
               >
-                Ne tasarlamak istersiniz?
+                {tx('Ne tasarlamak istersiniz?', 'What would you like to build?')}
               </label>
               <p className="text-xs text-[#5C6166] mt-0.5">
-                Metin tarifi yazın, görsel yükleyin veya ikisini birlikte kullanın.
+                {tx(
+                  'Metin tarifi yazın, görsel yükleyin veya ikisini birlikte kullanın.',
+                  'Write a prompt, upload a photo/PNG, or combine both.',
+                )}
               </p>
             </div>
 
@@ -308,7 +341,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 onPromptTextChange(e.target.value);
                 if (errorMessage) onClearError();
               }}
-              placeholder="Örn: Oturan turuncu kedi, Minecraft tavuğu, minik masaüstü robotu..."
+              placeholder={tx(
+                'Örn: Oturan turuncu kedi, Minecraft tavuğu, minik masaüstü robotu...',
+                'e.g. Sitting orange cat, birthday cake, retro camera, mini desktop robot...',
+              )}
               className="w-full rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] px-3 py-2.5 text-sm text-[#1E2022] placeholder:text-[#8C9196] focus:outline-none focus:border-[#D9381E] focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed transition-colors resize-none"
             />
 
@@ -339,20 +375,27 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="w-full flex items-center justify-center gap-2.5 px-3 py-3 rounded-lg border border-dashed border-[#CECEC7] bg-[#FAFAF8] hover:border-[#D9381E] hover:bg-[#FFF9F7] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[#5C6166] hover:text-[#1E2022] transition-colors cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-[#D9381E] shrink-0" />
-                <span>Görsel yükle (Fotoğraf, şeffaf PNG, 3/4 karakter)</span>
+                <span>
+                  {tx(
+                    'Görsel yükle (Fotoğraf, şeffaf PNG, 3/4 karakter)',
+                    'Upload image (Photo, transparent PNG, character art)',
+                  )}
+                </span>
               </button>
             ) : (
               <div className="rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-3 space-y-2.5">
                 <div className="flex items-center gap-3">
                   <img
                     src={uploadedImage}
-                    alt="Yüklenen referans görsel"
+                    alt={tx('Yüklenen referans görsel', 'Uploaded reference image')}
                     referrerPolicy="no-referrer"
                     className="w-14 h-14 rounded-lg object-contain bg-[#EFEFEA] border border-[#E4E4DF] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-[#1E2022] truncate">
-                      {uploadedImageName ? `${uploadedImageName}` : 'Referans görsel hazır'}
+                      {uploadedImageName
+                        ? `${uploadedImageName}`
+                        : tx('Referans görsel hazır', 'Reference image ready')}
                     </p>
                     <div className="flex items-center gap-2 mt-1.5">
                       <button
@@ -362,17 +405,17 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] rounded-md hover:border-[#1E2022] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Crop className="w-3 h-3" />
-                        Kırp
+                        {tx('Kırp', 'Crop')}
                       </button>
                       <button
                         type="button"
                         disabled={isGenerating}
                         onClick={() => onUploadedImageChange(null, null)}
-                        aria-label="Görseli kaldır"
+                        aria-label={tx('Görseli kaldır', 'Remove image')}
                         className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#5C6166] hover:text-[#D9381E] disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
-                        Kaldır
+                        {tx('Kaldır', 'Remove')}
                       </button>
                     </div>
                   </div>
@@ -386,7 +429,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Box className="w-3.5 h-3.5 text-[#D9381E]" />
-                    Yerel 3B (AI&apos;sız)
+                    {tx("Yerel 3B (AI'sız)", 'Local 3D (Offline)')}
                   </button>
                   <button
                     type="button"
@@ -396,7 +439,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1E2022] bg-white border border-[#D8D8D2] hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Grid2x2 className="w-3.5 h-3.5 text-[#1D5FD6]" />
-                    2B Mozaik (AI&apos;sız)
+                    {tx("2B Mozaik (AI'sız)", '2D Mosaic (Offline)')}
                   </button>
                 </div>
               </div>
@@ -415,19 +458,25 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold text-[#1E2022]">
-                Model Boyutu (Stud Ayarı)
+                {tx('Model Boyutu (Stud Ayarı)', 'Model Size (Studs)')}
               </span>
               <span className="text-[11px] font-mono tabular-nums text-[#5C6166]">
-                {model.stats.widthStuds}×{model.stats.depthStuds}×{model.stats.heightLayers} stud
+                {model.stats.widthStuds}×{model.stats.depthStuds}×{model.stats.heightLayers}{' '}
+                {tx('stud', 'studs')}
               </span>
             </div>
 
             {/* Quick Scale Presets */}
-            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Hızlı ölçek ön ayarları">
+            <div
+              className="grid grid-cols-3 gap-1.5"
+              role="group"
+              aria-label={tx('Hızlı ölçek ön ayarları', 'Quick scale presets')}
+            >
               {(Object.keys(SCALE_SPECS) as ScalePreset[]).map((key) => {
                 const active = scale === key;
-                const shortLabel =
-                  key === 'compact' ? 'Kompakt' : key === 'balanced' ? 'Dengeli' : 'Detaylı';
+                const shortLabel = lang === 'en' ? SCALE_EN_SPECS[key].shortLabel : SCALE_TR_SHORT[key];
+                const rangeTitle =
+                  lang === 'en' ? SCALE_EN_SPECS[key].rangeLabel : SCALE_SPECS[key].rangeLabel;
                 return (
                   <button
                     key={key}
@@ -435,7 +484,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     disabled={isGenerating}
                     onClick={() => onScaleChange(key)}
                     aria-pressed={active}
-                    title={SCALE_SPECS[key].rangeLabel}
+                    title={rangeTitle}
                     className={`px-2 py-1.5 text-center rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                       active
                         ? 'border-[#D9381E] bg-[#FFF8F6] text-[#D9381E]'
@@ -456,10 +505,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E2022]"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#D9381E]" />
-                  Hedef Stud Çözünürlüğü
+                  {tx('Hedef Stud Çözünürlüğü', 'Target Stud Resolution')}
                 </label>
                 <span className="text-xs font-mono tabular-nums font-bold text-[#D9381E]">
-                  {clampedStuds} stud
+                  {clampedStuds} {tx('stud', 'studs')}
                 </span>
               </div>
 
@@ -468,7 +517,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   type="button"
                   disabled={isGenerating || clampedStuds <= minStuds}
                   onClick={() => onTargetStudsChange(Math.max(minStuds, clampedStuds - 1))}
-                  aria-label="Stud sayısını azalt"
+                  aria-label={tx('Stud sayısını azalt', 'Decrease stud count')}
                   className="w-7 h-7 rounded-md border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center text-[#1E2022] transition-colors cursor-pointer shrink-0"
                 >
                   <Minus className="w-3.5 h-3.5" />
@@ -489,7 +538,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   type="button"
                   disabled={isGenerating || clampedStuds >= maxStuds}
                   onClick={() => onTargetStudsChange(Math.min(maxStuds, clampedStuds + 1))}
-                  aria-label="Stud sayısını artır"
+                  aria-label={tx('Stud sayısını artır', 'Increase stud count')}
                   className="w-7 h-7 rounded-md border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center text-[#1E2022] transition-colors cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -497,9 +546,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
 
               <div className="flex justify-between text-[10px] text-[#8C9196] font-mono">
-                <span>{minStuds} (Az filament)</span>
-                <span>{Math.round((minStuds + maxStuds) / 2)} (Dengeli)</span>
-                <span>{maxStuds} (Yüksek detay)</span>
+                <span>
+                  {minStuds} ({tx('Az filament', 'Low PLA')})
+                </span>
+                <span>
+                  {Math.round((minStuds + maxStuds) / 2)} ({tx('Dengeli', 'Balanced')})
+                </span>
+                <span>
+                  {maxStuds} ({tx('Yüksek detay', 'High detail')})
+                </span>
               </div>
             </div>
           </section>
@@ -511,7 +566,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E2022]">
                   <Leaf className="w-3.5 h-3.5 text-[#2E8B47]" />
-                  Filament Profili
+                  {tx('Filament Profili', 'Filament Profile')}
                 </span>
                 <span className="text-[11px] font-mono tabular-nums font-semibold text-[#2E8B47]">
                   ~{model.stats.estimatedGramsPla} g PLA
@@ -520,7 +575,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <div
                 className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAEAE4]"
                 role="group"
-                aria-label="Filament baskı profili"
+                aria-label={tx('Filament baskı profili', 'Filament print profile')}
               >
                 <button
                   type="button"
@@ -533,7 +588,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  Ekonomik (-%45 PLA)
+                  {tx('Ekonomik (-%45 PLA)', 'Eco (-45% PLA)')}
                 </button>
                 <button
                   type="button"
@@ -546,7 +601,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  Standart Profil
+                  {tx('Standart Profil', 'Standard Profile')}
                 </button>
               </div>
             </div>
@@ -558,10 +613,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   htmlFor="color-economy-slider"
                   className="text-xs font-semibold text-[#1E2022]"
                 >
-                  Renk Ekonomisi (Filament Limiti)
+                  {tx('Renk Ekonomisi (Filament Limiti)', 'Color Economy (Spool Limit)')}
                 </label>
                 <span className="text-xs font-mono tabular-nums font-semibold text-[#D9381E]">
-                  {maxColors} renk
+                  {maxColors} {tx('renk', 'colors')}
                 </span>
               </div>
               <input
@@ -576,9 +631,9 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="w-full h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               />
               <div className="flex justify-between text-[10px] text-[#8C9196] font-mono">
-                <span>4 (En ucuz)</span>
-                <span>8 (Dengeli)</span>
-                <span>12 (Detaylı)</span>
+                <span>4 ({tx('En ucuz', 'Lowest cost')})</span>
+                <span>8 ({tx('Dengeli', 'Balanced')})</span>
+                <span>12 ({tx('Detaylı', 'Detailed')})</span>
               </div>
             </div>
 
@@ -592,14 +647,23 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                         htmlFor="hollow-toggle"
                         className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
                       >
-                        İçi Boşalt (Ekonomik Kabuk)
+                        {tx('İçi Boşalt (Ekonomik Kabuk)', 'Hollow Interior (Eco Shell)')}
                       </label>
                       <p className="text-[11px] text-[#5C6166] mt-0.5 leading-snug">
                         {hollowEnabled
                           ? hollowSavingsPct > 0
-                            ? `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`
-                            : 'İnce kabuk olduğu için ek iç boşaltma gerekmedi'
-                          : 'Dolu gövde aktif (daha fazla filament harcar)'}
+                            ? tx(
+                                `İç dolgu boşaltıldı · %${hollowSavingsPct} daha az iç blok`,
+                                `Interior hollowed · ${hollowSavingsPct}% fewer inner bricks`,
+                              )
+                            : tx(
+                                'İnce kabuk olduğu için ek iç boşaltma gerekmedi',
+                                'Already thin-walled — no extra hollowing needed',
+                              )
+                          : tx(
+                              'Dolu gövde aktif (daha fazla filament harcar)',
+                              'Solid core active (uses more filament)',
+                            )}
                       </p>
                     </div>
                     <button
@@ -608,7 +672,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       role="switch"
                       disabled={isGenerating}
                       aria-checked={hollowEnabled}
-                      aria-label="İçi Boşalt Ekonomik Kabuk Modu"
+                      aria-label={tx('İçi Boşalt Ekonomik Kabuk Modu', 'Hollow Interior Eco Shell Mode')}
                       onClick={() => onHollowToggle(!hollowEnabled)}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
@@ -634,15 +698,21 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                         htmlFor="sidelocks-toggle"
                         className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
                       >
-                        Yandan Geçmeli Kilit (2B Parça Birleştirici)
+                        {tx('Yandan Geçmeli Kilit (2B Parça Birleştirici)', 'Side-Lock Dovetails (2D Joiner)')}
                       </label>
                       <p
                         className="text-[11px] text-[#5C6166] mt-0.5 leading-snug"
                         data-testid="studio-sidelocks-summary"
                       >
                         {sideLocksEnabled
-                          ? `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`
-                          : 'Kapalı · 2B renk parçaları birbirine kilitlenmez'}
+                          ? tx(
+                              `${model.stats.sideLockPairCount} kırlangıç geçme · Her renk ayrı basılıp yandan kilitlenir`,
+                              `${model.stats.sideLockPairCount} dovetail joints · Print each color separately & lock`,
+                            )
+                          : tx(
+                              'Kapalı · 2B renk parçaları birbirine kilitlenmez',
+                              'Off · 2D color pieces will not interlock',
+                            )}
                       </p>
                     </div>
                     <button
@@ -652,7 +722,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       role="switch"
                       disabled={isGenerating}
                       aria-checked={sideLocksEnabled}
-                      aria-label="Yandan Geçmeli Kilit"
+                      aria-label={tx('Yandan Geçmeli Kilit', 'Side-Lock Dovetails')}
                       onClick={() => onSideLocksToggle(!sideLocksEnabled)}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         sideLocksEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
@@ -680,7 +750,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <button
                 type="button"
                 onClick={onClearError}
-                aria-label="Uyarıyı kapat"
+                aria-label={tx('Uyarıyı kapat', 'Dismiss alert')}
                 className="p-0.5 text-[#9E2412]/70 hover:text-[#9E2412] shrink-0 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -697,7 +767,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <button
                 type="button"
                 onClick={onClearError}
-                aria-label="Bilgiyi kapat"
+                aria-label={tx('Bilgiyi kapat', 'Dismiss notice')}
                 className="p-0.5 text-[#6E4F1D]/70 hover:text-[#6E4F1D] shrink-0 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -709,24 +779,22 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           <section className="space-y-2.5">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[#5C6166]">Tasarım Stili</span>
-                <span className="text-[11px] text-[#8C9196] truncate">{STYLE_SPECS[style].hint}</span>
+                <span className="text-[11px] font-semibold text-[#5C6166]">
+                  {tx('Tasarım Stili', 'Design Style')}
+                </span>
+                <span className="text-[11px] text-[#8C9196] truncate">
+                  {lang === 'en' ? STYLE_EN_SPECS[style].hint : STYLE_SPECS[style].hint}
+                </span>
               </div>
               <div
                 className="grid grid-cols-4 gap-1"
                 role="group"
-                aria-label="3B tasarım stili"
+                aria-label={tx('3B tasarım stili', '3D design style')}
               >
                 {(Object.keys(STYLE_SPECS) as DesignStyle[]).map((key) => {
                   const active = style === key;
-                  const shortName =
-                    key === 'blockfig'
-                      ? 'Küp Figür'
-                      : key === 'voxel'
-                        ? 'Voxel'
-                        : key === 'chibi'
-                          ? 'Chibi'
-                          : 'Mini';
+                  const shortName = lang === 'en' ? STYLE_EN_SPECS[key].shortLabel : STYLE_TR_SHORT[key];
+                  const hintTitle = lang === 'en' ? STYLE_EN_SPECS[key].hint : STYLE_SPECS[key].hint;
                   return (
                     <button
                       key={key}
@@ -734,7 +802,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       disabled={isGenerating}
                       onClick={() => onStyleChange(key)}
                       aria-pressed={active}
-                      title={STYLE_SPECS[key].hint}
+                      title={hintTitle}
                       className={`px-2 py-1.5 text-center rounded-md border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
                         active
                           ? 'border-[#1E2022] bg-[#1E2022] text-white'
@@ -758,19 +826,22 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               {isGenerating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  {generatingStageLabel}...{elapsedSec > 0 ? ` (${elapsedSec} sn)` : ''}
+                  {generatingStageLabel}...{elapsedSec > 0 ? ` (${elapsedSec}${tx(' sn', 's')})` : ''}
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>AI ile 3B Model Üret</span>
+                  <span>{tx('AI ile 3B Model Üret', 'Generate 3D with AI')}</span>
                 </>
               )}
             </button>
 
             {aiAvailable === false && !isGenerating && (
               <p className="text-[11px] text-[#5C6166] text-center">
-                AI anahtarı yapılandırılmadı — Yerel 3B ve 2B motorlar anında çevrimdışı çalışır.
+                {tx(
+                  'AI anahtarı yapılandırılmadı — Yerel 3B ve 2B motorlar anında çevrimdışı çalışır.',
+                  'No AI key configured — Local 3D & 2D engines work instantly offline.',
+                )}
               </p>
             )}
 
@@ -783,7 +854,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
-                Yerel 3B (AI&apos;sız)
+                {tx("Yerel 3B (AI'sız)", 'Local 3D (Offline)')}
               </button>
               <button
                 type="button"
@@ -792,7 +863,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                Varyasyon
+                {tx('Varyasyon', 'Variation')}
               </button>
             </div>
 
@@ -804,7 +875,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] hover:bg-[#FFF0EC] text-[#9E2412] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Mevcut Modeli Tarife Göre AI ile Geliştir
+                {tx('Mevcut Modeli Tarife Göre AI ile Geliştir', 'Refine Current Model with AI')}
               </button>
             )}
 
@@ -814,7 +885,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 onClick={onCancelGenerate}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-[#D9381E]/40 bg-[#FFF5F3] hover:bg-[#FFEAE6] text-[#9E2412] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
-                İptal Et
+                {tx('İptal Et', 'Cancel')}
               </button>
             )}
           </section>
@@ -833,16 +904,16 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <div className="min-w-0">
                 <div className="flex items-baseline gap-1.5">
                   <span className="font-display text-sm font-semibold text-[#1E2022] whitespace-nowrap">
-                    Hazır 3B Örnek Modeller
+                    {tx('Hazır 3B Örnek Modeller', 'Ready-to-Try 3D Presets')}
                   </span>
                   <span className="text-xs font-mono tabular-nums text-[#5C6166]">
                     ({PRESET_TEMPLATES.length})
                   </span>
                 </div>
                 <p className="text-[11px] text-[#5C6166] mt-0.5 truncate">
-                  {activePreset
-                    ? `Seçili: ${activePreset.name}`
-                    : 'Hemen denemek için açıp bir model seçin'}
+                  {activePresetDisplayName
+                    ? tx(`Seçili: ${activePresetDisplayName}`, `Selected: ${activePresetDisplayName}`)
+                    : tx('Hemen denemek için açıp bir model seçin', 'Open to pick a ready-made 3D model')}
                 </p>
               </div>
               {isPresetsOpen ? (
@@ -858,7 +929,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 <div
                   className="flex flex-wrap gap-1"
                   role="group"
-                  aria-label="Hazır model kategorileri"
+                  aria-label={tx('Hazır model kategorileri', 'Preset categories')}
                 >
                   {presetCategories.map((cat) => {
                     const activeCat = presetCategory === cat;
@@ -874,7 +945,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                             : 'bg-[#F4F4F0] text-[#5C6166] hover:text-[#1E2022] hover:bg-[#E8E8E2]'
                         }`}
                       >
-                        {cat}
+                        {getLocalizedCategory(cat, lang)}
                       </button>
                     );
                   })}
@@ -884,6 +955,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 <div className="max-h-[300px] overflow-y-auto pr-1 space-y-1.5">
                   {filteredPresets.map((preset) => {
                     const active = activePresetId === preset.id;
+                    const enMeta = lang === 'en' ? PRESET_EN_META[preset.id] : null;
                     return (
                       <button
                         key={preset.id}
@@ -902,7 +974,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-[#1E2022] truncate">
-                            {preset.name}
+                            {enMeta ? enMeta.name : preset.name}
                           </span>
                           <span className="flex items-center gap-1 shrink-0" aria-hidden="true">
                             {preset.swatchHexes.slice(0, 4).map((hex, idx) => (
@@ -915,7 +987,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                           </span>
                         </div>
                         <p className="text-[11px] text-[#5C6166] mt-0.5 line-clamp-1">
-                          {preset.tagline}
+                          {enMeta ? enMeta.tagline : preset.tagline}
                         </p>
                       </button>
                     );
@@ -951,7 +1023,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[11px] font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5 text-[#5C6166]" />
-                    Proje Kaydet
+                    {tx('Proje Kaydet', 'Save Project')}
                   </button>
                 )}
                 {onImportProjectJson && (
@@ -963,13 +1035,16 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[11px] font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#5C6166]" />
-                    Proje Aç (.json)
+                    {tx('Proje Aç (.json)', 'Open (.json)')}
                   </button>
                 )}
               </div>
               {lastSavedAt && (
                 <p className="text-[10px] text-[#8C9196] text-center font-mono">
-                  Tarayıcıya otomatik kaydedildi · {lastSavedAt}
+                  {tx(
+                    `Tarayıcıya otomatik kaydedildi · ${lastSavedAt}`,
+                    `Autosaved locally · ${lastSavedAt}`,
+                  )}
                 </p>
               )}
             </section>
@@ -995,7 +1070,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FFF7D6] hover:bg-[#FFEDAA] border border-[#E8D58A] text-[#5C4400] text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Coffee className="w-3 h-3" />
-              Destek Ol
+              {tx('Destek Ol', 'Support')}
             </button>
           </footer>
         </div>
@@ -1012,7 +1087,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             <div
               className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFEFEA] border border-[#E4E4DF] shrink-0"
               role="group"
-              aria-label="Model boyut modu"
+              aria-label={tx('Model boyut modu', 'Model dimension mode')}
               data-testid="dimension-mode-switch"
             >
               <button
@@ -1027,7 +1102,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 }`}
               >
                 <Box className="w-3 h-3 text-[#D9381E]" />
-                3B Figür
+                {tx('3B Figür', '3D Figure')}
               </button>
               <button
                 type="button"
@@ -1041,7 +1116,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 }`}
               >
                 <Grid2x2 className="w-3 h-3 text-[#1D5FD6]" />
-                2B Mozaik
+                {tx('2B Mozaik', '2D Mosaic')}
               </button>
             </div>
           </div>
@@ -1054,12 +1129,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             {activeSwatches.length > 0 && (
               <div
                 className="hidden md:flex items-center gap-1 pr-1.5 border-r border-[#E4E4DF]"
-                aria-label="Aktif filament renkleri"
+                aria-label={tx('Aktif filament renkleri', 'Active filament colors')}
               >
                 {activeSwatches.slice(0, 8).map((swatch) => (
                   <span
                     key={swatch.colorId}
-                    title={`${swatch.colorName} (${swatch.bricks} tuğla)`}
+                    title={tx(
+                      `${swatch.colorName} (${swatch.bricks} tuğla)`,
+                      `${swatch.colorName} (${swatch.bricks} bricks)`,
+                    )}
                     style={{ backgroundColor: swatch.hex }}
                     className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
                   />
@@ -1070,15 +1148,18 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             )}
             <span>
-              <strong className="text-[#1E2022] font-semibold">{model.stats.brickCount}</strong> tuğla
+              <strong className="text-[#1E2022] font-semibold">{model.stats.brickCount}</strong>{' '}
+              {tx('tuğla', 'bricks')}
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              <strong className="text-[#1E2022] font-semibold">{model.stats.layerCount}</strong> katman
+              <strong className="text-[#1E2022] font-semibold">{model.stats.layerCount}</strong>{' '}
+              {tx('katman', 'layers')}
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              <strong className="text-[#1E2022] font-semibold">{model.stats.colorCount}</strong> renk
+              <strong className="text-[#1E2022] font-semibold">{model.stats.colorCount}</strong>{' '}
+              {tx('renk', 'colors')}
             </span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1">
@@ -1105,7 +1186,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             >
               <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D9381E]" />
               <span>
-                AI tasarım hazırlanıyor{elapsedSec > 0 ? ` (${elapsedSec} sn)` : '...'}
+                {tx(
+                  `AI tasarım hazırlanıyor${elapsedSec > 0 ? ` (${elapsedSec} sn)` : '...'}`,
+                  `Generating AI model${elapsedSec > 0 ? ` (${elapsedSec}s)` : '...'}`,
+                )}
               </span>
             </div>
           )}
@@ -1124,7 +1208,11 @@ export const StudioTab: React.FC<StudioTabProps> = ({
         {/* Bottom Docked Camera + Animation + Layer Cutaway Controls (Solid surface, no backdrop-blur over WebGL) */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-white border-t border-[#E4E4DF]">
           {/* Camera Shortcuts */}
-          <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Kamera açıları">
+          <div
+            className="flex items-center gap-1 flex-wrap"
+            role="group"
+            aria-label={tx('Kamera açıları', 'Camera views')}
+          >
             {CAMERA_BUTTONS.map((btn) => (
               <button
                 key={btn.key}
@@ -1133,7 +1221,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#3D4145] bg-[#F4F4F0] hover:bg-[#E7E7E0] hover:text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
               >
                 {btn.key === 'reset' && <RotateCcw className="w-3 h-3" />}
-                {btn.label}
+                {tx(btn.tr, btn.en)}
               </button>
             ))}
 
@@ -1151,12 +1239,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                     setLocalAnimNonce((n) => n + 1);
                     onReplayBuildAnim?.();
                   }}
-                  title="Katman katman inşa animasyonunu oynat"
+                  title={tx(
+                    'Katman katman inşa animasyonunu oynat',
+                    'Play layer-by-layer build animation',
+                  )}
                   data-testid="studio-build-anim-btn"
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#1E2022] bg-[#F4F4F0] hover:bg-[#E7E7E0] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Play className="w-3 h-3 text-[#D9381E]" />
-                  İnşa Et
+                  {tx('İnşa Et', 'Build')}
                 </button>
                 <button
                   type="button"
@@ -1170,7 +1261,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   }`}
                 >
                   <Layers className="w-3 h-3" />
-                  Katman Ayır
+                  {tx('Katman Ayır', 'Explode')}
                 </button>
               </>
             )}
@@ -1194,7 +1285,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-xs">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[#5C6166] whitespace-nowrap">
               <Layers className="w-3.5 h-3.5 text-[#D9381E]" />
-              <label htmlFor="studio-layer-slider">Katman Kesiti</label>
+              <label htmlFor="studio-layer-slider">{tx('Katman Kesiti', 'Layer Slice')}</label>
             </div>
             <input
               id="studio-layer-slider"

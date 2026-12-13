@@ -31,6 +31,8 @@ import type {
   VoxelGrid,
 } from './engine/types';
 import { StudioTab } from './components/StudioTab';
+import { useI18n } from './i18n/i18n';
+import { getLocalizedColorName, getLocalizedModelMeta } from './i18n/catalog';
 
 const AssemblyTab = lazy(() =>
   import('./components/AssemblyTab').then((m) => ({ default: m.AssemblyTab })),
@@ -44,11 +46,11 @@ const PrintExportTab = lazy(() =>
 
 type TabKey = 'studio' | 'assembly' | 'editor' | 'print';
 
-const NAV_TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'studio', label: 'Stüdyo' },
-  { key: 'assembly', label: 'Montaj Kılavuzu' },
-  { key: 'editor', label: 'Katman Editörü' },
-  { key: 'print', label: 'Baskı & STL' },
+const NAV_TABS: Array<{ key: TabKey; tr: string; en: string }> = [
+  { key: 'studio', tr: 'Stüdyo', en: 'Studio' },
+  { key: 'assembly', tr: 'Montaj Kılavuzu', en: 'Assembly Guide' },
+  { key: 'editor', tr: 'Katman Editörü', en: 'Layer Editor' },
+  { key: 'print', tr: 'Baskı & STL', en: 'Print & STL' },
 ];
 
 const INITIAL_MAX_COLORS = 6;
@@ -86,6 +88,7 @@ function formatImageFileTitle(fileName?: string | null): string | null {
 }
 
 export default function App() {
+  const { lang, setLang, tx } = useI18n();
   const initialPreset = PRESET_TEMPLATES[0];
   const [initialBoot] = useState(() => {
     const saved = loadAutosavedProject();
@@ -257,19 +260,30 @@ export default function App() {
   const connectedRawGrid = useMemo(() => ensureConnectivityAndGrounding(rawGrid), [rawGrid]);
   const autoBridgedCount = Math.max(0, connectedRawGrid.voxels.size - rawGrid.voxels.size);
 
-  // Derived physical 3D brick model (reactive to grid edits, hollowing, side-locks, pitch, tolerance & print profile)
-  const builtModel = useMemo(
-    () =>
-      buildModelFromGrid(connectedRawGrid, modelMeta, {
-        hollowEnabled,
-        sideLocksEnabled,
-        pitchMm,
-        toleranceMm,
-        printProfile,
-        skipConnectivity: true,
-      }),
-    [connectedRawGrid, modelMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm, printProfile],
+  // Derived physical 3D brick model (reactive to grid edits, hollowing, side-locks, pitch, tolerance, print profile & language)
+  const localizedMeta = useMemo(
+    () => getLocalizedModelMeta(activePresetId, modelMeta, lang),
+    [activePresetId, modelMeta, lang],
   );
+
+  const builtModel = useMemo(() => {
+    const base = buildModelFromGrid(connectedRawGrid, localizedMeta, {
+      hollowEnabled,
+      sideLocksEnabled,
+      pitchMm,
+      toleranceMm,
+      printProfile,
+      skipConnectivity: true,
+    });
+    if (lang === 'tr') return base;
+    return {
+      ...base,
+      bom: base.bom.map((row) => ({
+        ...row,
+        colorName: getLocalizedColorName(row.colorId, row.colorName, lang),
+      })),
+    };
+  }, [connectedRawGrid, localizedMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm, printProfile, lang]);
 
   const commitNewGrid = useCallback(
     (
@@ -372,22 +386,32 @@ export default function App() {
       includeAutoSupports,
     });
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    downloadBlob(blob, `${slugifyTurkish(modelMeta.title)}.brickkitchen.json`);
+    downloadBlob(blob, `${slugifyTurkish(localizedMeta.title)}.brickkitchen.json`);
     setErrorMessage(null);
-    setInfoMessage(`"${modelMeta.title}" projesi JSON dosyası olarak indirildi.`);
+    setInfoMessage(
+      tx(
+        `"${localizedMeta.title}" projesi JSON dosyası olarak indirildi.`,
+        `Exported "${localizedMeta.title}" as a project JSON file.`,
+      ),
+    );
   };
 
   const handleImportProjectJson = async (file: File) => {
     if (isGenerating) return;
     if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage('Proje dosyası 5 MB sınırını aşıyor.');
+      setErrorMessage(tx('Proje dosyası 5 MB sınırını aşıyor.', 'Project file exceeds the 5 MB limit.'));
       return;
     }
     try {
       const text = await file.text();
       const loaded = parseProjectFromJson(text);
       if (!loaded) {
-        setErrorMessage('Geçerli bir Brick\'kitchen (.json) proje dosyası okunamadı.');
+        setErrorMessage(
+          tx(
+            "Geçerli bir Brick'kitchen (.json) proje dosyası okunamadı.",
+            "Could not read a valid Brick'kitchen (.json) project file.",
+          ),
+        );
         return;
       }
       saved3DStateRef.current = null;
@@ -407,7 +431,12 @@ export default function App() {
       setIncludeAutoSupports(loaded.includeAutoSupports);
       setSelectedPlateColorId(null);
       setErrorMessage(null);
-      setInfoMessage(`"${loaded.title}" projesi başarıyla yüklendi.`);
+      setInfoMessage(
+        tx(
+          `"${loaded.title}" projesi başarıyla yüklendi.`,
+          `Loaded project "${loaded.title}" successfully.`,
+        ),
+      );
       setBuildAnimNonce((n) => n + 1);
       commitNewGrid(
         loaded.rawGrid,
@@ -415,7 +444,9 @@ export default function App() {
         { unquantizedSource: loaded.sourceUnquantizedGrid },
       );
     } catch {
-      setErrorMessage('Proje dosyası okunurken bir hata oluştu.');
+      setErrorMessage(
+        tx('Proje dosyası okunurken bir hata oluştu.', 'An error occurred while reading the project file.'),
+      );
     }
   };
 
@@ -474,7 +505,12 @@ export default function App() {
       };
 
       const safetyTimer = window.setTimeout(() => {
-        setErrorMessage('Görsel dönüştürme zaman aşımına uğradı. Lütfen daha küçük bir görsel deneyin.');
+        setErrorMessage(
+          tx(
+            'Görsel dönüştürme zaman aşımına uğradı. Lütfen daha küçük bir görsel deneyin.',
+            'Image conversion timed out. Please try a smaller image.',
+          ),
+        );
         finish(null);
       }, 8000);
 
@@ -489,14 +525,19 @@ export default function App() {
           canvas.height = Math.max(16, Math.round(naturalH * ratio));
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            setErrorMessage('Görsel işlenirken bir sorun oluştu.');
+            setErrorMessage(tx('Görsel işlenirken bir sorun oluştu.', 'Failed to process the image.'));
             finish(null);
             return;
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           finish(ctx.getImageData(0, 0, canvas.width, canvas.height));
         } catch {
-          setErrorMessage('Görsel işlenirken beklenmeyen bir hata oluştu.');
+          setErrorMessage(
+            tx(
+              'Görsel işlenirken beklenmeyen bir hata oluştu.',
+              'An unexpected error occurred while processing the image.',
+            ),
+          );
           finish(null);
         }
       };
@@ -504,7 +545,7 @@ export default function App() {
       const img = new Image();
       img.onload = () => processLoadedImage(img);
       img.onerror = () => {
-        setErrorMessage('Görsel işlenirken bir sorun oluştu.');
+        setErrorMessage(tx('Görsel işlenirken bir sorun oluştu.', 'Failed to load the image.'));
         finish(null);
       };
       img.src = dataUrl;
@@ -512,7 +553,7 @@ export default function App() {
         processLoadedImage(img);
       }
     });
-  }, []);
+  }, [tx]);
 
   const convertUploadedImageTo2DMosaic = async (
     dataUrl: string,
@@ -527,7 +568,12 @@ export default function App() {
       const fullSource = convertImageDataTo2DMosaicGrid(imageData, targetScale, 16, resolvedStuds);
       const grid = quantizeGridColors(fullSource, maxColors);
       if (grid.voxels.size === 0) {
-        setErrorMessage('Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.');
+        setErrorMessage(
+          tx(
+            'Görselden geçerli brick pikseli çıkarılamadı. Farklı bir görsel deneyin.',
+            'Could not extract valid brick pixels from this image. Try another image.',
+          ),
+        );
         return false;
       }
       localImageModeRef.current = 'image-2d';
@@ -539,31 +585,44 @@ export default function App() {
         setInfoMessage(fallbackNotice);
       } else {
         setInfoMessage(
-          'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü. Stud boyutu ve renk limitini anlık ayarlayabilirsiniz.',
+          tx(
+            'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü. Stud boyutu ve renk limitini anlık ayarlayabilirsiniz.',
+            'Converted image into a 2D brick mosaic offline. Adjust stud resolution and color limit live.',
+          ),
         );
       }
       const freshPrompt =
         promptText.trim() && promptText.trim() !== lastCommittedPromptRef.current
           ? promptText.trim()
           : '';
-      const imageBaseTitle = freshPrompt || uploadedImageName || '2B Brick Mozaik';
-      const mosaicTitle = imageBaseTitle.includes('(2B')
-        ? imageBaseTitle
-        : imageBaseTitle === '2B Brick Mozaik'
+      const defaultMosaic = tx('2B Brick Mozaik', '2D Brick Mosaic');
+      const imageBaseTitle = freshPrompt || uploadedImageName || defaultMosaic;
+      const mosaicSuffix = tx('(2B Mozaik)', '(2D Mosaic)');
+      const mosaicTitle =
+        imageBaseTitle.includes('(2B') || imageBaseTitle.includes('(2D')
           ? imageBaseTitle
-          : `${imageBaseTitle} (2B Mozaik)`;
+          : imageBaseTitle === defaultMosaic
+            ? imageBaseTitle
+            : `${imageBaseTitle} ${mosaicSuffix}`;
       commitNewGrid(
         grid,
         {
           title: mosaicTitle,
-          description:
+          description: tx(
             'Yüklenen görselden yerel algoritma ile dönüştürülen, renk ayrımlı ve yandan geçmeli kilitli 2B brick mozaik tablosu.',
+            'Color-separated, side-locked 2D brick mosaic generated locally from your uploaded image.',
+          ),
         },
         { unquantizedSource: fullSource, skipUndoPush: overrides?.skipUndoPush },
       );
       return true;
     } catch {
-      setErrorMessage('Görsel mozaik olarak dönüştürülürken beklenmeyen bir hata oluştu.');
+      setErrorMessage(
+        tx(
+          'Görsel mozaik olarak dönüştürülürken beklenmeyen bir hata oluştu.',
+          'An unexpected error occurred while converting the image to a 2D mosaic.',
+        ),
+      );
       return false;
     }
   };
@@ -596,7 +655,12 @@ export default function App() {
       );
       const grid = quantizeGridColors(fullSource, maxColors);
       if (grid.voxels.size === 0) {
-        setErrorMessage('Görselden geçerli 3B brick hacmi çıkarılamadı. Farklı bir görsel deneyin.');
+        setErrorMessage(
+          tx(
+            'Görselden geçerli 3B brick hacmi çıkarılamadı. Farklı bir görsel deneyin.',
+            'Could not extract a valid 3D brick volume from this image. Try another image.',
+          ),
+        );
         return false;
       }
       saved3DStateRef.current = null;
@@ -609,7 +673,10 @@ export default function App() {
         setInfoMessage(fallbackNotice);
       } else {
         setInfoMessage(
-          'Görsel yerel 3B motor ile dönüştürüldü (AI kullanılmadı). Stil, stud boyutu ve renk sayısını anlık değiştirebilirsiniz.',
+          tx(
+            'Görsel yerel 3B motor ile dönüştürüldü (AI kullanılmadı). Stil, stud boyutu ve renk sayısını anlık değiştirebilirsiniz.',
+            'Image converted with the offline 3D engine (no AI used). Adjust style, stud size, and color count live.',
+          ),
         );
       }
       const freshPrompt =
@@ -619,15 +686,22 @@ export default function App() {
       commitNewGrid(
         grid,
         {
-          title: freshPrompt || uploadedImageName || 'Yerel 3B Brick Figürü',
-          description:
+          title: freshPrompt || uploadedImageName || tx('Yerel 3B Brick Figürü', 'Local 3D Brick Figure'),
+          description: tx(
             'Yüklenen görselden yerel 3B derinlik algoritması ile oluşturulan çok katmanlı 3B brick heykeli.',
+            'Multi-layer 3D brick sculpture generated offline from your uploaded image.',
+          ),
         },
         { unquantizedSource: fullSource, skipUndoPush: overrides?.skipUndoPush },
       );
       return true;
     } catch {
-      setErrorMessage('Görsel 3B figüre dönüştürülürken beklenmeyen bir hata oluştu.');
+      setErrorMessage(
+        tx(
+          'Görsel 3B figüre dönüştürülürken beklenmeyen bir hata oluştu.',
+          'An unexpected error occurred while converting the image to 3D.',
+        ),
+      );
       return false;
     }
   };
@@ -642,7 +716,10 @@ export default function App() {
     if (uploadedImage && localImageModeRef.current === 'image-3d') {
       void convertUploadedImageTo3DSculpture(
         uploadedImage,
-        `Model boyutu ${clamped} stud olarak güncellendi.`,
+        tx(
+          `Model boyutu ${clamped} stud olarak güncellendi.`,
+          `Model resolution updated to ${clamped} studs.`,
+        ),
         { scale: nextScale ?? scale, targetStuds: clamped, skipUndoPush: true },
       );
       return;
@@ -650,7 +727,10 @@ export default function App() {
     if (uploadedImage && localImageModeRef.current === 'image-2d') {
       void convertUploadedImageTo2DMosaic(
         uploadedImage,
-        `2B mozaik boyutu ${clamped} stud olarak güncellendi.`,
+        tx(
+          `2B mozaik boyutu ${clamped} stud olarak güncellendi.`,
+          `2D mosaic resolution updated to ${clamped} studs.`,
+        ),
         { scale: nextScale ?? scale, targetStuds: clamped, skipUndoPush: true },
       );
       return;
@@ -674,8 +754,14 @@ export default function App() {
       void convertUploadedImageTo3DSculpture(
         uploadedImage,
         nextProfile === 'eco'
-          ? 'Ekonomik profil uygulandı — oranlar 0,9× tuğla yüksekliğine göre dengelendi.'
-          : 'Standart profil uygulandı — oranlar 1,2× tuğla yüksekliğine göre dengelendi.',
+          ? tx(
+              'Ekonomik profil uygulandı — oranlar 0,9× tuğla yüksekliğine göre dengelendi.',
+              'Eco profile applied — proportions balanced for 0.9× brick height.',
+            )
+          : tx(
+              'Standart profil uygulandı — oranlar 1,2× tuğla yüksekliğine göre dengelendi.',
+              'Standard profile applied — proportions balanced for 1.2× brick height.',
+            ),
         { printProfile: nextProfile, targetStuds, skipUndoPush: true },
       );
     }
@@ -687,7 +773,10 @@ export default function App() {
     if (uploadedImage && localImageModeRef.current === 'image-3d') {
       void convertUploadedImageTo3DSculpture(
         uploadedImage,
-        'Tasarım stili yerel 3B modele anlık uygulandı.',
+        tx(
+          'Tasarım stili yerel 3B modele anlık uygulandı.',
+          'Design style applied live to the offline 3D model.',
+        ),
         { style: nextStyle, targetStuds, skipUndoPush: true },
       );
     }
@@ -774,7 +863,10 @@ export default function App() {
     setBuildAnimNonce((n) => n + 1);
     setInfoMessage(
       notice ??
-        'Yerel 3B motor ile model oluşturuldu (AI kullanılmadı). Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
+        tx(
+          'Yerel 3B motor ile model oluşturuldu (AI kullanılmadı). Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
+          'Generated 3D model offline (no AI used). Adjust stud size and color count live.',
+        ),
     );
     commitNewGrid(
       nextGrid,
@@ -788,7 +880,7 @@ export default function App() {
 
   const handleCancelGenerate = () => {
     abortInFlightAi();
-    setInfoMessage('AI üretimi iptal edildi.');
+    setInfoMessage(tx('AI üretimi iptal edildi.', 'AI generation cancelled.'));
   };
 
   const handleGenerateAi = async (options?: { variation?: boolean; refineCurrent?: boolean }) => {
@@ -797,11 +889,17 @@ export default function App() {
     const refineCurrent = Boolean(options?.refineCurrent);
     const trimmed = promptText.trim();
     const effectivePrompt =
-      trimmed || (variation && modelMeta.title ? `${modelMeta.title} — yeni 3B varyasyon` : '');
+      trimmed ||
+      (variation && localizedMeta.title
+        ? `${localizedMeta.title} — ${tx('yeni 3B varyasyon', 'new 3D variation')}`
+        : '');
 
     if (!effectivePrompt && !uploadedImage) {
       setErrorMessage(
-        'Başlamak için bir metin tarifi yazın (örn. "oturan turuncu kedi") veya bir görsel yükleyin.',
+        tx(
+          'Başlamak için bir metin tarifi yazın (örn. "oturan turuncu kedi") veya bir görsel yükleyin.',
+          'Write a prompt (e.g. "sitting orange cat") or upload an image to begin.',
+        ),
       );
       return;
     }
@@ -834,10 +932,10 @@ export default function App() {
       }
 
       const refineFromModel =
-        refineCurrent && modelMeta.title
+        refineCurrent && localizedMeta.title
           ? {
-              title: modelMeta.title,
-              description: modelMeta.description,
+              title: localizedMeta.title,
+              description: localizedMeta.description,
               dimensions: `${builtModel.stats.widthStuds}x${builtModel.stats.depthStuds}x${builtModel.stats.heightLayers} stud`,
               colors: Array.from(new Set(builtModel.bom.map((b) => b.colorId))).slice(0, 8),
             }
@@ -857,6 +955,7 @@ export default function App() {
           maxColors,
           variationSeed: nextVariationSeed,
           refineFromModel,
+          language: lang,
         }),
       });
 
@@ -873,18 +972,24 @@ export default function App() {
       if (!response.ok || !data.recipe) {
         const prefix = data.error
           ? `${data.error} `
-          : 'AI servisi şu an yanıt veremediği için ';
+          : tx('AI servisi şu an yanıt veremediği için ', 'AI backend unavailable — ');
         if (uploadedImage) {
           await convertUploadedImageTo3DSculpture(
             uploadedImage,
-            `${prefix}Yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.`,
+            tx(
+              `${prefix}Yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.`,
+              `${prefix}converted your image into a 3D brick figure using the offline 3D engine.`,
+            ),
           );
           return;
         }
         generateLocal3DFromPrompt(
           effectivePrompt,
           nextVariationSeed,
-          `${prefix}Tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.`,
+          tx(
+            `${prefix}Tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.`,
+            `${prefix}generated a 3D brick model from your prompt using the offline 3D engine.`,
+          ),
         );
         return;
       }
@@ -895,14 +1000,20 @@ export default function App() {
         if (uploadedImage) {
           await convertUploadedImageTo3DSculpture(
             uploadedImage,
-            'AI çıktısı oluşturulamadı; yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.',
+            tx(
+              'AI çıktısı oluşturulamadı; yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.',
+              'AI output was empty; converted your image with the offline 3D engine.',
+            ),
           );
           return;
         }
         generateLocal3DFromPrompt(
           effectivePrompt,
           nextVariationSeed,
-          'AI çıktısı oluşturulamadı; tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.',
+          tx(
+            'AI çıktısı oluşturulamadı; tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.',
+            'AI output was empty; generated a 3D brick model with the offline 3D engine.',
+          ),
         );
         return;
       }
@@ -917,12 +1028,12 @@ export default function App() {
         lastCommittedPromptRef.current = trimmed;
       }
       const resolvedAiTitle =
-        data.recipe.title?.trim() || trimmed || uploadedImageName || '3B Brick Modeli';
+        data.recipe.title?.trim() || trimmed || uploadedImageName || tx('3B Brick Modeli', '3D Brick Model');
       commitNewGrid(
         nextGrid,
         {
           title: resolvedAiTitle,
-          description: data.recipe.description || 'AI destekli 3B brick modeli.',
+          description: data.recipe.description || tx('AI destekli 3B brick modeli.', 'AI-generated 3D brick model.'),
         },
         { unquantizedSource: fullSource },
       );
@@ -930,19 +1041,25 @@ export default function App() {
       if (activeRequestIdRef.current !== reqId) return;
       const aborted = err instanceof DOMException && err.name === 'AbortError';
       const fallbackBase = aborted
-        ? 'AI isteği zaman aşımına uğradığı için '
-        : 'AI servisine ulaşılamadığı için ';
+        ? tx('AI isteği zaman aşımına uğradığı için ', 'AI request timed out — ')
+        : tx('AI servisine ulaşılamadığı için ', 'AI service unreachable — ');
       if (uploadedImage) {
         await convertUploadedImageTo3DSculpture(
           uploadedImage,
-          `${fallbackBase}yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.`,
+          tx(
+            `${fallbackBase}yüklenen görsel yerel 3B motor ile 3B brick figüre dönüştürüldü.`,
+            `${fallbackBase}converted your image using the offline 3D engine.`,
+          ),
         );
         return;
       }
       generateLocal3DFromPrompt(
         effectivePrompt,
         nextVariationSeed,
-        `${fallbackBase}tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.`,
+        tx(
+          `${fallbackBase}tarifiniz yerel 3B motor ile 3B brick modele dönüştürüldü.`,
+          `${fallbackBase}generated your 3D brick model using the offline 3D engine.`,
+        ),
       );
     } finally {
       window.clearTimeout(clientTimeout);
@@ -964,7 +1081,7 @@ export default function App() {
       void convertUploadedImageTo3DSculpture(uploadedImage, undefined, { targetStuds: studs3D });
       return;
     }
-    const effectivePrompt = trimmed || modelMeta.title || 'Özel 3B Figür';
+    const effectivePrompt = trimmed || localizedMeta.title || tx('Özel 3B Figür', 'Custom 3D Figure');
     const nextSeed = variationCount + 1;
     setVariationCount(nextSeed);
     generateLocal3DFromPrompt(effectivePrompt, nextSeed);
@@ -985,7 +1102,10 @@ export default function App() {
     }
     void convertUploadedImageTo2DMosaic(
       uploadedImage,
-      'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü (AI kullanılmadı).',
+      tx(
+        'Görsel yerel algoritma ile 2B brick mozaiğe dönüştürüldü (AI kullanılmadı).',
+        'Converted image into a 2D brick mosaic offline (no AI used).',
+      ),
       { targetStuds: DEFAULT_STUDS_2D[scale] },
     );
   };
@@ -1006,7 +1126,10 @@ export default function App() {
       if (uploadedImage && localImageModeRef.current === 'image-3d') {
         void convertUploadedImageTo2DMosaic(
           uploadedImage,
-          '2B mozaik moduna geçildi. Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
+          tx(
+            '2B mozaik moduna geçildi. Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
+            'Switched to 2D mosaic mode. Adjust stud size and color count live.',
+          ),
           { targetStuds: DEFAULT_STUDS_2D[scale] },
         );
         return;
@@ -1017,12 +1140,18 @@ export default function App() {
       setActivePresetId(null);
       setSelectedPlateColorId(null);
       setTargetStuds(getGridMaxDimension(quantized2D));
-      setInfoMessage('Model 2B mozaik görünümüne dönüştürüldü.');
+      setInfoMessage(tx('Model 2B mozaik görünümüne dönüştürüldü.', 'Converted model to 2D mosaic view.'));
       commitNewGrid(
         quantized2D,
         {
-          title: modelMeta.title.includes('(2B') ? modelMeta.title : `${modelMeta.title} (2B Mozaik)`,
-          description: 'Renk bazlı ayrı baskı için 2B mozaik görünümü.',
+          title:
+            localizedMeta.title.includes('(2B') || localizedMeta.title.includes('(2D')
+              ? localizedMeta.title
+              : `${localizedMeta.title} ${tx('(2B Mozaik)', '(2D Mosaic)')}`,
+          description: tx(
+            'Renk bazlı ayrı baskı için 2B mozaik görünümü.',
+            'Color-separated 2D mosaic projection ready for flat printing.',
+          ),
         },
         { unquantizedSource: full2D },
       );
@@ -1035,7 +1164,7 @@ export default function App() {
         setActivePresetId(restored.presetId);
         setSelectedPlateColorId(null);
         setTargetStuds(restored.studs);
-        setInfoMessage('3B figür görünümüne geri dönüldü.');
+        setInfoMessage(tx('3B figür görünümüne geri dönüldü.', 'Restored 3D figure view.'));
         commitNewGrid(restored.grid, restored.meta, {
           unquantizedSource: restored.unquantized,
         });
@@ -1044,7 +1173,7 @@ export default function App() {
           targetStuds: DEFAULT_STUDS_3D[scale],
         });
       } else {
-        generateLocal3DFromPrompt(promptText.trim() || modelMeta.title);
+        generateLocal3DFromPrompt(promptText.trim() || localizedMeta.title);
       }
     }
   };
@@ -1075,10 +1204,14 @@ export default function App() {
 
         {/* Zone 2: 4 Clean Single-Line Navigation Tabs */}
         <nav
-          aria-label="Ana sekmeler"
+          aria-label={tx('Ana sekmeler', 'Main tabs')}
           className="order-3 md:order-2 w-full md:w-auto flex items-center overflow-x-auto no-scrollbar h-10 md:h-full border-t border-[#EFEFEA] md:border-t-0 -mx-4 px-4 md:mx-0 md:px-0"
         >
-          <div role="tablist" aria-label="Çalışma sekmeleri" className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-5 h-full">
+          <div
+            role="tablist"
+            aria-label={tx('Çalışma sekmeleri', 'Workspace tabs')}
+            className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-5 h-full"
+          >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.key;
               return (
@@ -1094,7 +1227,7 @@ export default function App() {
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  {tab.label}
+                  {lang === 'en' ? tab.en : tab.tr}
                   {active && (
                     <span
                       aria-hidden="true"
@@ -1107,18 +1240,52 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-2.5">
+        {/* Zone 3: Language Switcher + Primary Action */}
+        <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-2">
           <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F4F4F0] text-[11px] font-mono tabular-nums text-[#5C6166]">
-            {printProfile === 'eco' ? 'Ekonomik' : 'Standart'} · ~{builtModel.stats.estimatedGramsPla} g
+            {printProfile === 'eco' ? tx('Ekonomik', 'Eco') : tx('Standart', 'Standard')} · ~
+            {builtModel.stats.estimatedGramsPla} g
           </span>
+          <div
+            className="inline-flex items-center p-0.5 rounded-md bg-[#F2F2EC] border border-[#E4E4DF]"
+            role="group"
+            aria-label={tx('Dil seçimi', 'Language selector')}
+            data-testid="language-switcher"
+          >
+            <button
+              type="button"
+              onClick={() => setLang('tr')}
+              aria-pressed={lang === 'tr'}
+              data-testid="lang-toggle-tr"
+              className={`px-1.5 py-0.5 rounded-[4px] text-[10.5px] font-mono font-semibold transition-colors cursor-pointer ${
+                lang === 'tr'
+                  ? 'bg-white text-[#1E2022] shadow-2xs'
+                  : 'text-[#5C6166] hover:text-[#1E2022]'
+              }`}
+            >
+              TR
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              aria-pressed={lang === 'en'}
+              data-testid="lang-toggle-en"
+              className={`px-1.5 py-0.5 rounded-[4px] text-[10.5px] font-mono font-semibold transition-colors cursor-pointer ${
+                lang === 'en'
+                  ? 'bg-white text-[#1E2022] shadow-2xs'
+                  : 'text-[#5C6166] hover:text-[#1E2022]'
+              }`}
+            >
+              EN
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => setActiveTab('print')}
-            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            STL Dışa Aktar
+            {tx('STL Dışa Aktar', 'Export STL')}
           </button>
         </div>
       </header>
@@ -1177,7 +1344,7 @@ export default function App() {
             fallback={
               <div className="h-full w-full flex items-center justify-center bg-[#F7F7F5] text-xs font-medium text-[#5C6166] gap-2">
                 <Loader2 className="w-4 h-4 animate-spin text-[#D9381E]" />
-                <span>Sekme yükleniyor...</span>
+                <span>{tx('Sekme yükleniyor...', 'Loading workspace...')}</span>
               </div>
             }
           >

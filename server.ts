@@ -253,6 +253,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
             targetStuds?: number;
             maxColors?: number;
             variationSeed?: number;
+            language?: 'tr' | 'en';
             refineFromModel?: {
               title?: string;
               description?: string;
@@ -271,15 +272,19 @@ app.post('/api/generate-brick-model', async (req, res) => {
       targetStuds,
       maxColors = 6,
       variationSeed,
+      language = 'tr',
       refineFromModel,
     } = body;
 
+    const isEn = language === 'en';
     const trimmedPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
     const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 32;
 
     if (!trimmedPrompt && !hasImage) {
       res.status(400).json({
-        error: 'Lütfen bir metin tarifi yazın veya bir görsel yükleyin.',
+        error: isEn
+          ? 'Please enter a text prompt or upload an image.'
+          : 'Lütfen bir metin tarifi yazın veya bir görsel yükleyin.',
       });
       return;
     }
@@ -308,8 +313,9 @@ app.post('/api/generate-brick-model', async (req, res) => {
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error:
-          'GEMINI_API_KEY tanımlı görünmüyor. Lütfen Ayarlar > Sırlar (Settings > Secrets) menüsünde API anahtarınızın tam olarak GEMINI_API_KEY alanına eklendiğinden emin olun.',
+        error: isEn
+          ? 'GEMINI_API_KEY is not configured. Add your key in Settings > Secrets under GEMINI_API_KEY, or use offline local 3D generation.'
+          : 'GEMINI_API_KEY tanımlı görünmüyor. Lütfen Ayarlar > Sırlar (Settings > Secrets) menüsünde API anahtarınızın tam olarak GEMINI_API_KEY alanına eklendiğinden emin olun.',
       });
       return;
     }
@@ -360,13 +366,17 @@ KRİTİK 3B TASARIM VE GEOMETRİ KURALLARI:
 6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} net, yüksek kontrastlı renk seç (ana gövde + ikincil detay + vurgu + göz/kontrast). Sadece şu geçerli colorId değerlerini kullan:
 ${getPalettePromptSummary()}
 7. ÖN YÜZ (+Z) VE GÖRÜNÜR DETAYLAR: Ön yüz DAİMA en büyük Z (+Z) tarafına baksın. "details" dizisindeki her göz, ağız, yanak, düğme, kalp veya amblem mutlaka bir "add" parçasının EN DIŞTAKİ görünür +Z yüzey koordinatında (z = parçanın z1 değeri) olsun — asla gövde içine gömme veya boşluğa koyma!
-8. PARÇA KALİTESİ VE BAŞLIK: 14–36 arası anlamlı yapı parçası (parts) ve 6–22 arası net yüzey detayı (details) üret. "title" alanı yalnızca bu yeni isteği yansıtan kısa, temiz Türkçe bir başlık olsun.
+8. PARÇA KALİTESİ VE BAŞLIK: 14–36 arası anlamlı yapı parçası (parts) ve 6–22 arası net yüzey detayı (details) üret. ${
+      isEn
+        ? 'IMPORTANT OUTPUT LANGUAGE: Write the "title", "description", and all part/detail "name" fields in natural, crisp English.'
+        : '"title", "description" ve parça/detay "name" alanları yalnızca bu yeni isteği yansıtan kısa, temiz Türkçe olsun.'
+    }
 
 ÖRNEK KOORDİNAT MANTIĞI (mini şema):
 - Taban ayaklar: x0=2,x1=4,y0=0,y1=1,z0=3,z1=6 (add) + simetrik sağ ayak x0=6,x1=8,y0=0,y1=1,z0=3,z1=6 (add)
 - Gövde: x0=2,x1=8,y0=2,y1=6,z0=2,z1=7 (add)
 - Baş köşe pahı: x0=1,x1=1,y0=11,y1=11,z0=1,z1=8 (carve)
-- Ön yüz sol/sağ göz detayı (z = başın z1 yüzeyi): { name:"Sol Göz", x:3, y:9, z:8, colorId:"black" }`;
+- Ön yüz sol/sağ göz detayı (z = başın z1 yüzeyi): { name:"${isEn ? 'Left Eye' : 'Sol Göz'}", x:3, y:9, z:8, colorId:"black" }`;
 
     const safeRefineTitle =
       refineFromModel && typeof refineFromModel.title === 'string'

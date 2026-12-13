@@ -17,6 +17,8 @@ import { PLA_PALETTE, getColorById } from '../engine/palette';
 import { cloneVoxelGrid, voxelKey } from '../engine/voxelEngine';
 import type { BuiltModel, VoxelGrid } from '../engine/types';
 import { LazyBrickViewport3D } from './LazyBrickViewport3D';
+import { useI18n } from '../i18n/i18n';
+import { getLocalizedColorName } from '../i18n/catalog';
 
 type EditorTool = 'brush' | 'eraser' | 'fill' | 'eyedropper';
 
@@ -39,6 +41,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   onRedo,
   autoBridgedCount = 0,
 }) => {
+  const { lang, tx } = useI18n();
   const [activeLayer, setActiveLayer] = useState(0);
   const [layerAnimDir, setLayerAnimDir] = useState<'up' | 'down' | null>(null);
   const [tool, setTool] = useState<EditorTool>('brush');
@@ -296,13 +299,14 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   };
 
   const activeColorDef = getColorById(selectedColorId);
+  const activeColorLabel = getLocalizedColorName(activeColorDef.id, activeColorDef.name, lang);
   const mirrorHoverX = hoveredCell && symmetryX ? grid.width - 1 - hoveredCell.x : null;
 
   const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
-    { id: 'brush', label: 'Fırça', icon: <Paintbrush className="w-3.5 h-3.5" /> },
-    { id: 'eraser', label: 'Silgi', icon: <Eraser className="w-3.5 h-3.5" /> },
-    { id: 'fill', label: 'Doldur', icon: <PaintBucket className="w-3.5 h-3.5" /> },
-    { id: 'eyedropper', label: 'Damlalık', icon: <Pipette className="w-3.5 h-3.5" /> },
+    { id: 'brush', label: tx('Fırça', 'Brush'), icon: <Paintbrush className="w-3.5 h-3.5" /> },
+    { id: 'eraser', label: tx('Silgi', 'Eraser'), icon: <Eraser className="w-3.5 h-3.5" /> },
+    { id: 'fill', label: tx('Doldur', 'Fill'), icon: <PaintBucket className="w-3.5 h-3.5" /> },
+    { id: 'eyedropper', label: tx('Damlalık', 'Eyedropper'), icon: <Pipette className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -317,7 +321,11 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 bg-white border-b border-[#E4E4DF]">
         <div className="flex flex-wrap items-center gap-2">
           {/* Tools */}
-          <div className="flex items-center gap-1 p-1 bg-[#F2F2EE] rounded-lg" role="group" aria-label="Çizim araçları">
+          <div
+            className="flex items-center gap-1 p-1 bg-[#F2F2EE] rounded-lg"
+            role="group"
+            aria-label={tx('Çizim araçları', 'Drawing tools')}
+          >
             {TOOLS.map((t) => (
               <button
                 key={t.id}
@@ -348,7 +356,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             }`}
           >
             <FlipHorizontal2 className="w-3.5 h-3.5" />
-            Ayna (X Simetri)
+            {tx('Ayna (X Simetri)', 'Mirror (X-Symmetry)')}
           </button>
 
           {/* Undo / Redo */}
@@ -357,21 +365,21 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               type="button"
               onClick={onUndo}
               disabled={!canUndo}
-              aria-label="Geri Al"
+              aria-label={tx('Geri Al', 'Undo')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              Geri Al
+              {tx('Geri Al', 'Undo')}
             </button>
             <button
               type="button"
               onClick={onRedo}
               disabled={!canRedo}
-              aria-label="İleri Al"
+              aria-label={tx('İleri Al', 'Redo')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Redo2 className="w-3.5 h-3.5" />
-              İleri Al
+              {tx('İleri Al', 'Redo')}
             </button>
           </div>
         </div>
@@ -379,7 +387,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         {/* Layer Selector & Quick Layer Actions */}
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="editor-layer-select" className="text-xs font-medium text-[#5C6166]">
-            Aktif Katman:
+            {tx('Aktif Katman:', 'Active Layer:')}
           </label>
           <select
             id="editor-layer-select"
@@ -389,7 +397,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           >
             {Array.from({ length: grid.height }).map((_, idx) => (
               <option key={idx} value={idx}>
-                Katman {idx + 1} / {grid.height}
+                {tx('Katman', 'Layer')} {idx + 1} / {grid.height}
               </option>
             ))}
           </select>
@@ -397,21 +405,24 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             <button
               type="button"
               onClick={handleCopyBelowLayer}
-              title="Alt katmandaki vokselleri bu katmana kopyala"
+              title={tx(
+                'Alt katmandaki vokselleri bu katmana kopyala',
+                'Copy voxels from the layer below into this layer',
+              )}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Copy className="w-3.5 h-3.5" />
-              Altı Kopyala
+              {tx('Altı Kopyala', 'Copy Below')}
             </button>
           )}
           <button
             type="button"
             onClick={handleClearActiveLayer}
-            title="Bu katmandaki tüm vokselleri temizle"
+            title={tx('Bu katmandaki tüm vokselleri temizle', 'Clear all voxels on this layer')}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E] hover:text-[#D9381E] text-xs font-medium text-[#5C6166] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Temizle
+            {tx('Temizle', 'Clear')}
           </button>
           <button
             type="button"
@@ -419,7 +430,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            Üste Katman
+            {tx('Üste Katman', 'Add Layer')}
           </button>
         </div>
       </div>
@@ -433,7 +444,10 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
               <div className="flex items-center gap-2">
                 <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                  Katman {safeLayer + 1} Voksel Izgarası ({grid.width}×{grid.depth})
+                  {tx(
+                    `Katman ${safeLayer + 1} Voksel Izgarası (${grid.width}×${grid.depth})`,
+                    `Layer ${safeLayer + 1} Voxel Grid (${grid.width}×${grid.depth})`,
+                  )}
                 </h2>
                 {hoveredCell && (
                   <span className="text-[11px] font-mono tabular-nums text-[#D9381E] font-semibold">
@@ -446,8 +460,11 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               </div>
               <span className="text-[11px] text-[#5C6166]">
                 {safeLayer === 0
-                  ? 'Zemin katmanı (baskı tablası)'
-                  : `Silik kareler alt katmanı (Katman ${safeLayer}) gösterir`}
+                  ? tx('Zemin katmanı (baskı tablası)', 'Base layer (print bed)')
+                  : tx(
+                      `Silik kareler alt katmanı (Katman ${safeLayer}) gösterir`,
+                      `Faded cells show the layer below (Layer ${safeLayer})`,
+                    )}
               </span>
             </div>
 
@@ -458,7 +475,10 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               >
                 <Info className="w-3.5 h-3.5 shrink-0 text-[#B87D1E]" />
                 <span>
-                  Havada kopuk parça kalmaması için {autoBridgedCount} bağlantı bloğu 3B önizlemede otomatik desteklendi.
+                  {tx(
+                    `Havada kopuk parça kalmaması için ${autoBridgedCount} bağlantı bloğu 3B önizlemede otomatik desteklendi.`,
+                    `${autoBridgedCount} connector voxels were automatically bridged in 3D preview to prevent floating parts.`,
+                  )}
                 </span>
               </div>
             )}
@@ -487,6 +507,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                     const belowColorId =
                       safeLayer > 0 ? grid.voxels.get(voxelKey(x, safeLayer - 1, z)) : undefined;
                     const col = colorId ? getColorById(colorId) : null;
+                    const colLabel = col ? getLocalizedColorName(col.id, col.name, lang) : '';
                     const belowCol = !col && belowColorId ? getColorById(belowColorId) : null;
                     const isCenterAxis = symmetryX && x === Math.floor(grid.width / 2);
                     const isMirrorPreview =
@@ -501,7 +522,10 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                       <button
                         key={`${x}-${z}`}
                         type="button"
-                        aria-label={`Hücre X ${x + 1}, Z ${z + 1}${col ? `, ${col.name}` : ', boş'}`}
+                        aria-label={tx(
+                          `Hücre X ${x + 1}, Z ${z + 1}${col ? `, ${colLabel}` : ', boş'}`,
+                          `Cell X ${x + 1}, Z ${z + 1}${col ? `, ${colLabel}` : ', empty'}`,
+                        )}
                         onPointerDown={(e) => {
                           e.preventDefault();
                           isPaintingRef.current = true;
@@ -549,62 +573,72 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                   className="w-5 h-5 rounded-md border border-black/20"
                 />
                 <span className="text-xs font-semibold text-[#1E2022]">
-                  Aktif Renk: {activeColorDef.name}
+                  {tx('Aktif Renk:', 'Active Color:')} {activeColorLabel}
                 </span>
                 <span className="text-[11px] font-mono text-[#8C9196]">{activeColorDef.hex}</span>
               </div>
               <span className="text-[11px] text-[#5C6166] font-mono">
-                {PLA_PALETTE.length} PLA rengi
+                {PLA_PALETTE.length} {tx('PLA rengi', 'PLA colors')}
               </span>
             </div>
 
             {modelColors.length > 0 && (
               <div className="space-y-1">
-                <span className="text-[11px] font-medium text-[#5C6166]">Modelde Kullanılanlar</span>
+                <span className="text-[11px] font-medium text-[#5C6166]">
+                  {tx('Modelde Kullanılanlar', 'Used in Model')}
+                </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {modelColors.map((c) => (
-                    <button
-                      key={`m-${c.id}`}
-                      type="button"
-                      title={c.name}
-                      aria-label={`Renk seç: ${c.name}`}
-                      onClick={() => {
-                        setSelectedColorId(c.id);
-                        if (tool === 'eraser') setTool('brush');
-                      }}
-                      style={{ backgroundColor: c.hex }}
-                      className={`w-7 h-7 rounded-md border cursor-pointer transition-transform ${
-                        selectedColorId === c.id
-                          ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-105'
-                          : 'border-black/20 hover:scale-105'
-                      }`}
-                    />
-                  ))}
+                  {modelColors.map((c) => {
+                    const cLabel = getLocalizedColorName(c.id, c.name, lang);
+                    return (
+                      <button
+                        key={`m-${c.id}`}
+                        type="button"
+                        title={cLabel}
+                        aria-label={tx(`Renk seç: ${cLabel}`, `Select color: ${cLabel}`)}
+                        onClick={() => {
+                          setSelectedColorId(c.id);
+                          if (tool === 'eraser') setTool('brush');
+                        }}
+                        style={{ backgroundColor: c.hex }}
+                        className={`w-7 h-7 rounded-md border cursor-pointer transition-transform ${
+                          selectedColorId === c.id
+                            ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-105'
+                            : 'border-black/20 hover:scale-105'
+                        }`}
+                      />
+                    );
+                  })}
                 </div>
               </div>
             )}
 
             <div className="space-y-1">
-              <span className="text-[11px] font-medium text-[#5C6166]">Tüm Filament Paleti</span>
+              <span className="text-[11px] font-medium text-[#5C6166]">
+                {tx('Tüm Filament Paleti', 'Full Filament Palette')}
+              </span>
               <div className="grid grid-cols-10 sm:grid-cols-13 gap-1.5">
-                {PLA_PALETTE.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    title={c.name}
-                    aria-label={`Palet rengi: ${c.name}`}
-                    onClick={() => {
-                      setSelectedColorId(c.id);
-                      if (tool === 'eraser') setTool('brush');
-                    }}
-                    style={{ backgroundColor: c.hex }}
-                    className={`aspect-square rounded-[4px] border cursor-pointer transition-transform ${
-                      selectedColorId === c.id
-                        ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-110'
-                        : 'border-black/15 hover:scale-105'
-                    }`}
-                  />
-                ))}
+                {PLA_PALETTE.map((c) => {
+                  const cLabel = getLocalizedColorName(c.id, c.name, lang);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      title={cLabel}
+                      aria-label={tx(`Palet rengi: ${cLabel}`, `Palette color: ${cLabel}`)}
+                      onClick={() => {
+                        setSelectedColorId(c.id);
+                        if (tool === 'eraser') setTool('brush');
+                      }}
+                      style={{ backgroundColor: c.hex }}
+                      className={`aspect-square rounded-[4px] border cursor-pointer transition-transform ${
+                        selectedColorId === c.id
+                          ? 'ring-2 ring-[#D9381E] ring-offset-1 border-black/30 scale-110'
+                          : 'border-black/15 hover:scale-105'
+                      }`}
+                    />
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -614,7 +648,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         <div className="flex-1 flex flex-col min-w-0 min-h-[300px] bg-[#EFEFEA]">
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-display font-semibold text-[#1E2022]">Canlı 3B Önizleme</span>
+              <span className="font-display font-semibold text-[#1E2022]">
+                {tx('Canlı 3B Önizleme', 'Live 3D Preview')}
+              </span>
               {grid.height > 1 && (
                 <button
                   type="button"
@@ -627,12 +663,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                   }`}
                 >
                   <Layers className="w-3 h-3" />
-                  Katman Ayır
+                  {tx('Katman Ayır', 'Explode')}
                 </button>
               )}
             </div>
             <span className="font-mono tabular-nums text-[#5C6166]">
-              {model.stats.brickCount} tuğla · {model.stats.colorCount} renk · ~{model.stats.estimatedGramsPla} g PLA
+              {model.stats.brickCount} {tx('tuğla', 'bricks')} · {model.stats.colorCount}{' '}
+              {tx('renk', 'colors')} · ~{model.stats.estimatedGramsPla} g PLA
             </span>
           </div>
           <div className="flex-1 min-h-0">

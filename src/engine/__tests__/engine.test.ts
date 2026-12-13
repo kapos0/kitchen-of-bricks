@@ -35,6 +35,13 @@ import { generateLocal3DModelFromPrompt } from '../local3dGenerator';
 import { sanitizeAndEnhanceAiRecipe } from '../aiRecipeSanitizer';
 import { parseProjectFromJson, serializeProjectToJson } from '../projectStorage';
 import { slugifyTurkish } from '../utils';
+import {
+  detectInitialLanguage,
+  getLocalizedColorName,
+  getLocalizedModelMeta,
+  PALETTE_EN_NAMES,
+  PRESET_EN_META,
+} from '../../i18n/catalog';
 import type { ModelRecipe, VoxelGrid } from '../types';
 
 test('PLA palette contains 36-40 realistic colors and nearest color matching works', () => {
@@ -1657,3 +1664,68 @@ test('expanded local 3D generator builds 10 new archetypes and prompt-detected c
   assert.ok(allFeatureNames.includes('Gözlük'), 'Expected glasses details');
   assert.ok(allFeatureNames.includes('Asa'), 'Expected staff part');
 });
+
+test('i18n language detection, full TR/EN catalog coverage, and English booklet/CSV exports work cleanly', () => {
+  // Priority: URL ?lang > localStorage > navigator.language > default 'tr'
+  assert.equal(detectInitialLanguage('?lang=en', 'tr', 'tr-TR'), 'en');
+  assert.equal(detectInitialLanguage('?lang=tr', 'en', 'en-US'), 'tr');
+  assert.equal(detectInitialLanguage('', 'en', 'tr-TR'), 'en');
+  assert.equal(detectInitialLanguage('', 'tr', 'en-US'), 'tr');
+  assert.equal(detectInitialLanguage('', null, 'tr-TR'), 'tr');
+  assert.equal(detectInitialLanguage('', null, 'en-US'), 'en');
+  assert.equal(detectInitialLanguage('', null, 'de-DE'), 'en');
+  assert.equal(detectInitialLanguage('', null, null), 'tr');
+
+  // Every PLA palette color has an English translation
+  for (const color of PLA_PALETTE) {
+    assert.ok(
+      typeof PALETTE_EN_NAMES[color.id] === 'string' && PALETTE_EN_NAMES[color.id].trim().length > 0,
+      `Missing English name for PLA color "${color.id}"`,
+    );
+    assert.equal(getLocalizedColorName(color.id, color.name, 'en'), PALETTE_EN_NAMES[color.id]);
+    assert.equal(getLocalizedColorName(color.id, color.name, 'tr'), color.name);
+  }
+
+  // Every preset template has complete English metadata
+  for (const preset of PRESET_TEMPLATES) {
+    const enMeta = PRESET_EN_META[preset.id];
+    assert.ok(enMeta, `Missing PRESET_EN_META entry for preset "${preset.id}"`);
+    assert.ok(enMeta.title.trim().length > 0, `Empty English title for "${preset.id}"`);
+    assert.ok(enMeta.description.trim().length > 0, `Empty English description for "${preset.id}"`);
+    const localized = getLocalizedModelMeta(
+      preset.id,
+      { title: preset.recipe.title, description: preset.recipe.description },
+      'en',
+    );
+    assert.equal(localized.title, enMeta.title);
+    assert.equal(localized.description, enMeta.description);
+  }
+
+  // English CSV BOM and English printable HTML booklet
+  const chickenPreset = PRESET_TEMPLATES.find((p) => p.id === 'minecraft-tavuk');
+  assert.ok(chickenPreset);
+  const enModel = buildModelFromRecipe(
+    {
+      ...chickenPreset.recipe,
+      title: PRESET_EN_META['minecraft-tavuk'].title,
+      description: PRESET_EN_META['minecraft-tavuk'].description,
+    },
+    { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 },
+  );
+
+  const enCsv = generateBomCsv(enModel, 'en');
+  assert.ok(enCsv.includes('Color;Hex Code;Brick Size'), 'English CSV header expected');
+  assert.ok(enCsv.includes('"TOTAL"'), 'English TOTAL row expected');
+  assert.ok(enCsv.includes('Snow White'), 'English color name expected in CSV');
+  assert.ok(!enCsv.includes('TOPLAM'), 'Turkish TOTAL label should not appear in English CSV');
+
+  const enHtml = generatePrintableBookletHtml(enModel, 'en');
+  assert.ok(enHtml.includes('<html lang="en">'), 'English html lang attribute expected');
+  assert.ok(enHtml.includes('Assembly Booklet'), 'English Assembly Booklet heading expected');
+  assert.ok(enHtml.includes('Print / Save PDF'), 'English print button label expected');
+  assert.ok(enHtml.includes('Full Bill of Materials (BOM)'), 'English BOM heading expected');
+  assert.ok(enHtml.includes('Layer 1 /'), 'English Layer label expected');
+  assert.ok(!enHtml.includes('Montaj Kitapçığı'), 'No Turkish booklet title in English HTML');
+  assert.ok(!enHtml.includes('Tam Parça Listesi'), 'No Turkish BOM heading in English HTML');
+});
+

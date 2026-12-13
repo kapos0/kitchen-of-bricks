@@ -2,6 +2,7 @@ import { getColorById } from './palette';
 import { buildBom } from './voxelEngine';
 import { buildDovetailSvgPolygon } from './utils';
 import { CREATOR_INFO } from '../config/creator';
+import { getLocalizedColorName, type Language } from '../i18n/catalog';
 import type { BuiltModel } from './types';
 
 function escapeHtml(str: string): string {
@@ -14,31 +15,37 @@ function escapeHtml(str: string): string {
 }
 
 /**
- * Generates a UTF-8 with BOM CSV Bill of Materials (BOM) in Turkish.
+ * Generates a UTF-8 with BOM CSV Bill of Materials (BOM) in Turkish or English.
  */
-export function generateBomCsv(model: BuiltModel): string {
-  const header = [
-    'Renk',
-    'Renk Kodu',
-    'Parça Ölçüsü',
-    'Adet',
-    'Parça Başına Çivi',
-    'Toplam Çivi',
-    'Tahmini PLA (g)',
-  ];
-  const rows = model.bom.map((entry) => [
-    `"${entry.colorName.replace(/"/g, '""')}"`,
-    entry.hex,
-    entry.typeLabel,
-    String(entry.count),
-    String(entry.studsPerBrick),
-    String(entry.count * entry.studsPerBrick),
-    entry.estimatedGramsPla.toFixed(1),
-  ]);
+export function generateBomCsv(model: BuiltModel, lang: Language = 'tr'): string {
+  const isEn = lang === 'en';
+  const header = isEn
+    ? ['Color', 'Hex Code', 'Brick Size', 'Quantity', 'Studs per Brick', 'Total Studs', 'Est. PLA (g)']
+    : [
+        'Renk',
+        'Renk Kodu',
+        'Parça Ölçüsü',
+        'Adet',
+        'Parça Başına Çivi',
+        'Toplam Çivi',
+        'Tahmini PLA (g)',
+      ];
+  const rows = model.bom.map((entry) => {
+    const colorName = getLocalizedColorName(entry.colorId, entry.colorName, lang);
+    return [
+      `"${colorName.replace(/"/g, '""')}"`,
+      entry.hex,
+      entry.typeLabel,
+      String(entry.count),
+      String(entry.studsPerBrick),
+      String(entry.count * entry.studsPerBrick),
+      entry.estimatedGramsPla.toFixed(1),
+    ];
+  });
   const totalRow = [
-    '"TOPLAM"',
+    isEn ? '"TOTAL"' : '"TOPLAM"',
     '-',
-    `${model.stats.colorCount} renk`,
+    isEn ? `${model.stats.colorCount} colors` : `${model.stats.colorCount} renk`,
     String(model.stats.brickCount),
     '-',
     String(model.stats.voxelCount),
@@ -51,7 +58,8 @@ export function generateBomCsv(model: BuiltModel): string {
  * Generates a standalone, cleanly styled, print-to-PDF HTML assembly booklet
  * with cover summary, full BOM table, and SVG top-down 2D layer grids for every layer.
  */
-export function generatePrintableBookletHtml(model: BuiltModel): string {
+export function generatePrintableBookletHtml(model: BuiltModel, lang: Language = 'tr'): string {
+  const isEn = lang === 'en';
   const cellSize = 26;
   const pad = 28;
   const svgW = model.finalGrid.width * cellSize + pad * 2;
@@ -128,25 +136,39 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
       }
 
       const bomItemsHtml = layerBom
-        .map(
-          (item) => `
+        .map((item) => {
+          const cName = getLocalizedColorName(item.colorId, item.colorName, lang);
+          return `
           <div class="part-item">
             <span class="swatch" style="background:${item.hex}"></span>
-            <span class="part-name">${escapeHtml(item.colorName)} · <strong>${escapeHtml(item.typeLabel)}</strong></span>
+            <span class="part-name">${escapeHtml(cName)} · <strong>${escapeHtml(item.typeLabel)}</strong></span>
             <span class="part-qty">×${item.count}</span>
           </div>
-        `,
-        )
+        `;
+        })
         .join('');
 
       const sideLockedInLayer = layerBricks.filter((b) => b.assemblyRole === 'side-locked').length;
-      const lockMeta = sideLockedInLayer > 0 ? ` · ${sideLockedInLayer} yandan kilitli` : '';
+      const lockMeta =
+        sideLockedInLayer > 0
+          ? isEn
+            ? ` · ${sideLockedInLayer} side-locked`
+            : ` · ${sideLockedInLayer} yandan kilitli`
+          : '';
+      const axisLabel =
+        layerIndex % 2 === 0
+          ? isEn
+            ? 'X-axis'
+            : 'X ekseni'
+          : isEn
+            ? 'Z-axis'
+            : 'Z ekseni';
 
       return `
         <section class="layer-card">
           <div class="layer-head">
-            <h2>Katman ${layerIndex + 1} / ${model.layers.length}</h2>
-            <span class="meta">${layerBricks.length} tuğla · Yön: ${layerIndex % 2 === 0 ? 'X ekseni' : 'Z ekseni'}${lockMeta}</span>
+            <h2>${isEn ? 'Layer' : 'Katman'} ${layerIndex + 1} / ${model.layers.length}</h2>
+            <span class="meta">${layerBricks.length} ${isEn ? 'bricks' : 'tuğla'} · ${isEn ? 'Axis' : 'Yön'}: ${axisLabel}${lockMeta}</span>
           </div>
           <div class="layer-body">
             <div class="grid-wrap">
@@ -158,7 +180,7 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
               </svg>
             </div>
             <div class="parts-box">
-              <h3>Bu Katmandaki Parçalar</h3>
+              <h3>${isEn ? 'Parts in This Layer' : 'Bu Katmandaki Parçalar'}</h3>
               ${bomItemsHtml}
             </div>
           </div>
@@ -168,24 +190,25 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
     .join('');
 
   const fullBomRows = model.bom
-    .map(
-      (b) => `
+    .map((b) => {
+      const cName = getLocalizedColorName(b.colorId, b.colorName, lang);
+      return `
       <tr>
-        <td><span class="swatch" style="background:${b.hex}"></span> ${escapeHtml(b.colorName)}</td>
+        <td><span class="swatch" style="background:${b.hex}"></span> ${escapeHtml(cName)}</td>
         <td class="mono">${b.typeLabel}</td>
         <td class="mono">${b.count}</td>
         <td class="mono">${b.count * b.studsPerBrick}</td>
         <td class="mono">${b.estimatedGramsPla.toFixed(1)} g</td>
       </tr>
-    `,
-    )
+    `;
+    })
     .join('');
 
   return `<!doctype html>
-<html lang="tr">
+<html lang="${isEn ? 'en' : 'tr'}">
 <head>
   <meta charset="UTF-8" />
-  <title>${escapeHtml(model.title)} — Brick'kitchen Montaj Kitapçığı</title>
+  <title>${escapeHtml(model.title)} — Brick'kitchen ${isEn ? 'Assembly Booklet' : 'Montaj Kitapçığı'}</title>
   <style>
     * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1E2022; background: #F7F7F5; margin: 0; padding: 32px; }
@@ -239,40 +262,42 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
   <div class="container">
     <div class="header">
       <div>
-        <div class="brand">Brick'kitchen · Montaj Kitapçığı</div>
+        <div class="brand">Brick'kitchen · ${isEn ? 'Assembly Booklet' : 'Montaj Kitapçığı'}</div>
         <h1>${escapeHtml(model.title)}</h1>
         <p class="desc">${escapeHtml(model.description)}</p>
       </div>
-      <button class="print-btn" onclick="window.print()">Yazdır / PDF Kaydet</button>
+      <button class="print-btn" onclick="window.print()">${isEn ? 'Print / Save PDF' : 'Yazdır / PDF Kaydet'}</button>
     </div>
 
     <div class="summary">
-      <div class="stat"><div class="stat-label">Toplam Tuğla</div><div class="stat-val">${model.stats.brickCount}</div></div>
-      <div class="stat"><div class="stat-label">Katman Sayısı</div><div class="stat-val">${model.stats.layerCount}</div></div>
-      <div class="stat"><div class="stat-label">Filament Rengi</div><div class="stat-val">${model.stats.colorCount}</div></div>
-      <div class="stat"><div class="stat-label">Tahmini PLA</div><div class="stat-val">~${model.stats.estimatedGramsPla} g</div></div>
+      <div class="stat"><div class="stat-label">${isEn ? 'Total Bricks' : 'Toplam Tuğla'}</div><div class="stat-val">${model.stats.brickCount}</div></div>
+      <div class="stat"><div class="stat-label">${isEn ? 'Layers' : 'Katman Sayısı'}</div><div class="stat-val">${model.stats.layerCount}</div></div>
+      <div class="stat"><div class="stat-label">${isEn ? 'Filament Colors' : 'Filament Rengi'}</div><div class="stat-val">${model.stats.colorCount}</div></div>
+      <div class="stat"><div class="stat-label">${isEn ? 'Estimated PLA' : 'Tahmini PLA'}</div><div class="stat-val">~${model.stats.estimatedGramsPla} g</div></div>
     </div>
     ${
       model.stats.sideLockPairCount > 0
-        ? `<p class="desc" style="margin:-14px 0 22px;"><strong>Yandan Geçmeli Kilit Aktif:</strong> ${model.stats.sideLockPairCount} dikey kırlangıç geçme kilidi (${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi). Kırmızı işaretli tırnaklı parçaları üstten dikey olarak koyu kanallı taşıyıcı tuğlalara kaydırın.</p>`
+        ? isEn
+          ? `<p class="desc" style="margin:-14px 0 22px;"><strong>Side Dovetail Locks Active:</strong> ${model.stats.sideLockPairCount} vertical dovetail joints (${model.stats.sideLockedBrickCount} bricks interlocked). Slide red-marked tab pieces vertically from above into the dark-marked slot bricks.</p>`
+          : `<p class="desc" style="margin:-14px 0 22px;"><strong>Yandan Geçmeli Kilit Aktif:</strong> ${model.stats.sideLockPairCount} dikey kırlangıç geçme kilidi (${model.stats.sideLockedBrickCount} çıkıntı tuğlası sabitlendi). Kırmızı işaretli tırnaklı parçaları üstten dikey olarak koyu kanallı taşıyıcı tuğlalara kaydırın.</p>`
         : ''
     }
 
-    <h2>Tam Parça Listesi (BOM)</h2>
+    <h2>${isEn ? 'Full Bill of Materials (BOM)' : 'Tam Parça Listesi (BOM)'}</h2>
     <table class="bom-table">
       <thead>
         <tr>
-          <th>Renk</th>
-          <th>Ölçü</th>
-          <th>Adet</th>
-          <th>Toplam Çivi</th>
-          <th>Tahmini PLA</th>
+          <th>${isEn ? 'Color' : 'Renk'}</th>
+          <th>${isEn ? 'Size' : 'Ölçü'}</th>
+          <th>${isEn ? 'Qty' : 'Adet'}</th>
+          <th>${isEn ? 'Total Studs' : 'Toplam Çivi'}</th>
+          <th>${isEn ? 'Est. PLA' : 'Tahmini PLA'}</th>
         </tr>
       </thead>
       <tbody>${fullBomRows}</tbody>
       <tfoot>
         <tr style="font-weight:700;background:#F2F2EE;">
-          <td>TOPLAM (${model.stats.colorCount} renk)</td>
+          <td>${isEn ? `TOTAL (${model.stats.colorCount} colors)` : `TOPLAM (${model.stats.colorCount} renk)`}</td>
           <td class="mono">—</td>
           <td class="mono">${model.stats.brickCount}</td>
           <td class="mono">${model.stats.voxelCount}</td>
@@ -284,7 +309,7 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
     ${layersHtml}
 
     <footer class="booklet-footer">
-      <span><strong>${escapeHtml(CREATOR_INFO.appName)}</strong> · Geliştirici: ${escapeHtml(CREATOR_INFO.authorName)} (${escapeHtml(CREATOR_INFO.licenseShort)})</span>
+      <span><strong>${escapeHtml(CREATOR_INFO.appName)}</strong> · ${isEn ? 'Creator' : 'Geliştirici'}: ${escapeHtml(CREATOR_INFO.authorName)} (${escapeHtml(CREATOR_INFO.licenseShort)})</span>
       <a href="${escapeHtml(CREATOR_INFO.repoUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(CREATOR_INFO.repoUrl)}</a>
     </footer>
   </div>

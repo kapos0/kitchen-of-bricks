@@ -38,6 +38,12 @@ import type {
   PrintProfile,
 } from '../engine/types';
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
+import { useI18n } from '../i18n/i18n';
+import {
+  getLocalizedColorName,
+  getLocalizedPrinterName,
+  type Language,
+} from '../i18n/catalog';
 
 interface PrintExportTabProps {
   model: BuiltModel;
@@ -61,21 +67,22 @@ interface PrintExportTabProps {
   onSelectedPlateColorIdChange: (colorId: string | null) => void;
 }
 
-
-function formatDurationTurkish(totalMinutes: number): string {
+function formatDuration(totalMinutes: number, lang: Language): string {
   const hours = Math.floor(totalMinutes / 60);
   const mins = Math.round(totalMinutes % 60);
-  if (hours <= 0) return `${mins} dk`;
-  if (mins === 0) return `${hours} sa`;
-  return `${hours} sa ${mins} dk`;
+  const hUnit = lang === 'en' ? 'h' : 'sa';
+  const mUnit = lang === 'en' ? 'm' : 'dk';
+  if (hours <= 0) return `${mins} ${mUnit}`;
+  if (mins === 0) return `${hours} ${hUnit}`;
+  return `${hours} ${hUnit} ${mins} ${mUnit}`;
 }
 
-const CAMERA_SHORTCUTS: Array<{ key: CameraPresetKey; label: string }> = [
-  { key: 'iso', label: '3B' },
-  { key: 'top', label: 'Üst' },
-  { key: 'front', label: 'Ön' },
-  { key: 'side', label: 'Yan' },
-  { key: 'reset', label: 'Sıfırla' },
+const CAMERA_SHORTCUTS: Array<{ key: CameraPresetKey; tr: string; en: string }> = [
+  { key: 'iso', tr: '3B', en: '3D' },
+  { key: 'top', tr: 'Üst', en: 'Top' },
+  { key: 'front', tr: 'Ön', en: 'Front' },
+  { key: 'side', tr: 'Yan', en: 'Side' },
+  { key: 'reset', tr: 'Sıfırla', en: 'Reset' },
 ];
 
 export const PrintExportTab: React.FC<PrintExportTabProps> = ({
@@ -99,6 +106,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   selectedPlateColorId,
   onSelectedPlateColorIdChange,
 }) => {
+  const { lang, isEn, tx } = useI18n();
   const [isZipping, setIsZipping] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
@@ -106,7 +114,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   // Integrated 3D Printer Preview state
   const [selectedPrinterId, setSelectedPrinterId] = useState<string>(PRINTER_PRESETS[0].id);
   const [customInputs, setCustomInputs] = useState({ widthMm: '200', depthMm: '200', heightMm: '200' });
-  const [plaPriceInput, setPlaPriceInput] = useState<string>('850');
+  const [plaPriceTryInput, setPlaPriceTryInput] = useState<string>('850');
+  const [plaPriceUsdInput, setPlaPriceUsdInput] = useState<string>('22');
   const [externalStl, setExternalStl] = useState<ExternalStlAnalysis | null>(null);
   const [sourceMode, setSourceMode] = useState<'model' | 'external'>('model');
   const [printerViewMode, setPrinterViewMode] = useState<'print-layout' | 'assembled'>('print-layout');
@@ -121,10 +130,16 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     return Math.min(500, Math.max(60, Math.round(n)));
   };
 
-  const clampPrice = (raw: string) => {
+  const clampPriceTry = (raw: string) => {
     const n = Number(raw);
     if (!Number.isFinite(n) || raw.trim() === '') return 850;
     return Math.min(5000, Math.max(100, Math.round(n)));
+  };
+
+  const clampPriceUsd = (raw: string) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || raw.trim() === '') return 22;
+    return Math.min(200, Math.max(5, Math.round(n)));
   };
 
   const customSize = {
@@ -132,18 +147,27 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     depthMm: clampDim(customInputs.depthMm),
     heightMm: clampDim(customInputs.heightMm),
   };
-  const plaPricePerKg = clampPrice(plaPriceInput);
+  const plaPricePerKg = isEn ? clampPriceUsd(plaPriceUsdInput) : clampPriceTry(plaPriceTryInput);
+  const formatCost = (grams: number) => {
+    const cost = (grams / 1000) * plaPricePerKg;
+    return isEn ? `~$${cost.toFixed(2)}` : `~${cost.toFixed(1)} ₺`;
+  };
 
-  const activePrinter: PrinterPreset =
+  const rawActivePrinter: PrinterPreset =
     selectedPrinterId === 'custom'
       ? {
           id: 'custom',
-          name: 'Özel Tabla',
+          name: tx('Özel Tabla', 'Custom Bed'),
           widthMm: customSize.widthMm,
           depthMm: customSize.depthMm,
           heightMm: customSize.heightMm,
         }
       : PRINTER_PRESETS.find((p) => p.id === selectedPrinterId) ?? PRINTER_PRESETS[0];
+
+  const activePrinter: PrinterPreset = {
+    ...rawActivePrinter,
+    name: getLocalizedPrinterName(rawActivePrinter.id, rawActivePrinter.name, lang),
+  };
 
   const showingExternal = sourceMode === 'external' && externalStl !== null;
 
@@ -152,12 +176,18 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     if (exportMode !== 'mosaic2d') return null;
     if (model.stats.layerCount <= 1) return model;
     const flatGrid = project3DGridTo2DMosaicGrid(model.rawGrid, 16);
-    const title2d = model.title.includes('(2B') ? model.title : `${model.title} (2B Mozaik)`;
+    const title2d =
+      model.title.includes('(2B') || model.title.includes('(2D')
+        ? model.title
+        : `${model.title} (${tx('2B Mozaik', '2D Mosaic')})`;
     return buildModelFromGrid(
       flatGrid,
       {
         title: title2d,
-        description: 'Renk bazlı ayrı baskı ve yandan geçmeli kilit için 2B mozaik modeli.',
+        description: tx(
+          'Renk bazlı ayrı baskı ve yandan geçmeli kilit için 2B mozaik modeli.',
+          '2D mosaic model engineered for per-color flat printing with side dovetail locks.',
+        ),
       },
       {
         hollowEnabled: false,
@@ -167,7 +197,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
         printProfile,
       },
     );
-  }, [exportMode, model, sideLocksEnabled, pitchMm, toleranceMm, printProfile]);
+  }, [exportMode, model, sideLocksEnabled, pitchMm, toleranceMm, printProfile, tx]);
 
   const activeModel = exportMode === 'mosaic2d' && mosaic2DModel ? mosaic2DModel : model;
   const isPlateMode = exportMode === 'modular' || exportMode === 'mosaic2d';
@@ -293,8 +323,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           p.summary.plateDepthMm > activePrinter.depthMm ||
           brickHeightWithStudMm > activePrinter.heightMm,
       )
-      .map((p) => p.summary.colorName);
-  }, [plateLayouts, activePrinter, brickHeightWithStudMm]);
+      .map((p) => getLocalizedColorName(p.summary.colorId, p.summary.colorName, lang));
+  }, [plateLayouts, activePrinter, brickHeightWithStudMm, lang]);
 
   const showingFlatPlate =
     !showingExternal && isPlateMode && printerViewMode === 'print-layout' && activePlateLayout !== null;
@@ -305,61 +335,71 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     if (showingExternal && externalStl) {
       return {
         title: externalStl.fileName,
-        subtitle: 'Harici .STL Dosyası',
+        subtitle: tx('Harici .STL Dosyası', 'External .STL File'),
         widthMm: externalStl.sizeXMm,
         depthMm: externalStl.sizeYMm,
         heightMm: externalStl.sizeZMm,
         volumeCm3: externalStl.volumeCm3,
         gramsPla: externalStl.estimatedGramsPla,
         printMinutes: externalStl.estimatedPrintMinutes,
-        costTry: Number(((externalStl.estimatedGramsPla / 1000) * plaPricePerKg).toFixed(1)),
       };
     }
 
     if (showingFlatPlate && activePlateLayout) {
       const s = activePlateLayout.summary;
+      const colorLabel = getLocalizedColorName(s.colorId, s.colorName, lang);
       const plateMinutes = Math.max(8, Math.round(s.estimatedGramsPla * 4.8 + 8));
       return {
-        title: `${s.colorName} Tablası (${s.brickCount} tuğla)`,
-        subtitle: `${exportMode === 'mosaic2d' ? '2B Mozaik' : 'Parçalı 3B'} · ${pitchMm} mm · Tol. ${toleranceMm.toFixed(2)} mm · Aralık ${activePlateLayout.effectiveGapMm} mm`,
+        title: tx(
+          `${colorLabel} Tablası (${s.brickCount} tuğla)`,
+          `${colorLabel} Plate (${s.brickCount} bricks)`,
+        ),
+        subtitle: tx(
+          `${exportMode === 'mosaic2d' ? '2B Mozaik' : 'Parçalı 3B'} · ${pitchMm} mm · Tol. ${toleranceMm.toFixed(2)} mm · Aralık ${activePlateLayout.effectiveGapMm} mm`,
+          `${exportMode === 'mosaic2d' ? '2D Mosaic' : 'Modular 3D'} · ${pitchMm} mm · Tol. ${toleranceMm.toFixed(2)} mm · Gap ${activePlateLayout.effectiveGapMm} mm`,
+        ),
         widthMm: s.plateWidthMm,
         depthMm: s.plateDepthMm,
         heightMm: brickHeightWithStudMm,
         volumeCm3: s.estimatedVolumeCm3,
         gramsPla: s.estimatedGramsPla,
         printMinutes: plateMinutes,
-        costTry: Number(((s.estimatedGramsPla / 1000) * plaPricePerKg).toFixed(1)),
       };
     }
 
     if (showingMonoModeB && monoMetrics) {
       return {
-        title: `${activeModel.title} (Tek Parça)`,
-        subtitle: `Monolitik · ${pitchMm} mm${
-          includeAutoSupports && monoMetrics.supportPillarCount > 0
-            ? ` · ${monoMetrics.supportPillarCount} destek direği`
-            : ' · Desteksiz'
-        }`,
+        title: `${activeModel.title} (${tx('Tek Parça', 'Monolithic')})`,
+        subtitle: tx(
+          `Monolitik · ${pitchMm} mm${
+            includeAutoSupports && monoMetrics.supportPillarCount > 0
+              ? ` · ${monoMetrics.supportPillarCount} destek direği`
+              : ' · Desteksiz'
+          }`,
+          `Monolithic · ${pitchMm} mm${
+            includeAutoSupports && monoMetrics.supportPillarCount > 0
+              ? ` · ${monoMetrics.supportPillarCount} support pillars`
+              : ' · Support-free'
+          }`,
+        ),
         widthMm: monoMetrics.widthMm,
         depthMm: monoMetrics.depthMm,
         heightMm: monoMetrics.heightMm,
         volumeCm3: monoMetrics.volumeCm3,
         gramsPla: monoMetrics.estimatedGramsPla,
         printMinutes: monoMetrics.estimatedPrintMinutes,
-        costTry: Number(((monoMetrics.estimatedGramsPla / 1000) * plaPricePerKg).toFixed(1)),
       };
     }
 
     return {
-      title: `${activeModel.title} (Birleştirilmiş)`,
-      subtitle: `${activeModel.stats.brickCount} tuğla · ${pitchMm} mm`,
+      title: `${activeModel.title} (${tx('Birleştirilmiş', 'Assembled')})`,
+      subtitle: `${activeModel.stats.brickCount} ${tx('tuğla', 'bricks')} · ${pitchMm} mm`,
       widthMm: activeModel.stats.widthMm,
       depthMm: activeModel.stats.depthMm,
       heightMm: activeModel.stats.heightMm,
       volumeCm3: activeModel.stats.estimatedVolumeCm3,
       gramsPla: activeModel.stats.estimatedGramsPla,
       printMinutes: activeModel.stats.estimatedPrintMinutes,
-      costTry: Number(((activeModel.stats.estimatedGramsPla / 1000) * plaPricePerKg).toFixed(1)),
     };
   }, [
     showingExternal,
@@ -374,7 +414,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     toleranceMm,
     includeAutoSupports,
     brickHeightWithStudMm,
-    plaPricePerKg,
+    lang,
+    tx,
   ]);
 
   const fitsWidth = previewMetrics.widthMm <= activePrinter.widthMm;
@@ -390,7 +431,6 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     exportMode === 'monolithic' && monoMetrics
       ? monoMetrics.estimatedGramsPla
       : activeModel.stats.estimatedGramsPla;
-  const totalModelCostTry = Number(((totalModelGrams / 1000) * plaPricePerKg).toFixed(1));
 
   // File downloads
   const handleDownloadPlateStl = (colorId: string) => {
@@ -403,10 +443,14 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     if (!plate) return;
     const blob = new Blob([plate.buffer], { type: 'model/stl' });
     const profileTag = printProfile === 'eco' ? 'eco' : 'std';
-    const modeTag = exportMode === 'mosaic2d' ? '2b' : '3b';
+    const modeTag = exportMode === 'mosaic2d' ? (isEn ? '2d' : '2b') : isEn ? '3d' : '3b';
+    const colorLabel = getLocalizedColorName(plate.colorId, plate.colorName, lang);
     downloadBlob(blob, `${slugify(activeModel.title)}-${modeTag}-${plate.colorId}-${profileTag}-${pitchMm}mm.stl`);
     setStatusNotice(
-      `${plate.colorName} baskı tablası indirildi (${plate.brickCount} tuğla · ~${plate.estimatedGramsPla} g PLA).`,
+      tx(
+        `${colorLabel} baskı tablası indirildi (${plate.brickCount} tuğla · ~${plate.estimatedGramsPla} g PLA).`,
+        `${colorLabel} print plate downloaded (${plate.brickCount} bricks · ~${plate.estimatedGramsPla} g PLA).`,
+      ),
     );
   };
 
@@ -426,41 +470,63 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       const zip = new JSZip();
       const baseSlug = slugify(activeModel.title);
       const profileTag = printProfile === 'eco' ? 'eco' : 'std';
-      const modeTag = exportMode === 'mosaic2d' ? '2b' : '3b';
-      const platesFolder = zip.folder('renk-tablalari-stl');
+      const modeTag = exportMode === 'mosaic2d' ? (isEn ? '2d' : '2b') : isEn ? '3d' : '3b';
+      const platesFolder = zip.folder(tx('renk-tablalari-stl', 'color-plates-stl'));
       for (const plate of platesWithBuffers) {
         platesFolder?.file(
           `${baseSlug}-${modeTag}-${plate.colorId}-${profileTag}-${pitchMm}mm.stl`,
           plate.buffer,
         );
       }
-      zip.file(`${baseSlug}-parca-listesi-bom.csv`, generateBomCsv(activeModel));
-      zip.file(`${baseSlug}-montaj-kitapcigi.html`, generatePrintableBookletHtml(activeModel));
+      zip.file(
+        `${baseSlug}-${tx('parca-listesi-bom', 'parts-bom')}.csv`,
+        generateBomCsv(activeModel, lang),
+      );
+      zip.file(
+        `${baseSlug}-${tx('montaj-kitapcigi', 'assembly-booklet')}.html`,
+        generatePrintableBookletHtml(activeModel, lang),
+      );
 
       const blob = await zip.generateAsync({ type: 'blob' });
-      downloadBlob(blob, `${baseSlug}-${modeTag}-paketi.zip`);
+      downloadBlob(blob, `${baseSlug}-${modeTag}-${tx('paketi', 'bundle')}.zip`);
       setStatusNotice(
-        `${platesWithBuffers.length} renk STL tablası, CSV parça listesi ve montaj kitapçığı ZIP olarak indirildi.`,
+        tx(
+          `${platesWithBuffers.length} renk STL tablası, CSV parça listesi ve montaj kitapçığı ZIP olarak indirildi.`,
+          `Downloaded ZIP bundle with ${platesWithBuffers.length} color STL plates, CSV BOM, and assembly booklet.`,
+        ),
       );
     } catch {
-      setErrorNotice('ZIP paketi oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.');
+      setErrorNotice(
+        tx(
+          'ZIP paketi oluşturulurken bir hata oluştu. Lütfen tekrar deneyin.',
+          'Failed to build the ZIP bundle. Please try again.',
+        ),
+      );
     } finally {
       setIsZipping(false);
     }
   };
 
   const handleDownloadCsvBom = () => {
-    const csv = generateBomCsv(activeModel);
+    const csv = generateBomCsv(activeModel, lang);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    downloadBlob(blob, `${slugify(activeModel.title)}-parca-listesi-bom.csv`);
-    setStatusNotice('CSV Parça Listesi (BOM) indirildi.');
+    downloadBlob(blob, `${slugify(activeModel.title)}-${tx('parca-listesi-bom', 'parts-bom')}.csv`);
+    setStatusNotice(tx('CSV Parça Listesi (BOM) indirildi.', 'CSV Bill of Materials (BOM) downloaded.'));
   };
 
   const handleDownloadBookletHtml = () => {
-    const html = generatePrintableBookletHtml(activeModel);
+    const html = generatePrintableBookletHtml(activeModel, lang);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    downloadBlob(blob, `${slugify(activeModel.title)}-montaj-kitapcigi.html`);
-    setStatusNotice(`${activeModel.title} montaj kitapçığı (HTML) indirildi.`);
+    downloadBlob(
+      blob,
+      `${slugify(activeModel.title)}-${tx('montaj-kitapcigi', 'assembly-booklet')}.html`,
+    );
+    setStatusNotice(
+      tx(
+        `${activeModel.title} montaj kitapçığı (HTML) indirildi.`,
+        `${activeModel.title} assembly booklet (HTML) downloaded.`,
+      ),
+    );
   };
 
   const handleDownloadMonolithic = () => {
@@ -471,13 +537,22 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       printProfile,
     });
     const blob = new Blob([result.buffer], { type: 'model/stl' });
-    const suffix = includeAutoSupports && activeModel.stats.overhangCount > 0 ? 'monolitik-destekli' : 'monolitik';
+    const suffix =
+      includeAutoSupports && activeModel.stats.overhangCount > 0
+        ? tx('monolitik-destekli', 'monolithic-supported')
+        : tx('monolitik', 'monolithic');
     const profileTag = printProfile === 'eco' ? 'eco' : 'std';
+    const locale = isEn ? 'en-US' : 'tr-TR';
     downloadBlob(blob, `${slugify(activeModel.title)}-${suffix}-${profileTag}-${pitchMm}mm.stl`);
     setStatusNotice(
-      `Tek parça binary STL indirildi (${result.triangleCount.toLocaleString('tr-TR')} üçgen${
-        result.supportPillarCount > 0 ? `, ${result.supportPillarCount} destek direği` : ''
-      }).`,
+      tx(
+        `Tek parça binary STL indirildi (${result.triangleCount.toLocaleString(locale)} üçgen${
+          result.supportPillarCount > 0 ? `, ${result.supportPillarCount} destek direği` : ''
+        }).`,
+        `Monolithic binary STL downloaded (${result.triangleCount.toLocaleString(locale)} triangles${
+          result.supportPillarCount > 0 ? `, ${result.supportPillarCount} support pillars` : ''
+        }).`,
+      ),
     );
   };
 
@@ -485,12 +560,22 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     if (!file) return;
     setStlError(null);
     if (!file.name.toLowerCase().endsWith('.stl')) {
-      setStlError('Lütfen yalnızca .STL uzantılı bir 3B baskı dosyası yükleyin.');
+      setStlError(
+        tx(
+          'Lütfen yalnızca .STL uzantılı bir 3B baskı dosyası yükleyin.',
+          'Please upload a valid .STL 3D print file.',
+        ),
+      );
       return;
     }
     const MAX_STL_BYTES = 30 * 1024 * 1024;
     if (file.size > MAX_STL_BYTES) {
-      setStlError('STL dosyası 30 MB sınırını aşıyor. Lütfen daha küçük bir dosya seçin.');
+      setStlError(
+        tx(
+          'STL dosyası 30 MB sınırını aşıyor. Lütfen daha küçük bir dosya seçin.',
+          'STL file exceeds the 30 MB limit. Please choose a smaller file.',
+        ),
+      );
       return;
     }
     try {
@@ -500,7 +585,12 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       setSourceMode('external');
       previewCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch {
-      setStlError('STL dosyası okunamadı. Dosyanın geçerli bir binary veya ASCII STL olduğundan emin olun.');
+      setStlError(
+        tx(
+          'STL dosyası okunamadı. Dosyanın geçerli bir binary veya ASCII STL olduğundan emin olun.',
+          'Could not read the STL file. Ensure it is a valid binary or ASCII STL mesh.',
+        ),
+      );
     }
   };
 
@@ -520,7 +610,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                Baskı ve STL Modu
+                {tx('Baskı ve STL Modu', 'Print & STL Mode')}
               </h2>
               <span className="text-[11px] font-mono tabular-nums text-[#5C6166]">
                 ~{totalModelGrams} g PLA
@@ -530,7 +620,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div
               className="grid grid-cols-3 gap-1 p-1 bg-[#EAEAE4] rounded-lg"
               role="tablist"
-              aria-label="STL Dışa Aktarım Modu"
+              aria-label={tx('STL Dışa Aktarım Modu', 'STL Export Mode')}
             >
               <button
                 type="button"
@@ -548,7 +638,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 }`}
               >
                 <Layers className="w-3.5 h-3.5 text-[#D9381E]" />
-                <span>Parçalı 3B</span>
+                <span>{tx('Parçalı 3B', 'Modular 3D')}</span>
               </button>
               <button
                 type="button"
@@ -566,7 +656,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 }`}
               >
                 <Box className="w-3.5 h-3.5 text-[#1D5FD6]" />
-                <span>Tek Parça</span>
+                <span>{tx('Tek Parça', 'Monolithic')}</span>
               </button>
               <button
                 type="button"
@@ -585,7 +675,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 }`}
               >
                 <Grid2x2 className="w-3.5 h-3.5 text-[#2E8B47]" />
-                <span>2B Mozaik</span>
+                <span>{tx('2B Mozaik', '2D Mosaic')}</span>
               </button>
             </div>
           </section>
@@ -595,17 +685,24 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E2022]">
                 <Leaf className="w-3.5 h-3.5 text-[#2E8B47]" />
-                Filament Profili
+                {tx('Filament Profili', 'Filament Profile')}
               </span>
               {ecoSavings.savedPct > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-[#F3FAF5] border border-[#2E8B47]/25 text-[10px] font-mono font-semibold text-[#1B5A32]">
                   {printProfile === 'eco'
-                    ? `-%${ecoSavings.savedPct} PLA (-${ecoSavings.savedGrams} g)`
-                    : `Eco ile -%${ecoSavings.savedPct}`}
+                    ? tx(
+                        `-%${ecoSavings.savedPct} PLA (-${ecoSavings.savedGrams} g)`,
+                        `-${ecoSavings.savedPct}% PLA (-${ecoSavings.savedGrams} g)`,
+                      )
+                    : tx(`Eco ile -%${ecoSavings.savedPct}`, `-${ecoSavings.savedPct}% with Eco`)}
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAEAE4]" role="group" aria-label="Filament baskı profili">
+            <div
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#EAEAE4]"
+              role="group"
+              aria-label={tx('Filament baskı profili', 'Filament print profile')}
+            >
               <button
                 type="button"
                 onClick={() => onPrintProfileChange('eco')}
@@ -614,7 +711,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   printProfile === 'eco' ? 'bg-white shadow-2xs' : 'text-[#5C6166] hover:text-[#1E2022]'
                 }`}
               >
-                <span className="block text-[11px] font-semibold text-[#1B5A32]">Ekonomik</span>
+                <span className="block text-[11px] font-semibold text-[#1B5A32]">
+                  {tx('Ekonomik', 'Eco Profile')}
+                </span>
                 <span className="block text-[10px] font-mono tabular-nums text-[#5C6166]">
                   ~{ecoSavings.ecoGrams} g PLA
                 </span>
@@ -627,7 +726,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   printProfile === 'standard' ? 'bg-white shadow-2xs' : 'text-[#5C6166] hover:text-[#1E2022]'
                 }`}
               >
-                <span className="block text-[11px] font-semibold text-[#1E2022]">Standart Profil</span>
+                <span className="block text-[11px] font-semibold text-[#1E2022]">
+                  {tx('Standart Profil', 'Standard')}
+                </span>
                 <span className="block text-[10px] font-mono tabular-nums text-[#5C6166]">
                   ~{ecoSavings.stdGrams} g PLA
                 </span>
@@ -641,10 +742,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="print-pitch-slider" className="text-xs font-semibold text-[#1E2022]">
-                  Fiziksel Çivi (Stud) Ölçeği
+                  {tx('Fiziksel Çivi (Stud) Ölçeği', 'Physical Stud Pitch')}
                 </label>
                 <span className="text-[11px] font-mono tabular-nums font-semibold text-[#D9381E]">
-                  {pitchMm} mm · {physDims.heightMm.toFixed(1)} mm katman
+                  {pitchMm} mm · {physDims.heightMm.toFixed(1)} mm {tx('katman', 'layer')}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
@@ -670,7 +771,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       : 'border-[#E4E4DF] bg-white text-[#1E2022] hover:border-[#BCBCB4]'
                   }`}
                 >
-                  Standart (8 mm)
+                  {tx('Standart (8 mm)', 'Standard (8 mm)')}
                 </button>
               </div>
               <input
@@ -684,9 +785,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 className="w-full h-1.5 bg-[#E4E4DF] rounded-lg cursor-pointer"
               />
               <div className="flex justify-between text-[10px] font-mono text-[#8C9196]">
-                <span>5 mm (En hafif)</span>
-                <span>8 mm (Standart)</span>
-                <span>10 mm (Büyük)</span>
+                <span>{tx('5 mm (En hafif)', '5 mm (Lightest)')}</span>
+                <span>{tx('8 mm (Standart)', '8 mm (Standard)')}</span>
+                <span>{tx('10 mm (Büyük)', '10 mm (Large)')}</span>
               </div>
             </div>
 
@@ -697,7 +798,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <label htmlFor="tolerance-slider" className="text-[#5C6166] font-medium">
-                        Geçme Toleransı
+                        {tx('Geçme Toleransı', 'Fit Tolerance')}
                       </label>
                       <span className="font-mono font-semibold text-[#D9381E]">
                         {toleranceMm.toFixed(2)} mm
@@ -717,7 +818,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <label htmlFor="bedgap-slider" className="text-[#5C6166] font-medium">
-                        Parça Aralığı
+                        {tx('Parça Aralığı', 'Part Spacing')}
                       </label>
                       <span className="font-mono font-semibold text-[#D9381E]">
                         {bedGapMm.toFixed(1)} mm
@@ -744,14 +845,20 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                         htmlFor="print-hollow-toggle"
                         className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
                       >
-                        İçi Boşalt (Ekonomik Kabuk)
+                        {tx('İçi Boşalt (Ekonomik Kabuk)', 'Hollow Interior (Eco Shell)')}
                       </label>
                       <p className="text-[10px] text-[#5C6166]">
                         {hollowEnabled
                           ? activeModel.stats.hollowedSavedCount > 0
-                            ? `${activeModel.stats.hollowedSavedCount} iç blok boşaltıldı`
-                            : 'İnce kabuk (ek boşaltma gerekmedi)'
-                          : 'Dolu iç gövde aktif'}
+                            ? tx(
+                                `${activeModel.stats.hollowedSavedCount} iç blok boşaltıldı`,
+                                `${activeModel.stats.hollowedSavedCount} interior voxels hollowed`,
+                              )
+                            : tx(
+                                'İnce kabuk (ek boşaltma gerekmedi)',
+                                'Thin shell (no extra hollowing needed)',
+                              )
+                          : tx('Dolu iç gövde aktif', 'Solid interior active')}
                       </p>
                     </div>
                     <button
@@ -759,7 +866,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={hollowEnabled}
-                      aria-label="İçi Boşalt Ekonomik Kabuk"
+                      aria-label={tx('İçi Boşalt Ekonomik Kabuk', 'Hollow Interior Eco Shell')}
                       onClick={() => onHollowToggle(!hollowEnabled)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                         hollowEnabled ? 'bg-[#D9381E]' : 'bg-[#D0D0C8]'
@@ -782,12 +889,18 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                         htmlFor="print-sidelocks-toggle"
                         className="block text-xs font-semibold text-[#1E2022] cursor-pointer"
                       >
-                        2B Yandan Geçmeli Kilit
+                        {tx('2B Yandan Geçmeli Kilit', '2D Side Dovetail Locks')}
                       </label>
                       <p className="text-[10px] text-[#5C6166]">
                         {sideLocksEnabled
-                          ? `${activeModel.stats.sideLockPairCount} kırlangıç geçme · Renk tablaları yandan kilitlenir`
-                          : 'Kapalı · Düz yan kenarlı 2B parçalar'}
+                          ? tx(
+                              `${activeModel.stats.sideLockPairCount} kırlangıç geçme · Renk tablaları yandan kilitlenir`,
+                              `${activeModel.stats.sideLockPairCount} dovetail joints · Color plates snap sideways`,
+                            )
+                          : tx(
+                              'Kapalı · Düz yan kenarlı 2B parçalar',
+                              'Off · Straight-edge 2D pieces',
+                            )}
                       </p>
                     </div>
                     <button
@@ -796,7 +909,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={sideLocksEnabled}
-                      aria-label="2B Yandan Geçmeli Kilit"
+                      aria-label={tx('2B Yandan Geçmeli Kilit', '2D Side Dovetail Locks')}
                       onClick={() => onSideLocksToggle(!sideLocksEnabled)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
                         sideLocksEnabled ? 'bg-[#2E8B47]' : 'bg-[#D0D0C8]'
@@ -813,13 +926,18 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               </div>
             )}
 
-            {/* Mode B Conditional Overhang & Support Control (ZERO warning when supports are ON or overhangCount === 0) */}
+            {/* Mode B Conditional Overhang & Support Control */}
             {exportMode === 'monolithic' && (
               <div className="pt-2.5 border-t border-[#EAEAE4]" data-testid="monolithic-overhang-panel">
                 {activeModel.stats.overhangCount === 0 ? (
                   <div className="flex items-start gap-2 rounded-lg bg-[#F3FAF5] border border-[#2E8B47]/25 p-2.5 text-xs text-[#1B5A32]">
                     <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#2E8B47]" />
-                    <span>Havada kalan parça yok · Desteksiz temiz basılabilir.</span>
+                    <span>
+                      {tx(
+                        'Havada kalan parça yok · Desteksiz temiz basılabilir.',
+                        'No overhangs detected · Prints cleanly without supports.',
+                      )}
+                    </span>
                   </div>
                 ) : includeAutoSupports ? (
                   <div className="flex items-center justify-between gap-2.5 rounded-lg bg-[#F3FAF5] border border-[#2E8B47]/25 p-2.5">
@@ -827,10 +945,13 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#2E8B47]" />
                       <div className="text-[11px] text-[#1B5A32]">
                         <label htmlFor="monolithic-support-toggle" className="block font-semibold cursor-pointer">
-                          Havada Kalan Parçalar Destekleniyor
+                          {tx('Havada Kalan Parçalar Destekleniyor', 'Overhangs Automatically Supported')}
                         </label>
                         <span className="block text-[10px] text-[#2B6640]">
-                          {monoMetrics?.supportPillarCount ?? 0} konik destek direği tablada aktif
+                          {tx(
+                            `${monoMetrics?.supportPillarCount ?? 0} konik destek direği tablada aktif`,
+                            `${monoMetrics?.supportPillarCount ?? 0} breakaway support pillars active on bed`,
+                          )}
                         </span>
                       </div>
                     </div>
@@ -839,7 +960,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={includeAutoSupports}
-                      aria-label="Havada Kalan Parçaları Otomatik Destekle"
+                      aria-label={tx(
+                        'Havada Kalan Parçaları Otomatik Destekle',
+                        'Auto-support overhangs',
+                      )}
                       onClick={() => onIncludeAutoSupportsToggle(false)}
                       className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-[#2E8B47] transition-colors cursor-pointer"
                     >
@@ -852,23 +976,32 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
                       <div>
                         <p className="font-semibold text-[11px]">
-                          Havada Kalan Parça ({activeModel.stats.overhangCount} hücre)
+                          {tx(
+                            `Havada Kalan Parça (${activeModel.stats.overhangCount} hücre)`,
+                            `Overhangs Detected (${activeModel.stats.overhangCount} cells)`,
+                          )}
                         </p>
                         <p className="text-[10px] opacity-90">
-                          Çıkıntı altları için otomatik kırılabilir destek açabilirsiniz.
+                          {tx(
+                            'Çıkıntı altları için otomatik kırılabilir destek açabilirsiniz.',
+                            'Enable breakaway support pillars underneath cantilevered areas.',
+                          )}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#EEDDBB]">
                       <label htmlFor="monolithic-support-toggle" className="text-[11px] font-semibold text-[#1E2022] cursor-pointer">
-                        Otomatik Destek Direği Ekle
+                        {tx('Otomatik Destek Direği Ekle', 'Add Auto Support Pillars')}
                       </label>
                       <button
                         id="monolithic-support-toggle"
                         type="button"
                         role="switch"
                         aria-checked={includeAutoSupports}
-                        aria-label="Havada Kalan Parçaları Otomatik Destekle"
+                        aria-label={tx(
+                          'Havada Kalan Parçaları Otomatik Destekle',
+                          'Auto-support overhangs',
+                        )}
                         onClick={() => onIncludeAutoSupportsToggle(true)}
                         className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-[#D0D0C8] transition-colors cursor-pointer"
                       >
@@ -888,13 +1021,14 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div className="flex items-center gap-2">
               <Printer className="w-4 h-4 text-[#D9381E]" />
               <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                3B Yazıcı Tablası
+                {tx('3B Yazıcı Tablası', '3D Printer Build Plate')}
               </h2>
             </div>
 
             <div className="grid grid-cols-1 gap-1.5">
               {PRINTER_PRESETS.map((preset) => {
                 const active = selectedPrinterId === preset.id;
+                const presetLabel = getLocalizedPrinterName(preset.id, preset.name, lang);
                 return (
                   <button
                     key={preset.id}
@@ -907,7 +1041,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                         : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
                     }`}
                   >
-                    <span className="text-xs font-semibold">{preset.name}</span>
+                    <span className="text-xs font-semibold">{presetLabel}</span>
                     <span
                       className={`text-[11px] font-mono tabular-nums ${
                         active ? 'text-white/75' : 'text-[#5C6166]'
@@ -926,7 +1060,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <div>
                   <label htmlFor="custom-w" className="block text-[10px] text-[#5C6166] mb-1">
-                    Genişlik (mm)
+                    {tx('Genişlik (mm)', 'Width (mm)')}
                   </label>
                   <input
                     id="custom-w"
@@ -941,7 +1075,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 </div>
                 <div>
                   <label htmlFor="custom-d" className="block text-[10px] text-[#5C6166] mb-1">
-                    Derinlik (mm)
+                    {tx('Derinlik (mm)', 'Depth (mm)')}
                   </label>
                   <input
                     id="custom-d"
@@ -956,7 +1090,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 </div>
                 <div>
                   <label htmlFor="custom-h" className="block text-[10px] text-[#5C6166] mb-1">
-                    Yükseklik (mm)
+                    {tx('Yükseklik (mm)', 'Height (mm)')}
                   </label>
                   <input
                     id="custom-h"
@@ -991,16 +1125,26 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   <p className="font-semibold">
                     {fitsAll
                       ? showingFlatPlate
-                        ? `Aktif renk tablası ${activePrinter.name} yüzeyine sığıyor`
-                        : `Model ${activePrinter.name} tablasına sığıyor`
-                      : `Uyarı: Baskı ${activePrinter.name} hacmini aşıyor`}
+                        ? tx(
+                            `Aktif renk tablası ${activePrinter.name} yüzeyine sığıyor`,
+                            `Active color plate fits on ${activePrinter.name}`,
+                          )
+                        : tx(
+                            `Model ${activePrinter.name} tablasına sığıyor`,
+                            `Model fits on ${activePrinter.name} build plate`,
+                          )
+                      : tx(
+                          `Uyarı: Baskı ${activePrinter.name} hacmini aşıyor`,
+                          `Warning: Print exceeds ${activePrinter.name} volume`,
+                        )}
                   </p>
                   <p className="opacity-85 mt-0.5 font-mono tabular-nums text-[11px]">
                     {previewMetrics.widthMm}×{previewMetrics.depthMm}×{previewMetrics.heightMm} mm
                   </p>
                   {showingFlatPlate && oversizedPlateNames.length > 0 && fitsAll && (
                     <p className="mt-1 text-[#9E2412] text-[11px] font-medium">
-                      Diğer tablalardan taşan var: {oversizedPlateNames.join(', ')}
+                      {tx('Diğer tablalardan taşan var:', 'Other plates exceed bed:')}{' '}
+                      {oversizedPlateNames.join(', ')}
                     </p>
                   )}
                 </div>
@@ -1014,7 +1158,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   <div key={item.axis} className="space-y-0.5">
                     <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
                       <span>{item.axis}</span>
-                      <span className="font-semibold">%{item.pct}</span>
+                      <span className="font-semibold">{isEn ? `${item.pct}%` : `%${item.pct}`}</span>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-black/10 overflow-hidden">
                       <div
@@ -1033,41 +1177,60 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div className="rounded-xl border border-[#E4E4DF] bg-[#FAFAF8] p-3 space-y-2.5">
               <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
                 <div>
-                  <span className="block text-[10px] font-sans text-[#5C6166]">PLA Filament</span>
+                  <span className="block text-[10px] font-sans text-[#5C6166]">
+                    {tx('PLA Filament', 'PLA Filament')}
+                  </span>
                   <strong className="text-[#1E2022]">~{previewMetrics.gramsPla} g</strong>
                 </div>
                 <div>
-                  <span className="block text-[10px] font-sans text-[#5C6166]">Yaklaşık Süre</span>
-                  <strong className="text-[#1E2022]">{formatDurationTurkish(previewMetrics.printMinutes)}</strong>
+                  <span className="block text-[10px] font-sans text-[#5C6166]">
+                    {tx('Yaklaşık Süre', 'Est. Print Time')}
+                  </span>
+                  <strong className="text-[#1E2022]">
+                    {formatDuration(previewMetrics.printMinutes, lang)}
+                  </strong>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#EAEAE4]">
                 <div>
                   <span className="block text-[10px] text-[#5C6166]">
-                    {showingFlatPlate ? 'Bu Tablanın Maliyeti' : 'Tahmini Maliyet'}
+                    {showingFlatPlate
+                      ? tx('Bu Tablanın Maliyeti', 'This Plate Cost')
+                      : tx('Tahmini Maliyet', 'Estimated Cost')}
                   </span>
                   <span className="block text-base font-mono tabular-nums font-bold text-[#D9381E]">
-                    ~{previewMetrics.costTry.toFixed(1)} ₺
+                    {formatCost(previewMetrics.gramsPla)}
                   </span>
                   {showingFlatPlate && (
                     <span className="block text-[10px] font-mono text-[#5C6166]">
-                      Toplam ({plateLayouts.length} tabla): ~{totalModelGrams} g · ~{totalModelCostTry.toFixed(1)} ₺
+                      {tx(
+                        `Toplam (${plateLayouts.length} tabla): ~${totalModelGrams} g · ${formatCost(totalModelGrams)}`,
+                        `Total (${plateLayouts.length} plates): ~${totalModelGrams} g · ${formatCost(totalModelGrams)}`,
+                      )}
                     </span>
                   )}
                 </div>
                 <div className="text-right">
                   <label htmlFor="pla-kg-price" className="block text-[10px] text-[#5C6166]">
-                    PLA (₺/kg)
+                    {tx('PLA (₺/kg)', 'PLA ($/kg)')}
                   </label>
                   <input
                     id="pla-kg-price"
                     type="number"
-                    min={100}
-                    max={5000}
-                    step={50}
-                    value={plaPriceInput}
-                    onChange={(e) => setPlaPriceInput(e.target.value)}
-                    onBlur={() => setPlaPriceInput(String(clampPrice(plaPriceInput)))}
+                    min={isEn ? 5 : 100}
+                    max={isEn ? 200 : 5000}
+                    step={isEn ? 1 : 50}
+                    value={isEn ? plaPriceUsdInput : plaPriceTryInput}
+                    onChange={(e) =>
+                      isEn
+                        ? setPlaPriceUsdInput(e.target.value)
+                        : setPlaPriceTryInput(e.target.value)
+                    }
+                    onBlur={() =>
+                      isEn
+                        ? setPlaPriceUsdInput(String(clampPriceUsd(plaPriceUsdInput)))
+                        : setPlaPriceTryInput(String(clampPriceTry(plaPriceTryInput)))
+                    }
                     className="mt-0.5 w-20 rounded-md border border-[#D8D8D2] bg-white px-2 py-1 text-xs font-mono text-right"
                   />
                 </div>
@@ -1081,7 +1244,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-xs font-semibold text-[#1E2022]">
-                Harici .STL Analiz Et
+                {tx('Harici .STL Analiz Et', 'Inspect External .STL')}
               </h3>
               {externalStl && (
                 <div className="flex items-center gap-1 p-0.5 bg-[#F2F2EE] rounded-md">
@@ -1130,7 +1293,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             >
               <Upload className="w-4 h-4 text-[#D9381E] mx-auto mb-1" />
               <span className="block text-[11px] font-semibold text-[#1E2022]">
-                .STL yükleyip tablada ölçün
+                {tx('.STL yükleyip tablada ölçün', 'Drop .STL to measure on build plate')}
               </span>
             </button>
 
@@ -1145,12 +1308,13 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 <div className="min-w-0">
                   <p className="font-semibold text-[#1E2022] truncate">{externalStl.fileName}</p>
                   <p className="text-[10px] font-mono text-[#5C6166]">
-                    {externalStl.triangleCount.toLocaleString('tr-TR')} üçgen · ~{externalStl.estimatedGramsPla} g
+                    {externalStl.triangleCount.toLocaleString(isEn ? 'en-US' : 'tr-TR')}{' '}
+                    {tx('üçgen', 'triangles')} · ~{externalStl.estimatedGramsPla} g
                   </p>
                 </div>
                 <button
                   type="button"
-                  aria-label="Harici STL dosyasını kaldır"
+                  aria-label={tx('Harici STL dosyasını kaldır', 'Remove external STL file')}
                   onClick={() => {
                     setExternalStl(null);
                     setSourceMode('model');
@@ -1177,13 +1341,13 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#E4E4DF]">
               <div className="flex flex-wrap items-center gap-3 min-w-0">
                 <h1 className="font-display text-sm sm:text-base font-semibold text-[#1E2022] truncate">
-                  {activePrinter.name} — 3B Yazıcı Tablası Önizleme
+                  {activePrinter.name} — {tx('3B Yazıcı Tablası Önizleme', '3D Printer Bed Preview')}
                 </h1>
                 {!showingExternal && (
                   <div
                     className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFEFEA] border border-[#E4E4DF]"
                     role="group"
-                    aria-label="Önizleme görünüm modu"
+                    aria-label={tx('Önizleme görünüm modu', 'Preview view mode')}
                   >
                     <button
                       type="button"
@@ -1196,10 +1360,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       }`}
                     >
                       {exportMode === 'mosaic2d'
-                        ? '2B Baskı Tablası'
+                        ? tx('2B Baskı Tablası', '2D Print Plate')
                         : exportMode === 'modular'
-                          ? '3B Baskı Tablası'
-                          : 'Tek Parça (Monolitik)'}
+                          ? tx('3B Baskı Tablası', '3D Print Plate')
+                          : tx('Tek Parça (Monolitik)', 'Monolithic')}
                     </button>
                     <button
                       type="button"
@@ -1211,7 +1375,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                           : 'text-[#5C6166] hover:text-[#1E2022]'
                       }`}
                     >
-                      Birleştirilmiş
+                      {tx('Birleştirilmiş', 'Assembled')}
                     </button>
                   </div>
                 )}
@@ -1225,10 +1389,11 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             {!showingExternal && isPlateMode && plateLayouts.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 bg-[#FAFAF8] border-b border-[#E4E4DF]">
                 <span className="text-[11px] font-semibold text-[#5C6166] mr-1">
-                  Önizlenen Renk ({plateLayouts.length}):
+                  {tx('Önizlenen Renk', 'Preview Color')} ({plateLayouts.length}):
                 </span>
                 {plateLayouts.map((plate) => {
                   const s = plate.summary;
+                  const sColorName = getLocalizedColorName(s.colorId, s.colorName, lang);
                   const isSelected = activePlateLayout?.summary.colorId === s.colorId;
                   const plateFits =
                     s.plateWidthMm <= activePrinter.widthMm &&
@@ -1253,7 +1418,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                         style={{ backgroundColor: s.hex }}
                         className="w-3 h-3 rounded-[3px] border border-black/20 shrink-0"
                       />
-                      <span className="truncate max-w-[90px]">{s.colorName}</span>
+                      <span className="truncate max-w-[90px]">{sColorName}</span>
                       <span
                         className={`font-mono text-[10px] ${
                           isSelected ? 'text-white/75' : 'text-[#5C6166]'
@@ -1262,7 +1427,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                         {s.brickCount}
                       </span>
                       {!plateFits && (
-                        <span aria-label="Tabla taşıyor" className="w-1.5 h-1.5 rounded-full bg-[#D9381E] shrink-0" />
+                        <span
+                          aria-label={tx('Tabla taşıyor', 'Exceeds build plate')}
+                          className="w-1.5 h-1.5 rounded-full bg-[#D9381E] shrink-0"
+                        />
                       )}
                     </button>
                   );
@@ -1289,7 +1457,11 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
 
             {/* Camera Shortcuts Footer */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-white border-t border-[#E4E4DF]">
-              <div className="flex items-center gap-1" role="group" aria-label="Yazıcı kamerası açıları">
+              <div
+                className="flex items-center gap-1"
+                role="group"
+                aria-label={tx('Yazıcı kamerası açıları', 'Printer bed camera views')}
+              >
                 {CAMERA_SHORTCUTS.map((btn) => (
                   <button
                     key={btn.key}
@@ -1300,7 +1472,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-[#3D4145] bg-[#F4F4F0] hover:bg-[#E7E7E0] hover:text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     {btn.key === 'reset' && <RotateCcw className="w-3 h-3" />}
-                    {btn.label}
+                    {tx(btn.tr, btn.en)}
                   </button>
                 ))}
               </div>
@@ -1323,7 +1495,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               <button
                 type="button"
                 onClick={() => setStatusNotice(null)}
-                aria-label="Bildirimi kapat"
+                aria-label={tx('Bildirimi kapat', 'Dismiss notice')}
                 className="p-0.5 text-[#1B5A32]/70 hover:text-[#1B5A32] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1342,7 +1514,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               <button
                 type="button"
                 onClick={() => setErrorNotice(null)}
-                aria-label="Hatayı kapat"
+                aria-label={tx('Hatayı kapat', 'Dismiss error')}
                 className="p-0.5 text-[#9E2412]/70 hover:text-[#9E2412] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1358,13 +1530,25 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                 <div>
                   <h2 className="font-display text-base font-semibold text-[#1E2022]">
                     {exportMode === 'mosaic2d'
-                      ? `2B Mozaik Baskı Tablaları (${colorPlates.length} renk)`
-                      : `3B Parçalı Baskı Tablaları (${colorPlates.length} renk)`}
+                      ? tx(
+                          `2B Mozaik Baskı Tablaları (${colorPlates.length} renk)`,
+                          `2D Mosaic Print Plates (${colorPlates.length} colors)`,
+                        )
+                      : tx(
+                          `3B Parçalı Baskı Tablaları (${colorPlates.length} renk)`,
+                          `3D Modular Print Plates (${colorPlates.length} colors)`,
+                        )}
                   </h2>
                   <p className="text-xs text-[#5C6166] mt-0.5">
                     {exportMode === 'mosaic2d'
-                      ? 'Tek katmanlı 2B renk parçaları tablaya düz dizilir; yandan geçme kilidi ile yapıştırıcısız birleşir.'
-                      : 'Üst çivili ve içi boş alt bağlantı halkalı 3B parçalar tablaya düz dizilir; destek direği gerektirmez.'}
+                      ? tx(
+                          'Tek katmanlı 2B renk parçaları tablaya düz dizilir; yandan geçme kilidi ile yapıştırıcısız birleşir.',
+                          'Single-layer 2D color bricks lie flat on the bed and snap sideways with dovetail locks — no glue needed.',
+                        )
+                      : tx(
+                          'Üst çivili ve içi boş alt bağlantı halkalı 3B parçalar tablaya düz dizilir; destek direği gerektirmez.',
+                          '3D bricks with top studs and hollow bottom coupling tubes lie flat on the bed — zero supports required.',
+                        )}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1374,7 +1558,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] text-xs font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    HTML Kitapçık
+                    {tx('HTML Kitapçık', 'HTML Booklet')}
                   </button>
                   <button
                     type="button"
@@ -1395,7 +1579,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                     ) : (
                       <Archive className="w-3.5 h-3.5" />
                     )}
-                    Tümünü ZIP İndir
+                    {tx('Tümünü ZIP İndir', 'Download All ZIP')}
                   </button>
                 </div>
               </div>
@@ -1403,6 +1587,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               {/* Per-Color Plate Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
                 {colorPlates.map((plate) => {
+                  const plateColorName = getLocalizedColorName(plate.colorId, plate.colorName, lang);
                   const isActive = activePlateLayout?.summary.colorId === plate.colorId && !showingExternal;
                   return (
                     <div
@@ -1420,10 +1605,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                             />
                             <div className="min-w-0">
                               <h3 className="text-sm font-semibold text-[#1E2022] truncate">
-                                {plate.colorName}
+                                {plateColorName}
                               </h3>
                               <p className="text-xs font-mono tabular-nums text-[#5C6166]">
-                                {plate.brickCount} tuğla · ~{plate.estimatedGramsPla} g PLA
+                                {plate.brickCount} {tx('tuğla', 'bricks')} · ~{plate.estimatedGramsPla} g PLA
                               </p>
                             </div>
                           </div>
@@ -1438,7 +1623,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
 
                       <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#F0F0EC]">
                         <span className="text-[11px] font-mono tabular-nums text-[#8C9196] truncate">
-                          {plate.totalStuds} çivi
+                          {plate.totalStuds} {tx('çivi', 'studs')}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -1447,7 +1632,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
                           >
                             <Eye className="w-3.5 h-3.5 text-[#D9381E]" />
-                            Tablada Gör
+                            {tx('Tablada Gör', 'Inspect')}
                           </button>
                           <button
                             type="button"
@@ -1468,10 +1653,11 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               <div className="bg-white border border-[#E4E4DF] rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E4DF] flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                    Tam Parça Listesi (BOM) — {activeModel.title}
+                    {tx('Tam Parça Listesi (BOM)', 'Full Bill of Materials (BOM)')} — {activeModel.title}
                   </h2>
                   <span className="text-xs font-mono tabular-nums text-[#5C6166]">
-                    {activeModel.stats.brickCount} tuğla · {activeModel.stats.voxelCount} çivi · ~
+                    {activeModel.stats.brickCount} {tx('tuğla', 'bricks')} ·{' '}
+                    {activeModel.stats.voxelCount} {tx('çivi', 'studs')} · ~
                     {activeModel.stats.estimatedGramsPla} g PLA
                   </span>
                 </div>
@@ -1479,11 +1665,21 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="bg-[#FAFAF8] border-b border-[#ECECE7] text-[#5C6166]">
-                        <th className="px-4 py-2 font-semibold">Filament Rengi</th>
-                        <th className="px-4 py-2 font-semibold">Parça Ölçüsü</th>
-                        <th className="px-4 py-2 font-semibold text-right">Adet</th>
-                        <th className="px-4 py-2 font-semibold text-right">Toplam Çivi</th>
-                        <th className="px-4 py-2 font-semibold text-right">Tahmini PLA</th>
+                        <th className="px-4 py-2 font-semibold">
+                          {tx('Filament Rengi', 'Filament Color')}
+                        </th>
+                        <th className="px-4 py-2 font-semibold">
+                          {tx('Parça Ölçüsü', 'Brick Size')}
+                        </th>
+                        <th className="px-4 py-2 font-semibold text-right">
+                          {tx('Adet', 'Qty')}
+                        </th>
+                        <th className="px-4 py-2 font-semibold text-right">
+                          {tx('Toplam Çivi', 'Total Studs')}
+                        </th>
+                        <th className="px-4 py-2 font-semibold text-right">
+                          {tx('Tahmini PLA', 'Est. PLA')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F0F0EC]">
@@ -1495,7 +1691,9 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                                 style={{ backgroundColor: row.hex }}
                                 className="w-3.5 h-3.5 rounded-[3px] border border-black/15 shrink-0"
                               />
-                              <span className="font-medium text-[#1E2022]">{row.colorName}</span>
+                              <span className="font-medium text-[#1E2022]">
+                                {getLocalizedColorName(row.colorId, row.colorName, lang)}
+                              </span>
                             </div>
                           </td>
                           <td className="px-4 py-2 font-mono text-[#1E2022]">{row.typeLabel}</td>
@@ -1513,7 +1711,12 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                     </tbody>
                     <tfoot>
                       <tr className="bg-[#F4F4F0] border-t border-[#DFDFD8] font-semibold text-[#1E2022]">
-                        <td className="px-4 py-2.5">TOPLAM ({activeModel.stats.colorCount} renk)</td>
+                        <td className="px-4 py-2.5">
+                          {tx(
+                            `TOPLAM (${activeModel.stats.colorCount} renk)`,
+                            `TOTAL (${activeModel.stats.colorCount} colors)`,
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 font-mono text-[#5C6166]">—</td>
                         <td className="px-4 py-2.5 font-mono tabular-nums text-right">
                           {activeModel.stats.brickCount}
@@ -1536,10 +1739,13 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h2 className="font-display text-base font-semibold text-[#1E2022]">
-                    Tek Parça (Monolitik) Binary STL — {activeModel.title}
+                    {tx('Tek Parça (Monolitik) Binary STL', 'Single-Piece (Monolithic) Binary STL')} — {activeModel.title}
                   </h2>
                   <p className="text-xs text-[#5C6166] mt-0.5 max-w-xl">
-                    Tüm figür tek parça bütünleşik kabuk ve üst çivilerle birleştirilerek doğrudan dilimleyiciye (Bambu Studio, PrusaSlicer, Cura) hazır hale getirilir.
+                    {tx(
+                      'Tüm figür tek parça bütünleşik kabuk ve üst çivilerle birleştirilerek doğrudan dilimleyiciye (Bambu Studio, PrusaSlicer, Cura) hazır hale getirilir.',
+                      'Fuses the entire sculpture into a watertight single-piece shell with top studs, ready for Bambu Studio, PrusaSlicer, or Cura.',
+                    )}
                   </p>
                 </div>
                 <button
@@ -1548,16 +1754,22 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Download className="w-4 h-4" />
-                  Tek Parça Binary STL İndir
+                  {tx('Tek Parça Binary STL İndir', 'Download Monolithic STL')}
                 </button>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#F0F0EC] text-xs text-[#5C6166]">
                 <span>
-                  Önerilen dilimleyici ayarları:{' '}
+                  {tx('Önerilen dilimleyici ayarları:', 'Recommended slicer settings:')}{' '}
                   <strong className="text-[#1E2022]">
                     {printProfile === 'eco'
-                      ? '0.20 mm katman · %10–12 gyroid dolgu · 2 duvar'
-                      : '0.20 mm katman · %15–20 dolgu · 2–3 duvar'}
+                      ? tx(
+                          '0.20 mm katman · %10–12 gyroid dolgu · 2 duvar',
+                          '0.20 mm layer · 10–12% gyroid infill · 2 walls',
+                        )
+                      : tx(
+                          '0.20 mm katman · %15–20 dolgu · 2–3 duvar',
+                          '0.20 mm layer · 15–20% infill · 2–3 walls',
+                        )}
                   </strong>
                 </span>
                 {monoMetrics && (

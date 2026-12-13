@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Coffee, ExternalLink, Heart, Scale, Star, X } from 'lucide-react';
 import { CREATOR_INFO } from '../config/creator';
+import { useI18n } from '../i18n/i18n';
 
 interface SupportModalProps {
   open: boolean;
@@ -8,6 +9,8 @@ interface SupportModalProps {
 }
 
 export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => {
+  const { tx } = useI18n();
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -49,10 +52,10 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
                 id="support-modal-title"
                 className="font-display text-base font-bold text-[#1E2022] leading-tight"
               >
-                {CREATOR_INFO.appName} — Açık Kaynak
+                {CREATOR_INFO.appName} — {tx('Açık Kaynak', 'Open Source')}
               </h2>
               <p className="text-xs text-[#5C6166] mt-0.5">
-                Geliştirici:{' '}
+                {tx('Geliştirici:', 'Creator:')}{' '}
                 <span className="font-semibold text-[#1E2022]">{CREATOR_INFO.authorName}</span>{' '}
                 <span className="font-mono text-[11px]">(@{CREATOR_INFO.githubHandle})</span>
               </p>
@@ -61,7 +64,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
           <button
             type="button"
             onClick={onClose}
-            aria-label="Kapat"
+            aria-label={tx('Kapat', 'Close')}
             className="p-1.5 rounded-lg text-[#5C6166] hover:text-[#1E2022] hover:bg-[#F4F4F0] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -71,10 +74,15 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
         {/* Body */}
         <div className="px-5 py-4 space-y-3.5">
           <p className="text-xs leading-relaxed text-[#4B5056]">
-            Brick&apos;kitchen, 3B yazıcı topluluğu için ücretsiz ve açık kaynak (
-            <strong>{CREATOR_INFO.licenseShort}</strong>) olarak geliştirildi. Yeni 3B modeller,
-            dilimleyici iyileştirmeleri ve filament testleri için bir kahve ısmarlayabilir veya
-            GitHub&apos;da yıldız vererek destek olabilirsiniz.
+            {tx(
+              "Brick'kitchen, 3B yazıcı topluluğu için ücretsiz ve açık kaynak (",
+              "Brick'kitchen is built free and open-source (",
+            )}
+            <strong>{CREATOR_INFO.licenseShort}</strong>
+            {tx(
+              ") olarak geliştirildi. Yeni 3B modeller, dilimleyici iyileştirmeleri ve filament testleri için bir kahve ısmarlayabilir veya GitHub'da yıldız vererek destek olabilirsiniz.",
+              ') for the 3D printing community. You can support new 3D models, slicer calibration, and filament testing with a coffee or a GitHub star.',
+            )}
           </p>
 
           <div className="space-y-2">
@@ -91,7 +99,10 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
                 <span>
                   <span className="block text-xs font-bold leading-tight">Buy Me a Coffee</span>
                   <span className="block text-[11px] text-[#3A3D40]">
-                    Bir kahve veya filament makarası desteği ver
+                    {tx(
+                      'Bir kahve veya filament makarası desteği ver',
+                      'Fuel new features with a coffee or filament spool',
+                    )}
                   </span>
                 </span>
               </span>
@@ -111,7 +122,10 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
                 <span>
                   <span className="block text-xs font-semibold leading-tight">GitHub Sponsors</span>
                   <span className="block text-[11px] text-[#5C6166]">
-                    @{CREATOR_INFO.githubHandle} açık kaynak çalışmalarına sponsor ol
+                    {tx(
+                      `@${CREATOR_INFO.githubHandle} açık kaynak çalışmalarına sponsor ol`,
+                      `Sponsor @${CREATOR_INFO.githubHandle}'s open-source work`,
+                    )}
                   </span>
                 </span>
               </span>
@@ -130,7 +144,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
                 <Star className="w-4 h-4 text-[#F5C542] shrink-0" />
                 <span>
                   <span className="block text-xs font-semibold leading-tight">
-                    GitHub&apos;da Yıldızla
+                    {tx("GitHub'da Yıldızla", 'Star on GitHub')}
                   </span>
                   <span className="block text-[11px] text-white/75 font-mono">
                     {CREATOR_INFO.repoSlug}
@@ -151,7 +165,9 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
             className="inline-flex items-center gap-1.5 hover:text-[#1E2022] transition-colors"
           >
             <Scale className="w-3.5 h-3.5" />
-            <span>GNU {CREATOR_INFO.licenseShort} Lisansı</span>
+            <span>
+              GNU {CREATOR_INFO.licenseShort} {tx('Lisansı', 'License')}
+            </span>
           </a>
           <span className="font-mono">© {CREATOR_INFO.copyrightYear} {CREATOR_INFO.authorName}</span>
         </div>

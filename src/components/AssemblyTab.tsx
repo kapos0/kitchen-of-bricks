@@ -18,6 +18,8 @@ import { generatePrintableBookletHtml } from '../engine/exporters';
 import { buildDovetailSvgPolygon, downloadBlob, slugifyTurkish } from '../engine/utils';
 import type { Brick, BuiltModel, SideLockConnector } from '../engine/types';
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
+import { useI18n } from '../i18n/i18n';
+import { getLocalizedColorName } from '../i18n/catalog';
 
 type PlaybackSpeed = 0.5 | 1 | 2;
 const SPEED_INTERVAL_MS: Record<PlaybackSpeed, number> = {
@@ -31,6 +33,7 @@ interface AssemblyTabProps {
 }
 
 export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
+  const { lang, tx } = useI18n();
   const [activeLayer, setActiveLayer] = useState(0);
   const [activeBrickIdx, setActiveBrickIdx] = useState(1); // 1-indexed inside activeLayer
   const [isPlaying, setIsPlaying] = useState(false);
@@ -160,9 +163,12 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   );
 
   const handleDownloadBooklet = () => {
-    const html = generatePrintableBookletHtml(model);
+    const html = generatePrintableBookletHtml(model, lang);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    downloadBlob(blob, `${slugifyTurkish(model.title)}-montaj-kitapcigi.html`);
+    downloadBlob(
+      blob,
+      `${slugifyTurkish(model.title)}-${tx('montaj-kitapcigi', 'assembly-booklet')}.html`,
+    );
   };
 
   const handleSelectBrickFrom3D = (brick: Brick | null) => {
@@ -217,39 +223,62 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
       const partners = formatPartners(tabs);
       return {
         tone: 'lock' as const,
-        title: `Yandan geçmeli kilit (${tabs.length} erkek tırnak)`,
+        title: tx(
+          `Yandan geçmeli kilit (${tabs.length} erkek tırnak)`,
+          `Side dovetail lock (${tabs.length} male ${tabs.length === 1 ? 'tab' : 'tabs'})`,
+        ),
         detail: partners
-          ? `Bu parçayı üstten dikey olarak ${partners} numaralı tuğlanın yan kanalına kaydırarak oturtun.`
-          : 'Bu parçayı üstten dikey olarak komşu tuğlanın yan kanalına kaydırarak oturtun.',
+          ? tx(
+              `Bu parçayı üstten dikey olarak ${partners} numaralı tuğlanın yan kanalına kaydırarak oturtun.`,
+              `Slide this brick vertically from above into the side slot of brick ${partners}.`,
+            )
+          : tx(
+              'Bu parçayı üstten dikey olarak komşu tuğlanın yan kanalına kaydırarak oturtun.',
+              'Slide this brick vertically from above into the adjacent brick side slot.',
+            ),
       };
     }
     if (slots.length > 0) {
       const partners = formatPartners(slots);
       return {
         tone: 'anchor' as const,
-        title: `Kilit taşıyıcı tuğla (${slots.length} dişi kanal)`,
+        title: tx(
+          `Kilit taşıyıcı tuğla (${slots.length} dişi kanal)`,
+          `Lock anchor brick (${slots.length} female ${slots.length === 1 ? 'slot' : 'slots'})`,
+        ),
         detail: partners
-          ? `Önce bu parçayı alt çivilere sağlamca oturtun; ardından ${partners} parçaları yan kanallarına geçecektir.`
-          : 'Önce bu parçayı alt çivilere oturtun; sonraki çıkıntı parçaları yan kanallarına geçecektir.',
+          ? tx(
+              `Önce bu parçayı alt çivilere sağlamca oturtun; ardından ${partners} parçaları yan kanallarına geçecektir.`,
+              `Press this brick firmly onto the lower studs first; brick ${partners} will slide into its side slots next.`,
+            )
+          : tx(
+              'Önce bu parçayı alt çivilere oturtun; sonraki çıkıntı parçaları yan kanallarına geçecektir.',
+              'Seat this brick onto the lower studs first; subsequent cantilever pieces will slide into its side slots.',
+            ),
       };
     }
     if (activeBrick.assemblyRole === 'cantilever') {
       return {
         tone: 'anchor' as const,
-        title: 'Çıkıntı taşıyıcı (konsol)',
-        detail: 'Alt katmandaki çivilere oturarak yan çıkıntıyı düşmeden taşır.',
+        title: tx('Çıkıntı taşıyıcı (konsol)', 'Cantilever support brick'),
+        detail: tx(
+          'Alt katmandaki çivilere oturarak yan çıkıntıyı düşmeden taşır.',
+          'Anchors onto the lower layer studs to carry the side overhang cleanly.',
+        ),
       };
     }
     if (activeBrick.assemblyRole === 'sub-assembly') {
       return {
         tone: 'warn' as const,
-        title: 'Üst katman bağlantılı parça',
-        detail:
+        title: tx('Üst katman bağlantılı parça', 'Upper-layer sub-assembly piece'),
+        detail: tx(
           'Bu parçanın altında doğrudan destek yoktur; bir sonraki katmandaki birleştirici tuğla ile birlikte alt-montaj olarak takın.',
+          'This brick has no direct support underneath; attach it together with the bridging brick on the next layer as a sub-assembly.',
+        ),
       };
     }
     return null;
-  }, [activeBrick, layerBrickIndexById]);
+  }, [activeBrick, layerBrickIndexById, tx]);
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
@@ -258,24 +287,24 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
           <div className="flex flex-wrap items-center gap-3">
             {/* Layer Controls */}
-            <div className="flex items-center gap-1" role="group" aria-label="Katman adımları">
+            <div className="flex items-center gap-1" role="group" aria-label={tx('Katman adımları', 'Layer controls')}>
               <button
                 type="button"
                 onClick={stepPrevLayer}
                 disabled={safeLayer === 0}
-                aria-label="Önceki Katman"
+                aria-label={tx('Önceki Katman', 'Previous Layer')}
                 className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ChevronsLeft className="w-4 h-4" />
               </button>
               <div className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#1E2022] min-w-[116px] text-center">
-                Katman {safeLayer + 1} / {totalLayers}
+                {tx('Katman', 'Layer')} {safeLayer + 1} / {totalLayers}
               </div>
               <button
                 type="button"
                 onClick={stepNextLayer}
                 disabled={safeLayer >= totalLayers - 1}
-                aria-label="Sonraki Katman"
+                aria-label={tx('Sonraki Katman', 'Next Layer')}
                 className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ChevronsRight className="w-4 h-4" />
@@ -287,7 +316,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
             </span>
 
             {/* Brick-by-Brick Controls */}
-            <div className="flex items-center gap-1" role="group" aria-label="Tuğla adımları">
+            <div className="flex items-center gap-1" role="group" aria-label={tx('Tuğla adımları', 'Brick steps')}>
               <button
                 type="button"
                 onClick={() => {
@@ -295,18 +324,18 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   stepPrevBrick();
                 }}
                 disabled={safeLayer === 0 && safeBrickIdx <= 1}
-                aria-label="Önceki Tuğla"
+                aria-label={tx('Önceki Tuğla', 'Previous Brick')}
                 className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
-                Önceki Tuğla
+                {tx('Önceki Tuğla', 'Prev Brick')}
               </button>
 
               <div
                 className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#D9381E] min-w-[106px] text-center"
                 data-testid="assembly-brick-counter"
               >
-                Tuğla {safeBrickIdx} / {layerBricks.length}
+                {tx('Tuğla', 'Brick')} {safeBrickIdx} / {layerBricks.length}
               </div>
 
               <button
@@ -316,10 +345,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   stepNextBrick();
                 }}
                 disabled={safeLayer >= totalLayers - 1 && safeBrickIdx >= layerBricks.length}
-                aria-label="Sonraki Tuğla"
+                aria-label={tx('Sonraki Tuğla', 'Next Brick')}
                 className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#1E2022] bg-[#1E2022] hover:bg-[#323539] disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
               >
-                Sonraki Tuğla
+                {tx('Sonraki Tuğla', 'Next Brick')}
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -329,7 +358,11 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
               <button
                 type="button"
                 onClick={() => setIsPlaying((p) => !p)}
-                aria-label={isPlaying ? 'Otomatik oynatmayı duraklat' : 'Adımları otomatik oynat'}
+                aria-label={
+                  isPlaying
+                    ? tx('Otomatik oynatmayı duraklat', 'Pause autoplay')
+                    : tx('Adımları otomatik oynat', 'Autoplay steps')
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isPlaying ? (
@@ -337,12 +370,12 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                 ) : (
                   <Play className="w-3.5 h-3.5 text-[#D9381E]" />
                 )}
-                {isPlaying ? 'Duraklat' : 'Oynat'}
+                {isPlaying ? tx('Duraklat', 'Pause') : tx('Oynat', 'Play')}
               </button>
               <div
                 className="inline-flex items-center rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-0.5"
                 role="group"
-                aria-label="Oynatma hızı"
+                aria-label={tx('Oynatma hızı', 'Playback speed')}
               >
                 {([0.5, 1, 2] as PlaybackSpeed[]).map((spd) => (
                   <button
@@ -373,7 +406,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  Katman Ayır
+                  {tx('Katman Ayır', 'Explode')}
                 </button>
               )}
               <button
@@ -383,7 +416,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   setActiveLayer(0);
                   setActiveBrickIdx(1);
                 }}
-                aria-label="Montajı başa sar"
+                aria-label={tx('Montajı başa sar', 'Restart assembly')}
                 className="p-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-[#5C6166] hover:text-[#1E2022] transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -394,7 +427,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
           {/* Progress + Printable Booklet Export */}
           <div className="flex items-center gap-4">
             <span className="text-xs font-mono tabular-nums text-[#5C6166] hidden md:inline">
-              İlerleme: <strong className="text-[#1E2022]">{placedSoFar}</strong> / {model.stats.brickCount}
+              {tx('İlerleme:', 'Progress:')}{' '}
+              <strong className="text-[#1E2022]">{placedSoFar}</strong> / {model.stats.brickCount}
             </span>
             <button
               type="button"
@@ -402,7 +436,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
-              HTML Kitapçık İndir (PDF)
+              {tx('HTML Kitapçık İndir (PDF)', 'Download Booklet (HTML/PDF)')}
             </button>
           </div>
         </div>
@@ -434,7 +468,12 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
           </div>
 
           <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-white border-t border-[#E4E4DF] text-xs text-[#5C6166]">
-            <span>Klavye kısayolları: ←/→ tuğla · ↑/↓ katman · Boşluk oynat</span>
+            <span>
+              {tx(
+                'Klavye kısayolları: ←/→ tuğla · ↑/↓ katman · Boşluk oynat',
+                'Shortcuts: ←/→ brick · ↑/↓ layer · Space play',
+              )}
+            </span>
             <div className="flex items-center gap-1">
               {(['iso', 'top', 'front'] as CameraPresetKey[]).map((key) => (
                 <button
@@ -445,7 +484,11 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   }
                   className="px-2 py-1 rounded bg-[#F4F4F0] hover:bg-[#E7E7E0] text-[#1E2022] font-medium cursor-pointer"
                 >
-                  {key === 'iso' ? '3B' : key === 'top' ? 'Üst' : 'Ön'}
+                  {key === 'iso'
+                    ? tx('3B', '3D')
+                    : key === 'top'
+                      ? tx('Üst', 'Top')
+                      : tx('Ön', 'Front')}
                 </button>
               ))}
             </div>
@@ -459,17 +502,30 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
             <div className="flex items-baseline justify-between gap-2 mb-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                  2B Üstten Katman Planı (Katman {safeLayer + 1})
+                  {tx(
+                    `2B Üstten Katman Planı (Katman ${safeLayer + 1})`,
+                    `2D Top-Down Layer Plan (Layer ${safeLayer + 1})`,
+                  )}
                 </h2>
                 <p className="text-[11px] text-[#5C6166]">
-                  Tuğlaya tıklayarak 3B&apos;de vurgulayın · Kilit yönü:{' '}
-                  {safeLayer % 2 === 0 ? 'X ekseni' : 'Z ekseni'}
-                  {layerSideLockedCount > 0 ? ` · ${layerSideLockedCount} yandan kilitli` : ''}
-                  {layerSubAssemblyCount > 0 ? ` · ${layerSubAssemblyCount} alt-montaj` : ''}
+                  {tx("Tuğlaya tıklayarak 3B'de vurgulayın · Kilit yönü:", 'Click a brick to highlight in 3D · Interlock axis:')}{' '}
+                  {safeLayer % 2 === 0 ? tx('X ekseni', 'X-axis') : tx('Z ekseni', 'Z-axis')}
+                  {layerSideLockedCount > 0
+                    ? tx(
+                        ` · ${layerSideLockedCount} yandan kilitli`,
+                        ` · ${layerSideLockedCount} side-locked`,
+                      )
+                    : ''}
+                  {layerSubAssemblyCount > 0
+                    ? tx(
+                        ` · ${layerSubAssemblyCount} alt-montaj`,
+                        ` · ${layerSubAssemblyCount} sub-assembly`,
+                      )
+                    : ''}
                 </p>
               </div>
               <span className="text-[11px] font-mono tabular-nums text-[#5C6166]">
-                {model.finalGrid.width}×{model.finalGrid.depth} stud
+                {model.finalGrid.width}×{model.finalGrid.depth} {tx('stud', 'studs')}
               </span>
             </div>
 
@@ -479,7 +535,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                 height={svgH}
                 viewBox={`0 0 ${svgW} ${svgH}`}
                 role="group"
-                aria-label={`Katman ${safeLayer + 1} üstten 2B yerleşim planı`}
+                aria-label={tx(
+                  `Katman ${safeLayer + 1} üstten 2B yerleşim planı`,
+                  `Layer ${safeLayer + 1} 2D top-down layout plan`,
+                )}
                 className="max-w-full h-auto"
               >
                 {/* Grid lines & X/Z coordinate rulers */}
@@ -550,6 +609,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                 {/* Current layer bricks */}
                 {layerBricks.map((brick) => {
                   const col = getColorById(brick.colorId);
+                  const colName = getLocalizedColorName(col.id, col.name, lang);
                   const isActive = activeBrick?.id === brick.id;
                   const isFuture = brick.indexInLayer > safeBrickIdx;
                   const rx = pad + brick.x * cellSize + 1.5;
@@ -564,7 +624,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                       key={brick.id}
                       role="button"
                       tabIndex={0}
-                      aria-label={`Tuğla ${brick.indexInLayer}: ${col.name} ${brick.typeLabel}, konum X ${brick.x + 1} Z ${brick.z + 1}`}
+                      aria-label={tx(
+                        `Tuğla ${brick.indexInLayer}: ${colName} ${brick.typeLabel}, konum X ${brick.x + 1} Z ${brick.z + 1}`,
+                        `Brick ${brick.indexInLayer}: ${colName} ${brick.typeLabel}, position X ${brick.x + 1} Z ${brick.z + 1}`,
+                      )}
                       onClick={() => {
                         setIsPlaying(false);
                         setActiveBrickIdx(brick.indexInLayer);
@@ -671,7 +734,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
           <div className="p-5 flex-1 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#1E2022]">
-                Adım Parça Kutusu
+                {tx('Adım Parça Kutusu', 'Step Parts Box')}
               </h3>
               <div className="flex items-center gap-1 p-0.5 bg-[#F2F2EE] rounded-lg">
                 <button
@@ -683,7 +746,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  Aktif Tuğla
+                  {tx('Aktif Tuğla', 'Active Brick')}
                 </button>
                 <button
                   type="button"
@@ -694,7 +757,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                       : 'text-[#5C6166] hover:text-[#1E2022]'
                   }`}
                 >
-                  Tüm Katman ({layerBricks.length})
+                  {tx('Tüm Katman', 'Full Layer')} ({layerBricks.length})
                 </button>
               </div>
             </div>
@@ -712,30 +775,41 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                   />
                   <div>
                     <p className="text-sm font-semibold text-[#1E2022]">
-                      #{activeBrick.indexInLayer} · {getColorById(activeBrick.colorId).name}
+                      #{activeBrick.indexInLayer} ·{' '}
+                      {getLocalizedColorName(
+                        activeBrick.colorId,
+                        getColorById(activeBrick.colorId).name,
+                        lang,
+                      )}
                     </p>
                     <p className="text-xs font-mono text-[#5C6166] mt-0.5">
-                      Ölçü:{' '}
-                      <strong className="text-[#1E2022]">{getBomTypeLabel(activeBrick)}</strong> · 1
-                      adet
+                      {tx('Ölçü:', 'Size:')}{' '}
+                      <strong className="text-[#1E2022]">{getBomTypeLabel(activeBrick)}</strong> ·{' '}
+                      {tx('1 adet', '1 pc')}
                     </p>
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0DDD8] text-xs">
                   <div>
-                    <span className="text-[#6B7075] block text-[11px]">Katman (Y)</span>
+                    <span className="text-[#6B7075] block text-[11px]">
+                      {tx('Katman (Y)', 'Layer (Y)')}
+                    </span>
                     <span className="font-mono font-semibold text-[#1E2022]">
                       {activeBrick.y + 1}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[#6B7075] block text-[11px]">Konum (X, Z)</span>
+                    <span className="text-[#6B7075] block text-[11px]">
+                      {tx('Konum (X, Z)', 'Position (X, Z)')}
+                    </span>
                     <span className="font-mono font-semibold text-[#1E2022]">
                       {activeBrick.x + 1}, {activeBrick.z + 1}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[#6B7075] block text-[11px]">Yönelim</span>
+                    <span className="text-[#6B7075] block text-[11px]">
+                      {tx('Yönelim', 'Footprint')}
+                    </span>
                     <span className="font-mono font-semibold text-[#1E2022]">
                       {activeBrick.sizeX}×{activeBrick.sizeZ}
                     </span>
@@ -777,7 +851,9 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                         style={{ backgroundColor: item.hex }}
                         className="w-4 h-4 rounded-[3px] border border-black/15 shrink-0"
                       />
-                      <span className="font-medium text-[#1E2022] truncate">{item.colorName}</span>
+                      <span className="font-medium text-[#1E2022] truncate">
+                        {getLocalizedColorName(item.colorId, item.colorName, lang)}
+                      </span>
                       <span className="font-mono text-[#5C6166]">{item.typeLabel}</span>
                     </div>
                     <span className="font-mono tabular-nums font-semibold text-[#1E2022]">

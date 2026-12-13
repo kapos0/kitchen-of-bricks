@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Crop, RotateCcw, X } from 'lucide-react';
+import { useI18n } from '../i18n/i18n';
 
 interface ImageCropModalProps {
   imageDataUrl: string;
@@ -12,6 +13,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onApply,
   onClose,
 }) => {
+  const { tx } = useI18n();
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   // Normalized crop rectangle [0..1]
   const [crop, setCrop] = useState({ x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
@@ -103,7 +105,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Görsel Kırpma Aracı"
+      aria-label={tx('Görsel Kırpma Aracı', 'Image Crop Tool')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -113,13 +115,13 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           <div className="flex items-center gap-2">
             <Crop className="w-4 h-4 text-[#D9381E]" />
             <h2 className="font-display font-semibold text-base text-[#1E2022]">
-              Görseli Kırp
+              {tx('Görseli Kırp', 'Crop Image')}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Kırpma penceresini kapat"
+            aria-label={tx('Kırpma penceresini kapat', 'Close crop dialog')}
             className="p-1.5 rounded-lg text-[#5C6166] hover:text-[#1E2022] hover:bg-[#F2F2EE] transition-colors"
           >
             <X className="w-4 h-4" />
@@ -128,7 +130,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
         <div className="p-5 bg-[#F7F7F5]">
           <p className="text-xs text-[#5C6166] mb-3">
-            Çerçeveyi sürükleyerek figüre odaklanın, sağ alt köşeden boyutlandırın.
+            {tx(
+              'Çerçeveyi sürükleyerek figüre odaklanın, sağ alt köşeden boyutlandırın.',
+              'Drag the frame to focus on your subject and resize from the bottom-right corner.',
+            )}
           </p>
 
           <div
@@ -140,7 +145,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             <img
               ref={imgRef}
               src={imageDataUrl}
-              alt="Kırpılacak görsel"
+              alt={tx('Kırpılacak görsel', 'Image to crop')}
               referrerPolicy="no-referrer"
               className="block max-h-[360px] w-auto object-contain pointer-events-none"
             />
@@ -157,7 +162,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             >
               <button
                 type="button"
-                aria-label="Kırpma boyutunu ayarla"
+                aria-label={tx('Kırpma boyutunu ayarla', 'Resize crop selection')}
                 onPointerDown={(e) => handlePointerDown(e, 'resize')}
                 className="absolute -right-2 -bottom-2 w-5 h-5 rounded-sm bg-[#D9381E] border-2 border-white cursor-nwse-resize"
               />
@@ -172,7 +177,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5C6166] hover:text-[#1E2022] rounded-lg hover:bg-[#F2F2EE] transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Tam Görsel
+            {tx('Tam Görsel', 'Full Image')}
           </button>
           <div className="flex items-center gap-2">
             <button
@@ -180,7 +185,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 text-xs font-medium text-[#5C6166] hover:text-[#1E2022] rounded-lg hover:bg-[#F2F2EE] transition-colors whitespace-nowrap"
             >
-              Vazgeç
+              {tx('Vazgeç', 'Cancel')}
             </button>
             <button
               type="button"
@@ -189,7 +194,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              Kırpmayı Uygula
+              {tx('Kırpmayı Uygula', 'Apply Crop')}
             </button>
           </div>
         </div>
