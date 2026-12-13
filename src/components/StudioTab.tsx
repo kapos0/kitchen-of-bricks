@@ -3,6 +3,7 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  Coffee,
   Crop,
   Download,
   FolderOpen,
@@ -26,8 +27,10 @@ import {
 import { PRESET_TEMPLATES } from '../engine/presets';
 import { SCALE_SPECS, STYLE_SPECS } from '../engine/types';
 import type { BuiltModel, DesignStyle, PrintProfile, ScalePreset } from '../engine/types';
+import { CREATOR_INFO } from '../config/creator';
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 import { ImageCropModal } from './ImageCropModal';
+import { SupportModal } from './SupportModal';
 
 interface StudioTabProps {
   model: BuiltModel;
@@ -120,6 +123,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [isPresetsOpen, setIsPresetsOpen] = useState(false);
   const [presetCategory, setPresetCategory] = useState<string>('Tümü');
   const [visibleMaxLayer, setVisibleMaxLayer] = useState<number>(model.stats.layerCount - 1);
@@ -970,6 +974,30 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               )}
             </section>
           )}
+
+          {/* Open-Source Creator Attribution & Coffee Support Strip */}
+          <footer className="pt-2.5 border-t border-[#ECECE7] flex items-center justify-between gap-2">
+            <a
+              href={CREATOR_INFO.repoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-w-0 text-[10.5px] text-[#5C6166] hover:text-[#1E2022] transition-colors truncate"
+              title={`${CREATOR_INFO.repoSlug} (${CREATOR_INFO.licenseShort})`}
+            >
+              <span className="font-semibold text-[#1E2022]">{CREATOR_INFO.authorName}</span>
+              <span className="mx-1 text-[#BCBCB4]">·</span>
+              <span className="font-mono">{CREATOR_INFO.licenseShort}</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              data-testid="studio-support-btn"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FFF7D6] hover:bg-[#FFEDAA] border border-[#E8D58A] text-[#5C4400] text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Coffee className="w-3 h-3" />
+              Destek Ol
+            </button>
+          </footer>
         </div>
       </aside>
 
@@ -1196,6 +1224,8 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           onClose={() => setCropOpen(false)}
         />
       )}
+
+      <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} />
     </div>
   );
 };

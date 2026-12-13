@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "Brick'kitchen — 3D Brick Design & Printable STL Studio"
+message: "If you use Brick'kitchen, its voxel/brick packing engine, or its 3D-printable STL workflows in your project, workshop, or research, please cite it using this metadata."
+type: software
+authors:
+  - given-names: "Mehmet Enes"
+    family-names: "Turhan"
+    alias: "kapos0"
+repository-code: "https://github.com/kapos0/kitchen-of-bricks"
+url: "https://github.com/kapos0/kitchen-of-bricks"
+license: "AGPL-3.0-or-later"
+version: "1.0.0"
+date-released: "2026-12-13"
+keywords:
+  - 3d-printing
+  - stl-generator
+  - brick-builder
+  - voxel-engine
+  - threejs
+  - bambu-lab
+  - open-source
+  - electron
+abstract: "Open-source 3D brick design studio and 3D-printable STL workbench that converts photos or text prompts into eco-filament hollow 3D brick figures, 2D side-locked mosaics, animated step-by-step assembly guides, and color-separated printer build plates — online with Gemini AI or 100% offline."

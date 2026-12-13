@@ -1,6 +1,7 @@
 import { getColorById } from './palette';
 import { buildBom } from './voxelEngine';
 import { buildDovetailSvgPolygon } from './utils';
+import { CREATOR_INFO } from '../config/creator';
 import type { BuiltModel } from './types';
 
 function escapeHtml(str: string): string {
@@ -215,6 +216,18 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
     .part-item:last-child { border-bottom: none; }
     .part-name { flex: 1; }
     .part-qty { font-family: monospace; font-weight: 700; }
+    .booklet-footer {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid #E2E2DC;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 11px;
+      color: #5C6166;
+    }
+    .booklet-footer a { color: #1E2022; text-decoration: none; font-family: monospace; }
     @media print {
       body { background: #fff; padding: 0; }
       .print-btn { display: none; }
@@ -269,6 +282,11 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
     </table>
 
     ${layersHtml}
+
+    <footer class="booklet-footer">
+      <span><strong>${escapeHtml(CREATOR_INFO.appName)}</strong> · Geliştirici: ${escapeHtml(CREATOR_INFO.authorName)} (${escapeHtml(CREATOR_INFO.licenseShort)})</span>
+      <a href="${escapeHtml(CREATOR_INFO.repoUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(CREATOR_INFO.repoUrl)}</a>
+    </footer>
   </div>
 </body>
 </html>`;

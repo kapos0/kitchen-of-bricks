@@ -2,8 +2,41 @@
   "name": "kitchen-of-bricks",
   "private": true,
   "version": "1.0.0",
-  "description": "Brick'kitchen — 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi",
-  "author": "Brick'kitchen",
+  "description": "Brick'kitchen — Open-source 3D Brick Design Studio, Assembly Guide & 3D-Printable STL Workbench",
+  "author": {
+    "name": "Mehmet Enes Turhan",
+    "url": "https://github.com/kapos0"
+  },
+  "license": "AGPL-3.0-or-later",
+  "homepage": "https://github.com/kapos0/kitchen-of-bricks",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kapos0/kitchen-of-bricks.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kapos0/kitchen-of-bricks/issues"
+  },
+  "funding": [
+    {
+      "type": "github",
+      "url": "https://github.com/sponsors/kapos0"
+    },
+    {
+      "type": "buymeacoffee",
+      "url": "https://buymeacoffee.com/kapos0"
+    }
+  ],
+  "keywords": [
+    "3d-printing",
+    "stl",
+    "brick",
+    "voxel",
+    "threejs",
+    "bambu-lab",
+    "assembly-guide",
+    "open-source",
+    "electron"
+  ],
   "desktopName": "brick-kitchen.desktop",
   "type": "module",
   "main": "dist-electron/main.cjs",
