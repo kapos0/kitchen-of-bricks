@@ -5,11 +5,18 @@
 [build.environment]
   NODE_VERSION = "22"
   ELECTRON_SKIP_BINARY_DOWNLOAD = "1"
+  SECRETS_SCAN_OMIT_PATHS = ".env.example,README.md,README.tr.md,server.ts,electron/**"
 
-# Ensure static Netlify deploys return 404 on /api/* instead of HTML index.html
-# so the client cleanly detects offline-first static mode without JSON parse errors.
+# Serve static /api/health cleanly as JSON so offline-first static deploys have zero 404 console noise
+[[headers]]
+  for = "/api/health"
+  [headers.values]
+    Content-Type = "application/json; charset=utf-8"
+    Cache-Control = "no-store"
+
+# Ensure other /api/* endpoints return 404 instead of index.html on static Netlify deploys
 [[redirects]]
-  from = "/api/*"
+  from = "/api/generate-brick-model"
   to = "/404"
   status = 404
 

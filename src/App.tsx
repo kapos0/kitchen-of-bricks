@@ -904,6 +904,18 @@ export default function App() {
       return;
     }
 
+    // In static/offline deployments without a backend AI proxy, run local 3D directly with zero 404s
+    if (aiAvailable === false) {
+      const nextSeed = variation ? variationCount + 1 : undefined;
+      if (variation) setVariationCount((v) => v + 1);
+      if (uploadedImage) {
+        await convertUploadedImageTo3DSculpture(uploadedImage);
+        return;
+      }
+      generateLocal3DFromPrompt(effectivePrompt, nextSeed);
+      return;
+    }
+
     // Cancel any previous in-flight request cleanly
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();

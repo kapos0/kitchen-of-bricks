@@ -816,67 +816,84 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={() => onGenerateAi({ variation: false, refineCurrent: false })}
-              data-testid="studio-ai-generate-btn"
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {generatingStageLabel}...{elapsedSec > 0 ? ` (${elapsedSec}${tx(' sn', 's')})` : ''}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>{tx('AI ile 3B Model Üret', 'Generate 3D with AI')}</span>
-                </>
-              )}
-            </button>
+            {aiAvailable === false ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onGenerateLocal3D(false)}
+                  data-testid="studio-local-3d-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                >
+                  <Wand2 className="w-4 h-4" />
+                  <span>{tx('3B Model Üret', 'Generate 3D Model')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onGenerateLocal3D(true)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {tx('Yeni Varyasyon Üret', 'Generate Variation')}
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => onGenerateAi({ variation: false, refineCurrent: false })}
+                  data-testid="studio-ai-generate-btn"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                >
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {generatingStageLabel}...{elapsedSec > 0 ? ` (${elapsedSec}${tx(' sn', 's')})` : ''}
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>{tx('AI ile 3B Model Üret', 'Generate 3D with AI')}</span>
+                    </>
+                  )}
+                </button>
 
-            {aiAvailable === false && !isGenerating && (
-              <p className="text-[11px] text-[#5C6166] text-center">
-                {tx(
-                  'AI anahtarı yapılandırılmadı — Yerel 3B ve 2B motorlar anında çevrimdışı çalışır.',
-                  'No AI key configured — Local 3D & 2D engines work instantly offline.',
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateLocal3D(false)}
+                    data-testid="studio-local-3d-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
+                    {tx("Yerel 3B (AI'sız)", 'Local 3D (Offline)')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => onGenerateAi({ variation: true, refineCurrent: false })}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {tx('Varyasyon', 'Variation')}
+                  </button>
+                </div>
+
+                {promptText.trim().length > 0 && !isGenerating && (
+                  <button
+                    type="button"
+                    onClick={() => onGenerateAi({ variation: false, refineCurrent: true })}
+                    data-testid="studio-ai-refine-btn"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] hover:bg-[#FFF0EC] text-[#9E2412] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {tx('Mevcut Modeli Tarife Göre AI ile Geliştir', 'Refine Current Model with AI')}
+                  </button>
                 )}
-              </p>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => onGenerateLocal3D(false)}
-                data-testid="studio-local-3d-btn"
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Wand2 className="w-3.5 h-3.5 text-[#D9381E]" />
-                {tx("Yerel 3B (AI'sız)", 'Local 3D (Offline)')}
-              </button>
-              <button
-                type="button"
-                disabled={isGenerating}
-                onClick={() => onGenerateAi({ variation: true, refineCurrent: false })}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {tx('Varyasyon', 'Variation')}
-              </button>
-            </div>
-
-            {promptText.trim().length > 0 && !isGenerating && (
-              <button
-                type="button"
-                onClick={() => onGenerateAi({ variation: false, refineCurrent: true })}
-                data-testid="studio-ai-refine-btn"
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] hover:bg-[#FFF0EC] text-[#9E2412] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                {tx('Mevcut Modeli Tarife Göre AI ile Geliştir', 'Refine Current Model with AI')}
-              </button>
+              </>
             )}
 
             {isGenerating && onCancelGenerate && (

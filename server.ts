@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
-import type { Server } from 'http';
+import { createServer as createHttpServer, type Server } from 'http';
 import path from 'path';
 import { pipeline } from 'stream';
 import { fileURLToPath } from 'url';
@@ -740,6 +740,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   const host = options.host ?? '0.0.0.0';
   const isProd = options.isProd ?? process.env.NODE_ENV === 'production';
   const registerSignalHandlers = options.registerSignalHandlers ?? !process.versions.electron;
+  const httpServer = createHttpServer(app);
   let viteServer: { close: () => Promise<void> } | null = null;
 
   if (!staticMounted) {
@@ -747,7 +748,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
     if (!isProd) {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          hmr: { server: httpServer },
+        },
         appType: 'spa',
       });
       viteServer = vite;
@@ -852,8 +856,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
   }
 
   const server = await new Promise<Server>((resolve, reject) => {
-    const instance = app.listen(requestedPort, host, () => resolve(instance));
-    instance.once('error', reject);
+    httpServer.once('error', reject);
+    httpServer.listen(requestedPort, host, () => resolve(httpServer));
   });
 
   const addr = server.address();

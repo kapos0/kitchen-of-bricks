@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getColorById } from '../engine/palette';
 import { getBrickPhysicalDims, parseVoxelKey, voxelKey } from '../engine/voxelEngine';
+import { useI18n } from '../i18n/i18n';
 import type {
   Brick,
   BuiltModel,
@@ -132,19 +132,119 @@ function getLockWorldTransform(
   return { x, y, z, rotY, height: lockH };
 }
 
+let cachedSoftwareWebGL: boolean | null = null;
+
 function detectSoftwareWebGL(): boolean {
+  if (cachedSoftwareWebGL !== null) return cachedSoftwareWebGL;
   try {
     const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
     const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param) || '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    if (!gl) {
+      cachedSoftwareWebGL = true;
+      return true;
+    }
+    const standardRenderer = String(gl.getParameter(gl.RENDERER) || '');
+    const softwareRe = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i;
+    if (softwareRe.test(standardRenderer)) {
+      cachedSoftwareWebGL = true;
+      return true;
+    }
+    // Avoid deprecated WEBGL_debug_renderer_info warning in Firefox
+    const isFirefox = typeof navigator !== 'undefined' && /Firefox/i.test(navigator.userAgent);
+    if (!isFirefox) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const unmasked = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+        if (softwareRe.test(unmasked)) {
+          cachedSoftwareWebGL = true;
+          return true;
+        }
+      }
+    }
+    cachedSoftwareWebGL = false;
+    return false;
   } catch {
+    cachedSoftwareWebGL = true;
     return true;
   }
+}
+
+/**
+ * Generates an explicit 64x32 RGBA studio softbox equirectangular DataTexture
+ * so PMREMGenerator builds a 2D CubeUV env map with zero uninitialized cubemap warnings.
+ */
+function createStudioEnvTexture(): THREE.DataTexture {
+  const width = 64;
+  const height = 32;
+  const data = new Uint8Array(width * height * 4);
+
+  for (let y = 0; y < height; y++) {
+    // v = 0 at bottom (floor), v = 1 at top (overhead softbox)
+    const v = 1 - y / (height - 1);
+    const theta = (1 - v) * Math.PI;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+
+    for (let x = 0; x < width; x++) {
+      const u = x / width;
+      const phi = u * Math.PI * 2;
+      const dx = sinT * Math.cos(phi);
+      const dy = cosT;
+      const dz = sinT * Math.sin(phi);
+
+      // Neutral studio ambient dome
+      let r = 0.72;
+      let g = 0.72;
+      let b = 0.70;
+
+      // Overhead diffused softbox
+      if (dy > 0.45) {
+        const lift = Math.min(1, (dy - 0.45) / 0.45);
+        r += lift * 0.28;
+        g += lift * 0.28;
+        b += lift * 0.27;
+      }
+
+      // Warm key panel (+X, +Y, +Z)
+      const keyDot = Math.max(0, dx * 0.56 + dy * 0.62 + dz * 0.55);
+      const keyGlow = Math.pow(keyDot, 4) * 0.36;
+      r += keyGlow * 1.04;
+      g += keyGlow * 0.98;
+      b += keyGlow * 0.90;
+
+      // Cool rim panel (-X, +Y, -Z)
+      const rimDot = Math.max(0, -dx * 0.62 + dy * 0.42 - dz * 0.66);
+      const rimGlow = Math.pow(rimDot, 4) * 0.24;
+      r += rimGlow * 0.88;
+      g += rimGlow * 0.95;
+      b += rimGlow * 1.06;
+
+      // Subtle warm-gray floor bounce
+      if (dy < 0) {
+        const floorMix = Math.min(1, -dy);
+        r = r * (1 - floorMix * 0.24) + 0.56 * (floorMix * 0.24);
+        g = g * (1 - floorMix * 0.24) + 0.55 * (floorMix * 0.24);
+        b = b * (1 - floorMix * 0.24) + 0.52 * (floorMix * 0.24);
+      }
+
+      const idx = (y * width + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(r * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -262,6 +362,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
   editorHighlightLayer = null,
   testId = 'brick-viewport-3d',
 }) => {
+  const { tx } = useI18n();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglLost, setWebglLost] = useState(false);
 
@@ -354,7 +455,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const canvas = renderer.domElement;
     canvas.style.display = 'block';
@@ -362,11 +463,11 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     canvas.style.height = '100%';
     container.replaceChildren(canvas);
 
-    // Studio environment map via RoomEnvironment on all devices
+    // Studio environment map via explicit equirectangular DataTexture (zero cubemap lazy-init warnings)
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
+    const studioEnvTex = createStudioEnvTexture();
+    const envRT = pmrem.fromEquirectangular(studioEnvTex);
+    studioEnvTex.dispose();
     scene.environment = envRT.texture;
     scene.environmentIntensity = 0.65;
     pmrem.dispose();
@@ -1875,10 +1976,16 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         <div className="absolute inset-0 flex items-center justify-center bg-[#EFEFEA]/95 text-center p-6">
           <div className="max-w-sm">
             <p className="font-display font-semibold text-[#1E2022]">
-              3B sahne bağlamı geçici olarak duraklatıldı
+              {tx(
+                '3B sahne bağlamı geçici olarak duraklatıldı',
+                '3D viewport context temporarily paused',
+              )}
             </p>
             <p className="text-sm text-[#5C6166] mt-1">
-              Sayfayı yenileyerek 3B görünümü yeniden başlatabilirsiniz.
+              {tx(
+                'Sayfayı yenileyerek 3B görünümü yeniden başlatabilirsiniz.',
+                'Reload the page to restart the 3D scene.',
+              )}
             </p>
           </div>
         </div>
