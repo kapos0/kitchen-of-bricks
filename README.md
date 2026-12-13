@@ -35,6 +35,7 @@ Most voxel or brick generators stop at a screen render. **Brick'kitchen** was en
   - **Mode C — 2D Side-Locked Mosaic:** Single-layer color-separated wall art interlocked with 45° support-free vertical dovetail joints.
 - **100% Offline Engine + Optional Gemini AI:** Works right out of the box without any API key using a built-in Oklab photo-to-3D sculpture engine, 14 handcrafted preset templates, and 24+ procedural 3D archetypes. Optionally add `GEMINI_API_KEY` for AI generation and iterative prompt-based refinement.
 - **Animated Step-by-Step Assembly & Layer Editor:** Interactive 3D brick-by-brick build playback (`0.5× / 1× / 2×`), exploded layer inspection, synchronized 2D layer blueprints, 40-color PLA voxel editor with X-symmetry, and `.brickkitchen.json` project save/load.
+- **Bilingual UI (English & Turkish):** Built-in `TR | EN` header switcher with automatic browser language detection (`?lang=en` / `?lang=tr`), localized 40-color PLA names, USD/TRY filament cost calculator, and localized HTML/PDF assembly booklets & CSV BOMs.
 
 ---
 
@@ -102,7 +103,7 @@ cp .env.example .env
 
 ```bash
 pnpm dev             # Express + Vite development server on port 3000
-pnpm test            # Run all 45+ pure-logic engine unit tests (node:test)
+pnpm test            # Run all 46 pure-logic engine & i18n unit tests (node:test)
 pnpm lint            # TypeScript strict type checking (tsc --noEmit)
 pnpm build           # Production web bundle
 pnpm check           # Full verification: lint + unit tests + web & Electron builds

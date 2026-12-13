@@ -35,7 +35,8 @@
 - **%100 Çevrimdışı Motor + İsteğe Bağlı Gemini AI:**
   - **Yerel 3B & 2B Motor:** Oklab algısal renk eşlemeli fotoğraftan 3B heykel dönüştürücü, 14 hazır şablon ve 24+ yerel 3B arketip (uçak, gemi, doğum günü pastası, hamburger, retro kamera, gitar, kelebek, kurbağa, şampiyonluk kupası, taç, karakter aksesuarları vb.).
   - **Gemini AI Hattı:** `gemini-4-hydrogen` (+ otomatik `gemini-3.5-flash-lite` yedeği), mevcut modeli tarife göre geliştirme modu ve yapay zeka yanıtlarını yere oturtup derinliğini onaran deterministik geometri düzeltici.
-- **Animasyonlu Montaj Kılavuzu & Canlı Katman Editörü:** Yay fizik­li adım adım tuğla yerleşimi (`0.5× / 1× / 2×`), Katman Ayır (Exploded View), 360° döner sahne, baştan inşa akışı, 40 renkli PLA paletli X-simetrili katman editörü ve `.brickkitchen.json` proje kaydetme/açma.
+- **Animasyonlu Montaj Kılavuzu & Canlı Katman Editörü:** Yay fizikli adım adım tuğla yerleşimi (`0.5× / 1× / 2×`), Katman Ayır (Exploded View), 360° döner sahne, baştan inşa akışı, 40 renkli PLA paletli X-simetrili katman editörü ve `.brickkitchen.json` proje kaydetme/açma.
+- **Çift Dilli Arayüz (TR | EN):** Üst çubuktan anında Türkçe/İngilizce geçiş, tarayıcı diline göre otomatik seçim (`?lang=tr` / `?lang=en`), yerelleştirilmiş 40 PLA renk adı, ₺/$ filament maliyet hesabı ve seçilen dilde HTML/PDF montaj kitapçığı ile CSV parça listesi.
 
 ---
 
@@ -80,7 +81,7 @@ cp .env.example .env
 pnpm electron:start   # Masaüstü penceresini başlatır
 pnpm pack:win         # release/Brick-kitchen-1.0.0-windows-portable-x64.exe
 pnpm pack:linux       # Linux AppImage + FUSE gerektirmeyen .tar.gz
-pnpm check            # Tip kontrolü + 45 birim testi + web ve Electron derlemesi
+pnpm check            # Tip kontrolü + 46 birim testi + web ve Electron derlemesi
 ```
 
 ---
