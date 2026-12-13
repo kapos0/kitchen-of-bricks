@@ -7,7 +7,7 @@ authors:
     family-names: "Turhan"
     alias: "kapos0"
 repository-code: "https://github.com/kapos0/kitchen-of-bricks"
-url: "https://github.com/kapos0/kitchen-of-bricks"
+url: "https://kitchenofbricks.netlify.app/"
 license: "AGPL-3.0-or-later"
 version: "1.0.0"
 date-released: "2026-12-13"

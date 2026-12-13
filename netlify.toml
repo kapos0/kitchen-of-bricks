@@ -1,0 +1,20 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+  ELECTRON_SKIP_BINARY_DOWNLOAD = "1"
+
+# Ensure static Netlify deploys return 404 on /api/* instead of HTML index.html
+# so the client cleanly detects offline-first static mode without JSON parse errors.
+[[redirects]]
+  from = "/api/*"
+  to = "/404"
+  status = 404
+
+# SPA fallback for client routes
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -6,13 +6,14 @@
 
 *Works 100% offline with built-in procedural 3D & photo-to-brick engines — or supercharge with Gemini AI.*
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-D9381E.svg)](./LICENSE)
-[![TypeScript](https://img.shields.io/badge/TypeScript-React%2019%20%2B%20Three.js-1E2022.svg)](./package.json)
-[![Offline Ready](https://img.shields.io/badge/Offline%203D%20Engine-Zero%20API%20Key%20Needed-2E7D32.svg)](#offline--ai-generation)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-kitchenofbricks.netlify.app-D9381E.svg)](https://kitchenofbricks.netlify.app/)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-1E2022.svg)](./LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-React%2019%20%2B%20Three.js-3B4252.svg)](./package.json)
+[![Offline Ready](https://img.shields.io/badge/Offline%203D%20Engine-Zero%20API%20Key%20Needed-2E7D32.svg)](#quick-start)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20Creator-FFDD00.svg?logo=buy-me-a-coffee&logoColor=1E2022)](https://buymeacoffee.com/kapos0)
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-@kapos0-EA4AAA.svg?logo=github-sponsors&logoColor=white)](https://github.com/sponsors/kapos0)
 
-**[Türkçe Dokümantasyon (README.tr.md)](./README.tr.md)** · **[Contributing](./CONTRIBUTING.md)** · **[Releases](https://github.com/kapos0/kitchen-of-bricks/releases)**
+**[Try Live Web App](https://kitchenofbricks.netlify.app/)** · **[Download Desktop App (Releases)](https://github.com/kapos0/kitchen-of-bricks/releases)** · **[Türkçe (README.tr.md)](./README.tr.md)** · **[Contributing](./CONTRIBUTING.md)**
 
 <br />
 

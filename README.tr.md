@@ -6,12 +6,13 @@
 
 *API anahtarı olmadan %100 çevrimdışı yerel 3B ve fotoğraf motoruyla çalışır — isteğe bağlı olarak Gemini AI ile güçlendirilebilir.*
 
-[![Lisans: AGPL v3](https://img.shields.io/badge/Lisans-AGPL%20v3-D9381E.svg)](./LICENSE)
+[![Canlı Demo](https://img.shields.io/badge/Canl%C4%B1%20Demo-kitchenofbricks.netlify.app-D9381E.svg)](https://kitchenofbricks.netlify.app/)
+[![Lisans: AGPL v3](https://img.shields.io/badge/Lisans-AGPL%20v3-1E2022.svg)](./LICENSE)
 [![Çevrimdışı Hazır](https://img.shields.io/badge/Yerel%203B%20Motor-API%20Anahtars%C4%B1z%20%C3%87al%C4%B1%C5%9F%C4%B1r-2E7D32.svg)](#hızlı-başlangıç)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Kahve%20Ismarla-FFDD00.svg?logo=buy-me-a-coffee&logoColor=1E2022)](https://buymeacoffee.com/kapos0)
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-@kapos0-EA4AAA.svg?logo=github-sponsors&logoColor=white)](https://github.com/sponsors/kapos0)
 
-**[English README](./README.md)** · **[Katkı Rehberi](./CONTRIBUTING.md)** · **[Sürümler (Releases)](https://github.com/kapos0/kitchen-of-bricks/releases)**
+**[Canlı Web Uygulamasını Dene](https://kitchenofbricks.netlify.app/)** · **[Masaüstü İndir (Releases)](https://github.com/kapos0/kitchen-of-bricks/releases)** · **[English README](./README.md)** · **[Katkı Rehberi](./CONTRIBUTING.md)**
 
 <br />
 
