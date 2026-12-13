@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2 } from 'lucide-react';
+import { Download, Loader2, Sparkles } from 'lucide-react';
 import { PRESET_TEMPLATES } from './engine/presets';
 import { quantizeGridColors } from './engine/palette';
 import {
@@ -31,6 +31,7 @@ import type {
   VoxelGrid,
 } from './engine/types';
 import { StudioTab } from './components/StudioTab';
+import { DesktopAiModal } from './components/DesktopAiModal';
 import { useI18n } from './i18n/i18n';
 import { getLocalizedColorName, getLocalizedModelMeta } from './i18n/catalog';
 
@@ -159,6 +160,7 @@ export default function App() {
   );
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [desktopAiModalOpen, setDesktopAiModalOpen] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -188,13 +190,23 @@ export default function App() {
   );
   const [selectedPlateColorId, setSelectedPlateColorId] = useState<string | null>(null);
 
+  const refreshAiHealth = useCallback(async () => {
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      const d = r.ok ? ((await r.json()) as { aiConfigured?: boolean }) : null;
+      setAiAvailable(Boolean(d && d.aiConfigured === true));
+    } catch {
+      setAiAvailable(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
+    fetch('/api/health', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { aiConfigured?: boolean } | null) => {
-        if (active && d && typeof d.aiConfigured === 'boolean') {
-          setAiAvailable(d.aiConfigured);
+        if (active) {
+          setAiAvailable(Boolean(d && d.aiConfigured === true));
         }
       })
       .catch(() => {
@@ -1252,12 +1264,27 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Zone 3: Language Switcher + Primary Action */}
+        {/* Zone 3: AI Mode Status (hidden once active) + Language Switcher + Primary Action */}
         <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-2">
           <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F4F4F0] text-[11px] font-mono tabular-nums text-[#5C6166]">
             {printProfile === 'eco' ? tx('Ekonomik', 'Eco') : tx('Standart', 'Standard')} · ~
             {builtModel.stats.estimatedGramsPla} g
           </span>
+          {aiAvailable !== true && (
+            <button
+              type="button"
+              onClick={() => setDesktopAiModalOpen(true)}
+              data-testid="header-ai-mode-btn"
+              title={tx(
+                'AI Modu & Masaüstü Uygulama Kurulumu',
+                'AI Mode & Desktop App Setup',
+              )}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E]/50 hover:bg-[#FFF8F6] text-[#1E2022] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#D9381E]" />
+              {tx('AI Modu', 'AI Mode')}
+            </button>
+          )}
           <div
             className="inline-flex items-center p-0.5 rounded-md bg-[#F2F2EC] border border-[#E4E4DF]"
             role="group"
@@ -1330,6 +1357,7 @@ export default function App() {
               onPrintProfileChange={handlePrintProfileChange}
               isGenerating={isGenerating}
               aiAvailable={aiAvailable}
+              onOpenDesktopAiModal={() => setDesktopAiModalOpen(true)}
               errorMessage={errorMessage}
               infoMessage={infoMessage}
               onClearError={() => {
@@ -1416,6 +1444,20 @@ export default function App() {
           </Suspense>
         )}
       </div>
+
+      <DesktopAiModal
+        open={desktopAiModalOpen}
+        onClose={() => setDesktopAiModalOpen(false)}
+        onAiActivated={() => {
+          void refreshAiHealth();
+          setInfoMessage(
+            tx(
+              'AI modu etkinleştirildi! Artık AI ile 3B model üretebilirsiniz.',
+              'AI mode activated! You can now generate 3D models with AI.',
+            ),
+          );
+        }}
+      />
     </div>
   );
 }

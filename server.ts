@@ -21,7 +21,7 @@ function resolveServerDir(): string {
 
 const serverDir = resolveServerDir();
 
-export function loadEnvFromDirs(dirs: string[]): void {
+export function loadEnvFromDirs(dirs: string[], overrideExisting = false): void {
   const seen = new Set<string>();
   for (const rawDir of dirs) {
     if (!rawDir) continue;
@@ -31,16 +31,43 @@ export function loadEnvFromDirs(dirs: string[]): void {
 
     const envPath = path.join(dir, '.env');
     if (fs.existsSync(envPath)) {
-      dotenv.config({ path: envPath, quiet: true });
+      dotenv.config({ path: envPath, override: overrideExisting, quiet: true });
     }
     const envLocalPath = path.join(dir, '.env.local');
     if (fs.existsSync(envLocalPath)) {
       dotenv.config({ path: envLocalPath, override: true, quiet: true });
     }
+
+    // Friendly desktop-app plain text file (Windows Explorer cannot easily create dotfiles like .env)
+    const keyTxtPath = path.join(dir, 'gemini-key.txt');
+    if (fs.existsSync(keyTxtPath)) {
+      try {
+        const rawText = fs.readFileSync(keyTxtPath, 'utf8');
+        const lines = rawText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && !line.startsWith('#'));
+        for (const line of lines) {
+          const kvMatch = line.match(/^GEMINI_API_KEY\s*=\s*(.+)$/i);
+          const candidate = (kvMatch ? kvMatch[1] : line)
+            .trim()
+            .replace(/^["']|["']$/g, '')
+            .trim();
+          if (candidate && candidate !== 'MY_GEMINI_API_KEY' && candidate.length >= 16) {
+            if (overrideExisting || !process.env.GEMINI_API_KEY?.trim()) {
+              process.env.GEMINI_API_KEY = candidate;
+            }
+            break;
+          }
+        }
+      } catch {
+        // ignore unreadable optional key file
+      }
+    }
   }
 }
 
-// Load .env and .env.local cleanly in standard Node CLI runs
+// Load .env, .env.local, and gemini-key.txt cleanly in standard Node CLI runs
 if (!process.versions.electron) {
   loadEnvFromDirs([serverDir]);
 }

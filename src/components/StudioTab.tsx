@@ -40,7 +40,6 @@ import {
 import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 import { ImageCropModal } from './ImageCropModal';
 import { SupportModal } from './SupportModal';
-import { DesktopAiModal } from './DesktopAiModal';
 
 interface StudioTabProps {
   model: BuiltModel;
@@ -66,6 +65,7 @@ interface StudioTabProps {
   onPrintProfileChange: (profile: PrintProfile) => void;
   isGenerating: boolean;
   aiAvailable?: boolean | null;
+  onOpenDesktopAiModal?: () => void;
   errorMessage: string | null;
   infoMessage?: string | null;
   onClearError: () => void;
@@ -115,6 +115,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onPrintProfileChange,
   isGenerating,
   aiAvailable = null,
+  onOpenDesktopAiModal,
   errorMessage,
   infoMessage = null,
   onClearError,
@@ -135,7 +136,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const projectImportRef = useRef<HTMLInputElement | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
-  const [desktopAiOpen, setDesktopAiOpen] = useState(false);
   const [isPresetsOpen, setIsPresetsOpen] = useState(false);
   const [presetCategory, setPresetCategory] = useState<string>('Tümü');
   const [visibleMaxLayer, setVisibleMaxLayer] = useState<number>(model.stats.layerCount - 1);
@@ -818,7 +818,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             </div>
 
-            {aiAvailable === false ? (
+            {aiAvailable !== true ? (
               <div className="space-y-2">
                 <button
                   type="button"
@@ -841,15 +841,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDesktopAiOpen(true)}
+                  onClick={() => onOpenDesktopAiModal?.()}
                   data-testid="studio-desktop-ai-info-btn"
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[#5C6166] hover:text-[#1E2022] text-[11px] font-medium transition-colors cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />
                   <span>
                     {tx(
-                      'AI Modu Nasıl Açılır? (Masaüstü Sürüm)',
-                      'Want AI Mode? Get Desktop App',
+                      'AI Modu Nasıl Açılır?',
+                      'How to Enable AI Mode?',
                     )}
                   </span>
                 </button>
@@ -1350,7 +1350,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       )}
 
       <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} />
-      <DesktopAiModal open={desktopAiOpen} onClose={() => setDesktopAiOpen(false)} />
     </div>
   );
 };

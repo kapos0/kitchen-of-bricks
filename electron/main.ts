@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import { startServer } from '../server.ts';
+import { loadEnvFromDirs, startServer } from '../server.ts';
 import type { StartedServer } from '../server.ts';
 
 app.setName("Brick'kitchen");
@@ -48,6 +48,34 @@ function resolveWindowIconPath(): string | undefined {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+function ensureAndOpenAiConfigFile(): string {
+  const configDir = resolvePortableConfigDir();
+  fs.mkdirSync(configDir, { recursive: true });
+  const keyFilePath = path.join(configDir, 'gemini-key.txt');
+  if (!fs.existsSync(keyFilePath)) {
+    const template = [
+      "# Brick'kitchen — AI Modu Yapılandırma Dosyası / AI Mode Config",
+      '# 1. Google AI Studio (https://aistudio.google.com/apikey) üzerinden ücretsiz Gemini API anahtarınızı alın.',
+      '# 2. Aşağıdaki satırda "=" işaretinin hemen sağına yapıştırın ve kaydedin (Ctrl+S).',
+      '# 3. Brick\'kitchen penceresinde "Kaydettim, AI Modunu Etkinleştir" butonuna tıklayın.',
+      '',
+      'GEMINI_API_KEY=',
+      '',
+    ].join('\n');
+    fs.writeFileSync(keyFilePath, template, 'utf8');
+  }
+  void shell.openPath(keyFilePath);
+  return keyFilePath;
+}
+
+function reloadDesktopAiEnv(): boolean {
+  delete process.env.GEMINI_API_KEY;
+  loadEnvFromDirs(collectEnvDirs(), true);
+  const envMap: NodeJS.ProcessEnv = process.env;
+  const key = (envMap.GEMINI_API_KEY ?? '').trim();
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+}
+
 function buildAppMenu(): void {
   const configDir = resolvePortableConfigDir();
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -55,7 +83,20 @@ function buildAppMenu(): void {
       label: 'Dosya',
       submenu: [
         {
-          label: 'API Anahtarı (.env) Klasörünü Aç',
+          label: 'AI Ayar Dosyasını Aç (gemini-key.txt)',
+          click: () => {
+            ensureAndOpenAiConfigFile();
+          },
+        },
+        {
+          label: 'AI Yapılandırmasını Yenile',
+          click: () => {
+            reloadDesktopAiEnv();
+            mainWindow?.webContents.reload();
+          },
+        },
+        {
+          label: 'Yapılandırma Klasörünü Aç',
           click: () => {
             void shell.openPath(configDir);
           },
@@ -112,7 +153,7 @@ function buildAppMenu(): void {
               detail:
                 'Taşınabilir 3B Brick Tasarım ve 3B Yazıcı STL Atölyesi.\n\n' +
                 '• Tüm yerel 3B/2B motorlar, hazır modeller, editör ve STL dışa aktarım tamamen çevrimdışı çalışır.\n' +
-                `• İsteğe bağlı Gemini AI için "${configDir}" klasörüne GEMINI_API_KEY içeren bir .env dosyası bırakabilirsiniz.`,
+                `• İsteğe bağlı Gemini AI için Dosya menüsünden "AI Ayar Dosyasını Aç (gemini-key.txt)" seçeneğini kullanabilirsiniz (${configDir}).`,
             });
           },
         },
@@ -186,6 +227,15 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  ipcMain.handle('bk:open-ai-config-file', () => {
+    const filePath = ensureAndOpenAiConfigFile();
+    return { opened: true, filePath };
+  });
+  ipcMain.handle('bk:reload-ai-config', () => {
+    const aiConfigured = reloadDesktopAiEnv();
+    return { aiConfigured };
+  });
+
   buildAppMenu();
   try {
     await createMainWindow();
