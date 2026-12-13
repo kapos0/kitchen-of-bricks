@@ -32,6 +32,9 @@ import {
   project3DGridTo2DMosaicGrid,
 } from '../localImageTo3d';
 import { generateLocal3DModelFromPrompt } from '../local3dGenerator';
+import { sanitizeAndEnhanceAiRecipe } from '../aiRecipeSanitizer';
+import { parseProjectFromJson, serializeProjectToJson } from '../projectStorage';
+import { slugifyTurkish } from '../utils';
 import type { ModelRecipe, VoxelGrid } from '../types';
 
 test('PLA palette contains 36-40 realistic colors and nearest color matching works', () => {
@@ -1492,7 +1495,165 @@ test('2D mosaic export mode from 3D model produces single-layer STL plates with 
   }
 });
 
+test('sanitizeAndEnhanceAiRecipe grounds floating recipes, rescues flat depth, and snaps buried/floating +Z details', () => {
+  const rawAiResponse = {
+    title: '  Uçan Test Figürü  ',
+    description: 'AI yanıt testi',
+    parts: [
+      // Elevated at y=4..10 and overly flat Z (z=5..5, depth=1)
+      { name: 'Gövde', x0: 6, x1: 11, y0: 4, y1: 10, z0: 5, z1: 5, colorId: 'red', operation: 'add' },
+      // Malformed part should be dropped cleanly
+      { name: 'Bozuk', x0: 'nan', x1: 5, y0: 0, y1: 2, z0: 0, z1: 2, colorId: 'blue', operation: 'add' },
+      // Invalid color falls back to light_gray
+      { name: 'Taç', x0: 7, x1: 10, y0: 11, y1: 12, z0: 5, z1: 5, colorId: 'neon_invalid', operation: 'add' },
+    ],
+    details: [
+      // Buried/floating detail in Z (z=0 instead of front +Z face)
+      { name: 'Sol Göz', x: 7, y: 8, z: 0, colorId: 'black' },
+      { name: 'Sağ Göz', x: 10, y: 8, z: 20, colorId: 'black' },
+    ],
+  };
 
+  const enhanced = sanitizeAndEnhanceAiRecipe(rawAiResponse, {
+    style: 'blockfig',
+    scale: 'balanced',
+    maxCoord: 28,
+  });
+  assert.ok(enhanced, 'Valid AI recipe must be sanitized');
+  assert.equal(enhanced.recipe.title, 'Uçan Test Figürü');
 
+  // Grounded to origin (minY === 0, minX === 0, minZ === 0)
+  const addParts = enhanced.recipe.parts.filter((p) => p.operation === 'add');
+  const minY = Math.min(...addParts.map((p) => p.y0));
+  const maxZ = Math.max(...addParts.map((p) => p.z1));
+  const minZ = Math.min(...addParts.map((p) => p.z0));
+  assert.equal(minY, 0, 'Recipe must be grounded at y0=0');
+  assert.ok(maxZ - minZ + 1 >= 4, `Flat Z depth should be rescued to volumetric 3D, got ${maxZ - minZ + 1}`);
+  assert.equal(enhanced.repairsApplied.originShifted, true);
+  assert.equal(enhanced.repairsApplied.depthRescued, true);
+  assert.ok(enhanced.repairsApplied.detailsSnapped >= 1);
 
+  // Both eyes must be snapped onto the outermost front +Z surface (z === maxZ)
+  for (const d of enhanced.recipe.details) {
+    assert.equal(d.z, maxZ, `Detail ${d.name} should snap to front face z=${maxZ}, got z=${d.z}`);
+  }
 
+  // Rasterizing the sanitized recipe yields a valid grounded 3D model
+  const built = buildModelFromRecipe(enhanced.recipe, { hollowEnabled: true, maxColors: 6 });
+  assert.ok(built.stats.brickCount >= 10);
+  assert.ok(built.stats.depthStuds >= 4);
+
+  // Reject recipes with no valid add parts
+  assert.equal(
+    sanitizeAndEnhanceAiRecipe({ title: 'Boş', parts: [{ x0: 0, x1: 2, y0: 0, y1: 2, z0: 0, z1: 2, colorId: 'red', operation: 'carve' }] }, {
+      style: 'voxel',
+      scale: 'compact',
+    }),
+    null,
+  );
+});
+
+test('projectStorage round-trips project JSON cleanly and rejects corrupt or unsafe payloads', () => {
+  const sourceGrid = rasterizeRecipe(PRESET_TEMPLATES[0].recipe, 16);
+  const rawGrid = quantizeGridColors(sourceGrid, 6);
+
+  const json = serializeProjectToJson({
+    title: 'Özel Tavuk Projem',
+    description: 'Kaydedilmiş proje testi',
+    activePresetId: PRESET_TEMPLATES[0].id,
+    promptText: 'sevimli sarı civciv',
+    rawGrid,
+    sourceUnquantizedGrid: sourceGrid,
+    style: 'chibi',
+    scale: 'detailed',
+    targetStuds: 19,
+    maxColors: 7,
+    hollowEnabled: false,
+    sideLocksEnabled: true,
+    exportMode: 'monolithic',
+    printProfile: 'standard',
+    pitchMm: 6,
+    toleranceMm: 0.2,
+    bedGapMm: 4.5,
+    includeAutoSupports: true,
+  });
+
+  const hydrated = parseProjectFromJson(json);
+  assert.ok(hydrated, 'Valid project JSON must parse');
+  assert.equal(hydrated.title, 'Özel Tavuk Projem');
+  assert.equal(hydrated.style, 'chibi');
+  assert.equal(hydrated.scale, 'detailed');
+  assert.equal(hydrated.targetStuds, 19);
+  assert.equal(hydrated.maxColors, 7);
+  assert.equal(hydrated.hollowEnabled, false);
+  assert.equal(hydrated.exportMode, 'monolithic');
+  assert.equal(hydrated.printProfile, 'standard');
+  assert.equal(hydrated.pitchMm, 6);
+  assert.equal(hydrated.rawGrid.voxels.size, rawGrid.voxels.size);
+  assert.equal(hydrated.sourceUnquantizedGrid?.voxels.size, sourceGrid.voxels.size);
+
+  // Reject corrupt JSON and wrong schema version
+  assert.equal(parseProjectFromJson('{not valid json'), null);
+  assert.equal(parseProjectFromJson(JSON.stringify({ app: 'other', version: 1 })), null);
+  assert.equal(
+    parseProjectFromJson(
+      JSON.stringify({
+        app: 'brick-kitchen',
+        version: 1,
+        rawGrid: { width: 10, height: 10, depth: 10, voxels: [] },
+      }),
+    ),
+    null,
+  );
+
+  // Turkish slug utility produces clean ASCII file slugs
+  assert.equal(slugifyTurkish('Doğum Günü Pastası (Şampiyon!)'), 'dogum-gunu-pastasi-sampiyon');
+});
+
+test('expanded local 3D generator builds 10 new archetypes and prompt-detected character accessories', () => {
+  const newArchetypes = [
+    { prompt: 'kırmızı uçak', expectColor: 'red' },
+    { prompt: 'korsan gemisi', expectColor: 'brown' },
+    { prompt: 'doğum günü pastası', expectColor: 'pink' },
+    { prompt: 'lezzetli hamburger', expectColor: 'tan' },
+    { prompt: 'retro fotoğraf makinesi', expectColor: 'anthracite' },
+    { prompt: 'kırmızı elektro gitar', expectColor: 'red' },
+    { prompt: 'mavi kelebek', expectColor: 'blue' },
+    { prompt: 'yeşil kurbağa', expectColor: 'green' },
+    { prompt: 'altın şampiyonluk kupası', expectColor: 'gold' },
+    { prompt: 'kraliyet tacı', expectColor: 'gold' },
+  ];
+
+  for (const tc of newArchetypes) {
+    const recipe = generateLocal3DModelFromPrompt({
+      prompt: tc.prompt,
+      style: 'blockfig',
+      scale: 'balanced',
+      maxColors: 6,
+    });
+    const model = buildModelFromRecipe(recipe, { hollowEnabled: true, sideLocksEnabled: true, maxColors: 6 });
+    assert.ok(model.stats.brickCount >= 12, `"${tc.prompt}": expected >= 12 bricks, got ${model.stats.brickCount}`);
+    assert.ok(model.stats.layerCount >= 5, `"${tc.prompt}": expected >= 5 layers, got ${model.stats.layerCount}`);
+    assert.ok(model.stats.depthStuds >= 4, `"${tc.prompt}": expected 3D depth >= 4, got ${model.stats.depthStuds}`);
+    assert.ok(
+      model.bom.some((b) => b.colorId === tc.expectColor),
+      `"${tc.prompt}": expected color ${tc.expectColor} in BOM`,
+    );
+  }
+
+  // Character accessory modifiers: wizard hat + cape + glasses + staff
+  const wizardRecipe = generateLocal3DModelFromPrompt({
+    prompt: 'mor büyücü şapkalı pelerinli gözlüklü asalı kahraman',
+    style: 'blockfig',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  const allFeatureNames = [
+    ...wizardRecipe.parts.map((p) => p.name ?? ''),
+    ...(wizardRecipe.details ?? []).map((d) => d.name ?? ''),
+  ].join(' ');
+  assert.ok(allFeatureNames.includes('Büyücü şapka'), 'Expected wizard hat parts');
+  assert.ok(allFeatureNames.toLocaleLowerCase('tr-TR').includes('pelerin'), 'Expected cape part');
+  assert.ok(allFeatureNames.includes('Gözlük'), 'Expected glasses details');
+  assert.ok(allFeatureNames.includes('Asa'), 'Expected staff part');
+});

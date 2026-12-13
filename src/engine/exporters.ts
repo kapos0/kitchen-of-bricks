@@ -1,5 +1,6 @@
 import { getColorById } from './palette';
 import { buildBom } from './voxelEngine';
+import { buildDovetailSvgPolygon } from './utils';
 import type { BuiltModel } from './types';
 
 function escapeHtml(str: string): string {
@@ -109,31 +110,7 @@ export function generatePrintableBookletHtml(model: BuiltModel): string {
 
         let lockPolys = '';
         for (const lock of b.sideLocks) {
-          const inset = 1.5;
-          const neck = 3.0;
-          const head = 5.0;
-          const depth = lock.kind === 'tab' ? 4.4 : 3.8;
-          const sign = lock.kind === 'tab' ? 1 : -1;
-          let pts = '';
-          if (lock.dir === 'z-' || lock.dir === 'z+') {
-            const cx = pad + (b.x + lock.offset + 0.5) * cellSize;
-            const edgeY =
-              lock.dir === 'z-'
-                ? pad + b.z * cellSize + inset
-                : pad + (b.z + b.sizeZ) * cellSize - inset;
-            const outDir = lock.dir === 'z-' ? -1 : 1;
-            const tipY = edgeY + outDir * sign * depth;
-            pts = `${cx - neck},${edgeY} ${cx + neck},${edgeY} ${cx + head},${tipY} ${cx - head},${tipY}`;
-          } else {
-            const cy = pad + (b.z + lock.offset + 0.5) * cellSize;
-            const edgeX =
-              lock.dir === 'x-'
-                ? pad + b.x * cellSize + inset
-                : pad + (b.x + b.sizeX) * cellSize - inset;
-            const outDir = lock.dir === 'x-' ? -1 : 1;
-            const tipX = edgeX + outDir * sign * depth;
-            pts = `${edgeX},${cy - neck} ${edgeX},${cy + neck} ${tipX},${cy + head} ${tipX},${cy - head}`;
-          }
+          const pts = buildDovetailSvgPolygon(b, lock, cellSize, pad, 'print');
           const fill = lock.kind === 'tab' ? '#D9381E' : '#1E2022';
           lockPolys += `<polygon points="${pts}" fill="${fill}" fill-opacity="${lock.kind === 'tab' ? '0.9' : '0.55'}" stroke="#1E2022" stroke-width="0.8"/>`;
         }

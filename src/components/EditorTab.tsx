@@ -1,18 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Copy,
   Eraser,
   FlipHorizontal2,
+  Info,
+  Layers,
   PaintBucket,
   Paintbrush,
   Pipette,
   Plus,
   Redo2,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { PLA_PALETTE, getColorById } from '../engine/palette';
 import { cloneVoxelGrid, voxelKey } from '../engine/voxelEngine';
 import type { BuiltModel, VoxelGrid } from '../engine/types';
-import { BrickViewport3D } from './BrickViewport3D';
+import { LazyBrickViewport3D } from './LazyBrickViewport3D';
 
 type EditorTool = 'brush' | 'eraser' | 'fill' | 'eyedropper';
 
@@ -23,6 +27,7 @@ interface EditorTabProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  autoBridgedCount?: number;
 }
 
 export const EditorTab: React.FC<EditorTabProps> = ({
@@ -32,16 +37,22 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   canRedo,
   onUndo,
   onRedo,
+  autoBridgedCount = 0,
 }) => {
   const [activeLayer, setActiveLayer] = useState(0);
+  const [layerAnimDir, setLayerAnimDir] = useState<'up' | 'down' | null>(null);
   const [tool, setTool] = useState<EditorTool>('brush');
   const [selectedColorId, setSelectedColorId] = useState<string>(() => {
     const first = model.bom[0]?.colorId;
     return first || 'red';
   });
   const [symmetryX, setSymmetryX] = useState(false);
+  const [explodedPreview, setExplodedPreview] = useState(false);
+  const [hoveredCell, setHoveredCell] = useState<{ x: number; z: number } | null>(null);
+  const [poppingKeys, setPoppingKeys] = useState<Set<string>>(() => new Set());
   const isPaintingRef = useRef(false);
   const strokeCommittedRef = useRef(false);
+  const popTimersRef = useRef<Map<string, number>>(new Map());
 
   // Release painting state cleanly even if pointer leaves browser window
   useEffect(() => {
@@ -88,11 +99,61 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   const maxLayerIdx = Math.max(0, grid.height - 1);
   const safeLayer = Math.min(activeLayer, maxLayerIdx);
 
+  // Clean up voxel pop timers on unmount
+  useEffect(() => {
+    const timers = popTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
   // Colors already used in model shown at top for quick access
   const modelColors = useMemo(() => {
     const ids = Array.from(new Set(model.bom.map((b) => b.colorId)));
     return ids.map(getColorById);
   }, [model.bom]);
+
+  // Keep selected color synced when switching to a brand-new model
+  useEffect(() => {
+    if (modelColors.length > 0 && !modelColors.some((c) => c.id === selectedColorId)) {
+      setSelectedColorId(modelColors[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.title]);
+
+  const selectLayer = (nextLayer: number) => {
+    const clamped = Math.max(0, Math.min(maxLayerIdx, nextLayer));
+    if (clamped !== safeLayer) {
+      setLayerAnimDir(clamped > safeLayer ? 'up' : 'down');
+    }
+    setActiveLayer(clamped);
+  };
+
+  const triggerVoxelPop = (keys: string[]) => {
+    if (keys.length === 0) return;
+    setPoppingKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+    for (const k of keys) {
+      const existing = popTimersRef.current.get(k);
+      if (existing) window.clearTimeout(existing);
+      const timerId = window.setTimeout(() => {
+        popTimersRef.current.delete(k);
+        setPoppingKeys((prev) => {
+          if (!prev.has(k)) return prev;
+          const next = new Set(prev);
+          next.delete(k);
+          return next;
+        });
+      }, 240);
+      popTimersRef.current.set(k, timerId);
+    }
+  };
 
   const applyCellAction = (x: number, z: number, isDragStep = false) => {
     const key = voxelKey(x, safeLayer, z);
@@ -109,12 +170,14 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     const next = cloneVoxelGrid(grid);
 
     let changed = false;
+    const popped: string[] = [];
     const mutateAt = (cx: number, cz: number) => {
       if (cx < 0 || cx >= next.width || cz < 0 || cz >= next.depth) return;
       const k = voxelKey(cx, safeLayer, cz);
       if (tool === 'brush') {
         if (next.voxels.get(k) !== selectedColorId) {
           next.voxels.set(k, selectedColorId);
+          popped.push(`${cx}-${cz}`);
           changed = true;
         }
       } else if (tool === 'eraser') {
@@ -134,6 +197,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       while (head < queue.length) {
         const [cx, cz] = queue[head++];
         next.voxels.set(voxelKey(cx, safeLayer, cz), selectedColorId);
+        if (popped.length < 36) popped.push(`${cx}-${cz}`);
         const dirs = [
           [1, 0],
           [-1, 0],
@@ -153,6 +217,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           }
         }
       }
+      triggerVoxelPop(popped);
       onGridCommit(next, false);
       return;
     }
@@ -164,6 +229,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     }
 
     if (changed && next.voxels.size > 0) {
+      triggerVoxelPop(popped);
       const isContinuation = isDragStep && strokeCommittedRef.current;
       strokeCommittedRef.current = true;
       onGridCommit(next, isContinuation);
@@ -189,10 +255,48 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     next.voxels.set(voxelKey(anchorX, newY, anchorZ), selectedColorId);
     next.height = newY + 1;
     onGridCommit(next);
+    setLayerAnimDir('up');
     setActiveLayer(newY);
   };
 
+  const handleCopyBelowLayer = () => {
+    if (safeLayer <= 0) return;
+    const next = cloneVoxelGrid(grid);
+    let copied = 0;
+    const popped: string[] = [];
+    for (let z = 0; z < next.depth; z++) {
+      for (let x = 0; x < next.width; x++) {
+        const belowColor = next.voxels.get(voxelKey(x, safeLayer - 1, z));
+        if (belowColor) {
+          next.voxels.set(voxelKey(x, safeLayer, z), belowColor);
+          copied++;
+          if (popped.length < 40) popped.push(`${x}-${z}`);
+        }
+      }
+    }
+    if (copied > 0) {
+      triggerVoxelPop(popped);
+      onGridCommit(next, false);
+    }
+  };
+
+  const handleClearActiveLayer = () => {
+    const next = cloneVoxelGrid(grid);
+    let removed = 0;
+    for (let z = 0; z < next.depth; z++) {
+      for (let x = 0; x < next.width; x++) {
+        if (next.voxels.delete(voxelKey(x, safeLayer, z))) {
+          removed++;
+        }
+      }
+    }
+    if (removed > 0 && next.voxels.size > 0) {
+      onGridCommit(next, false);
+    }
+  };
+
   const activeColorDef = getColorById(selectedColorId);
+  const mirrorHoverX = hoveredCell && symmetryX ? grid.width - 1 - hoveredCell.x : null;
 
   const TOOLS: Array<{ id: EditorTool; label: string; icon: React.ReactNode }> = [
     { id: 'brush', label: 'Fırça', icon: <Paintbrush className="w-3.5 h-3.5" /> },
@@ -272,15 +376,15 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           </div>
         </div>
 
-        {/* Layer Selector */}
-        <div className="flex items-center gap-2">
+        {/* Layer Selector & Quick Layer Actions */}
+        <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="editor-layer-select" className="text-xs font-medium text-[#5C6166]">
             Aktif Katman:
           </label>
           <select
             id="editor-layer-select"
             value={safeLayer}
-            onChange={(e) => setActiveLayer(Number(e.target.value))}
+            onChange={(e) => selectLayer(Number(e.target.value))}
             className="rounded-lg border border-[#D8D8D2] bg-white px-2.5 py-1.5 text-xs font-mono font-semibold text-[#1E2022] focus:outline-none focus:border-[#D9381E]"
           >
             {Array.from({ length: grid.height }).map((_, idx) => (
@@ -289,6 +393,26 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               </option>
             ))}
           </select>
+          {safeLayer > 0 && (
+            <button
+              type="button"
+              onClick={handleCopyBelowLayer}
+              title="Alt katmandaki vokselleri bu katmana kopyala"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Altı Kopyala
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleClearActiveLayer}
+            title="Bu katmandaki tüm vokselleri temizle"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E] hover:text-[#D9381E] text-xs font-medium text-[#5C6166] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Temizle
+          </button>
           <button
             type="button"
             onClick={handleAddTopLayer}
@@ -306,10 +430,20 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         <div className="w-full lg:w-[54%] flex flex-col min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto p-5 space-y-5">
           {/* Interactive 2D Grid */}
           <div>
-            <div className="flex items-baseline justify-between mb-2.5">
-              <h2 className="font-display text-sm font-semibold text-[#1E2022]">
-                Katman {safeLayer + 1} Voksel Izgarası ({grid.width}×{grid.depth})
-              </h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#1E2022]">
+                  Katman {safeLayer + 1} Voksel Izgarası ({grid.width}×{grid.depth})
+                </h2>
+                {hoveredCell && (
+                  <span className="text-[11px] font-mono tabular-nums text-[#D9381E] font-semibold">
+                    X:{hoveredCell.x + 1} Z:{hoveredCell.z + 1}
+                    {mirrorHoverX !== null && mirrorHoverX !== hoveredCell.x
+                      ? ` ↔ X:${mirrorHoverX + 1}`
+                      : ''}
+                  </span>
+                )}
+              </div>
               <span className="text-[11px] text-[#5C6166]">
                 {safeLayer === 0
                   ? 'Zemin katmanı (baskı tablası)'
@@ -317,12 +451,34 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               </span>
             </div>
 
-            <div className="w-full overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-4 flex justify-center">
+            {autoBridgedCount > 0 && (
               <div
+                role="status"
+                className="mb-2.5 flex items-center gap-2 rounded-lg border border-[#D4B483] bg-[#FDF8EF] px-3 py-1.5 text-[11px] text-[#6E4F1D]"
+              >
+                <Info className="w-3.5 h-3.5 shrink-0 text-[#B87D1E]" />
+                <span>
+                  Havada kopuk parça kalmaması için {autoBridgedCount} bağlantı bloğu 3B önizlemede otomatik desteklendi.
+                </span>
+              </div>
+            )}
+
+            <div
+              className="w-full overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-4 flex justify-center"
+              onPointerLeave={() => setHoveredCell(null)}
+            >
+              <div
+                key={`layer-grid-${safeLayer}`}
                 style={{
                   gridTemplateColumns: `repeat(${grid.width}, minmax(24px, 30px))`,
                 }}
-                className="grid gap-1 select-none touch-none"
+                className={`grid gap-1 select-none touch-none ${
+                  layerAnimDir === 'up'
+                    ? 'bk-layer-up'
+                    : layerAnimDir === 'down'
+                      ? 'bk-layer-down'
+                      : ''
+                }`}
                 data-testid="editor-voxel-grid"
               >
                 {Array.from({ length: grid.depth }).map((_, z) =>
@@ -333,6 +489,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                     const col = colorId ? getColorById(colorId) : null;
                     const belowCol = !col && belowColorId ? getColorById(belowColorId) : null;
                     const isCenterAxis = symmetryX && x === Math.floor(grid.width / 2);
+                    const isMirrorPreview =
+                      hoveredCell !== null &&
+                      mirrorHoverX !== null &&
+                      hoveredCell.z === z &&
+                      mirrorHoverX === x &&
+                      mirrorHoverX !== hoveredCell.x;
+                    const isPopping = poppingKeys.has(`${x}-${z}`);
 
                     return (
                       <button
@@ -346,6 +509,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                           applyCellAction(x, z, false);
                         }}
                         onPointerEnter={() => {
+                          setHoveredCell({ x, z });
                           if (isPaintingRef.current && (tool === 'brush' || tool === 'eraser')) {
                             applyCellAction(x, z, true);
                           }
@@ -361,7 +525,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                           col
                             ? 'border-black/25 shadow-2xs'
                             : 'border-[#E0E0D9] hover:border-[#999990]'
-                        } ${isCenterAxis ? 'ring-1 ring-[#D9381E]/50' : ''}`}
+                        } ${isCenterAxis ? 'ring-1 ring-[#D9381E]/45' : ''} ${
+                          isMirrorPreview ? 'ring-2 ring-[#D9381E] scale-105' : ''
+                        } ${isPopping ? 'bk-voxel-pop' : ''}`}
                       >
                         {col && (
                           <span className="block w-2.5 h-2.5 mx-auto rounded-full border border-black/15 bg-white/15" />
@@ -444,16 +610,39 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           </div>
         </div>
 
-        {/* Right: Live 3D Preview */}
+        {/* Right: Live 3D Preview with Active Layer Highlight */}
         <div className="flex-1 flex flex-col min-w-0 min-h-[300px] bg-[#EFEFEA]">
-          <div className="flex items-center justify-between px-4 py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
-            <span className="font-display font-semibold text-[#1E2022]">Canlı 3B Önizleme</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-display font-semibold text-[#1E2022]">Canlı 3B Önizleme</span>
+              {grid.height > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setExplodedPreview((v) => !v)}
+                  aria-pressed={explodedPreview}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                    explodedPreview
+                      ? 'border-[#D9381E] bg-[#FFF8F6] text-[#D9381E]'
+                      : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#5C6166] hover:text-[#1E2022]'
+                  }`}
+                >
+                  <Layers className="w-3 h-3" />
+                  Katman Ayır
+                </button>
+              )}
+            </div>
             <span className="font-mono tabular-nums text-[#5C6166]">
               {model.stats.brickCount} tuğla · {model.stats.colorCount} renk · ~{model.stats.estimatedGramsPla} g PLA
             </span>
           </div>
           <div className="flex-1 min-h-0">
-            <BrickViewport3D model={model} mode="studio" testId="editor-viewport-3d" />
+            <LazyBrickViewport3D
+              model={model}
+              mode="studio"
+              editorHighlightLayer={safeLayer}
+              explodedFactor={explodedPreview ? 0.65 : 0}
+              testId="editor-viewport-3d"
+            />
           </div>
         </div>
       </main>

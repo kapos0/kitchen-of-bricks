@@ -15,6 +15,13 @@ import {
   project3DGridTo2DMosaicGrid,
 } from './engine/localImageTo3d';
 import { generateLocal3DModelFromPrompt } from './engine/local3dGenerator';
+import {
+  loadAutosavedProject,
+  parseProjectFromJson,
+  saveAutosavedProject,
+  serializeProjectToJson,
+} from './engine/projectStorage';
+import { downloadBlob, slugifyTurkish } from './engine/utils';
 import type {
   DesignStyle,
   ExportMode,
@@ -80,20 +87,39 @@ function formatImageFileTitle(fileName?: string | null): string | null {
 
 export default function App() {
   const initialPreset = PRESET_TEMPLATES[0];
+  const [initialBoot] = useState(() => {
+    const saved = loadAutosavedProject();
+    if (saved) {
+      return {
+        saved,
+        defaultFull: null as VoxelGrid | null,
+        defaultRaw: null as VoxelGrid | null,
+      };
+    }
+    const defaultFull = rasterizeRecipe(initialPreset.recipe, 16);
+    const defaultRaw = rasterizeRecipe(initialPreset.recipe, INITIAL_MAX_COLORS);
+    return { saved: null, defaultFull, defaultRaw };
+  });
 
   const [activeTab, setActiveTab] = useState<TabKey>('studio');
-  const [activePresetId, setActivePresetId] = useState<string | null>(initialPreset.id);
-  const [modelMeta, setModelMeta] = useState({
-    title: initialPreset.recipe.title,
-    description: initialPreset.recipe.description,
-  });
+  const [activePresetId, setActivePresetId] = useState<string | null>(() =>
+    initialBoot.saved ? initialBoot.saved.activePresetId : initialPreset.id,
+  );
+  const [modelMeta, setModelMeta] = useState(() =>
+    initialBoot.saved
+      ? { title: initialBoot.saved.title, description: initialBoot.saved.description }
+      : {
+          title: initialPreset.recipe.title,
+          description: initialPreset.recipe.description,
+        },
+  );
 
   // Core editable raw voxel grid + pristine unquantized/unscaled source + Undo/Redo stacks
   const [sourceUnquantizedGrid, setSourceUnquantizedGrid] = useState<VoxelGrid | null>(() =>
-    rasterizeRecipe(initialPreset.recipe, 16),
+    initialBoot.saved ? initialBoot.saved.sourceUnquantizedGrid : initialBoot.defaultFull,
   );
   const [rawGrid, setRawGrid] = useState<VoxelGrid>(() =>
-    rasterizeRecipe(initialPreset.recipe, INITIAL_MAX_COLORS),
+    initialBoot.saved ? initialBoot.saved.rawGrid : initialBoot.defaultRaw!,
   );
   const [undoStack, setUndoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
   const [redoStack, setRedoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
@@ -102,15 +128,32 @@ export default function App() {
   const [promptText, setPromptText] = useState('');
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [uploadedImageName, setUploadedImageName] = useState<string | null>(null);
-  const [style, setStyle] = useState<DesignStyle>('blockfig');
-  const [scale, setScale] = useState<ScalePreset>('balanced');
+  const [style, setStyle] = useState<DesignStyle>(() => initialBoot.saved?.style ?? 'blockfig');
+  const [scale, setScale] = useState<ScalePreset>(() => initialBoot.saved?.scale ?? 'balanced');
   const [targetStuds, setTargetStuds] = useState<number>(() =>
-    getGridMaxDimension(rasterizeRecipe(initialPreset.recipe, 16)),
+    initialBoot.saved
+      ? initialBoot.saved.targetStuds
+      : getGridMaxDimension(initialBoot.defaultFull!),
   );
-  const [maxColors, setMaxColors] = useState<number>(INITIAL_MAX_COLORS);
-  const [hollowEnabled, setHollowEnabled] = useState<boolean>(true);
-  const [sideLocksEnabled, setSideLocksEnabled] = useState<boolean>(true);
+  const [maxColors, setMaxColors] = useState<number>(
+    () => initialBoot.saved?.maxColors ?? INITIAL_MAX_COLORS,
+  );
+  const [hollowEnabled, setHollowEnabled] = useState<boolean>(
+    () => initialBoot.saved?.hollowEnabled ?? true,
+  );
+  const [sideLocksEnabled, setSideLocksEnabled] = useState<boolean>(
+    () => initialBoot.saved?.sideLocksEnabled ?? true,
+  );
   const [variationCount, setVariationCount] = useState<number>(0);
+  const [buildAnimNonce, setBuildAnimNonce] = useState<number>(0);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(() =>
+    initialBoot.saved?.savedAt
+      ? new Date(initialBoot.saved.savedAt).toLocaleTimeString('tr-TR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : null,
+  );
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -125,13 +168,21 @@ export default function App() {
   // Tracks whether the currently displayed model is a live local image conversion
   const localImageModeRef = useRef<'image-3d' | 'image-2d' | null>(null);
 
-  // Shared Print & STL settings synced 2-way across PrintExportTab and PrinterPreviewTab
-  const [exportMode, setExportMode] = useState<ExportMode>('modular');
-  const [printProfile, setPrintProfile] = useState<PrintProfile>('eco');
-  const [pitchMm, setPitchMm] = useState<number>(8);
-  const [toleranceMm, setToleranceMm] = useState<number>(0.15);
-  const [bedGapMm, setBedGapMm] = useState<number>(3.0);
-  const [includeAutoSupports, setIncludeAutoSupports] = useState<boolean>(false);
+  // Shared Print & STL settings synced 2-way across PrintExportTab and Studio
+  const [exportMode, setExportMode] = useState<ExportMode>(
+    () => initialBoot.saved?.exportMode ?? 'modular',
+  );
+  const [printProfile, setPrintProfile] = useState<PrintProfile>(
+    () => initialBoot.saved?.printProfile ?? 'eco',
+  );
+  const [pitchMm, setPitchMm] = useState<number>(() => initialBoot.saved?.pitchMm ?? 8);
+  const [toleranceMm, setToleranceMm] = useState<number>(
+    () => initialBoot.saved?.toleranceMm ?? 0.15,
+  );
+  const [bedGapMm, setBedGapMm] = useState<number>(() => initialBoot.saved?.bedGapMm ?? 3.0);
+  const [includeAutoSupports, setIncludeAutoSupports] = useState<boolean>(
+    () => initialBoot.saved?.includeAutoSupports ?? false,
+  );
   const [selectedPlateColorId, setSelectedPlateColorId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -152,8 +203,59 @@ export default function App() {
     };
   }, []);
 
+  // Debounced autosave of current project & settings to localStorage
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const json = serializeProjectToJson({
+        title: modelMeta.title,
+        description: modelMeta.description,
+        activePresetId,
+        promptText,
+        rawGrid,
+        sourceUnquantizedGrid,
+        style,
+        scale,
+        targetStuds,
+        maxColors,
+        hollowEnabled,
+        sideLocksEnabled,
+        exportMode,
+        printProfile,
+        pitchMm,
+        toleranceMm,
+        bedGapMm,
+        includeAutoSupports,
+      });
+      if (saveAutosavedProject(json)) {
+        setLastSavedAt(
+          new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+        );
+      }
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [
+    modelMeta,
+    activePresetId,
+    promptText,
+    rawGrid,
+    sourceUnquantizedGrid,
+    style,
+    scale,
+    targetStuds,
+    maxColors,
+    hollowEnabled,
+    sideLocksEnabled,
+    exportMode,
+    printProfile,
+    pitchMm,
+    toleranceMm,
+    bedGapMm,
+    includeAutoSupports,
+  ]);
+
   // Memoize connectivity + grounding separately so calibration sliders and shell toggles avoid re-running it
   const connectedRawGrid = useMemo(() => ensureConnectivityAndGrounding(rawGrid), [rawGrid]);
+  const autoBridgedCount = Math.max(0, connectedRawGrid.voxels.size - rawGrid.voxels.size);
 
   // Derived physical 3D brick model (reactive to grid edits, hollowing, side-locks, pitch, tolerance & print profile)
   const builtModel = useMemo(
@@ -237,6 +339,7 @@ export default function App() {
     const fullSource = rasterizeRecipe(found.recipe, 16);
     const nextGrid = quantizeGridColors(fullSource, maxColors);
     setTargetStuds(getGridMaxDimension(fullSource));
+    setBuildAnimNonce((n) => n + 1);
     commitNewGrid(
       nextGrid,
       {
@@ -245,6 +348,75 @@ export default function App() {
       },
       { unquantizedSource: fullSource },
     );
+  };
+
+  const handleExportProjectJson = () => {
+    const json = serializeProjectToJson({
+      title: modelMeta.title,
+      description: modelMeta.description,
+      activePresetId,
+      promptText,
+      rawGrid,
+      sourceUnquantizedGrid,
+      style,
+      scale,
+      targetStuds,
+      maxColors,
+      hollowEnabled,
+      sideLocksEnabled,
+      exportMode,
+      printProfile,
+      pitchMm,
+      toleranceMm,
+      bedGapMm,
+      includeAutoSupports,
+    });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    downloadBlob(blob, `${slugifyTurkish(modelMeta.title)}.brickkitchen.json`);
+    setErrorMessage(null);
+    setInfoMessage(`"${modelMeta.title}" projesi JSON dosyası olarak indirildi.`);
+  };
+
+  const handleImportProjectJson = async (file: File) => {
+    if (isGenerating) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage('Proje dosyası 5 MB sınırını aşıyor.');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const loaded = parseProjectFromJson(text);
+      if (!loaded) {
+        setErrorMessage('Geçerli bir Brick\'kitchen (.json) proje dosyası okunamadı.');
+        return;
+      }
+      saved3DStateRef.current = null;
+      localImageModeRef.current = null;
+      setActivePresetId(loaded.activePresetId);
+      setStyle(loaded.style);
+      setScale(loaded.scale);
+      setTargetStuds(loaded.targetStuds);
+      setMaxColors(loaded.maxColors);
+      setHollowEnabled(loaded.hollowEnabled);
+      setSideLocksEnabled(loaded.sideLocksEnabled);
+      setExportMode(loaded.exportMode);
+      setPrintProfile(loaded.printProfile);
+      setPitchMm(loaded.pitchMm);
+      setToleranceMm(loaded.toleranceMm);
+      setBedGapMm(loaded.bedGapMm);
+      setIncludeAutoSupports(loaded.includeAutoSupports);
+      setSelectedPlateColorId(null);
+      setErrorMessage(null);
+      setInfoMessage(`"${loaded.title}" projesi başarıyla yüklendi.`);
+      setBuildAnimNonce((n) => n + 1);
+      commitNewGrid(
+        loaded.rawGrid,
+        { title: loaded.title, description: loaded.description },
+        { unquantizedSource: loaded.sourceUnquantizedGrid },
+      );
+    } catch {
+      setErrorMessage('Proje dosyası okunurken bir hata oluştu.');
+    }
   };
 
   const handleMaxColorsChange = (nextLimit: number) => {
@@ -599,6 +771,7 @@ export default function App() {
     setSelectedPlateColorId(null);
     setTargetStuds(desiredStuds);
     setErrorMessage(null);
+    setBuildAnimNonce((n) => n + 1);
     setInfoMessage(
       notice ??
         'Yerel 3B motor ile model oluşturuldu (AI kullanılmadı). Stud boyutunu ve renk sayısını anlık ayarlayabilirsiniz.',
@@ -618,8 +791,10 @@ export default function App() {
     setInfoMessage('AI üretimi iptal edildi.');
   };
 
-  const handleGenerateAi = async (variation = false) => {
+  const handleGenerateAi = async (options?: { variation?: boolean; refineCurrent?: boolean }) => {
     if (isGenerating) return;
+    const variation = Boolean(options?.variation);
+    const refineCurrent = Boolean(options?.refineCurrent);
     const trimmed = promptText.trim();
     const effectivePrompt =
       trimmed || (variation && modelMeta.title ? `${modelMeta.title} — yeni 3B varyasyon` : '');
@@ -658,6 +833,16 @@ export default function App() {
         if (mimeMatch) imageMimeType = mimeMatch[1];
       }
 
+      const refineFromModel =
+        refineCurrent && modelMeta.title
+          ? {
+              title: modelMeta.title,
+              description: modelMeta.description,
+              dimensions: `${builtModel.stats.widthStuds}x${builtModel.stats.depthStuds}x${builtModel.stats.heightLayers} stud`,
+              colors: Array.from(new Set(builtModel.bom.map((b) => b.colorId))).slice(0, 8),
+            }
+          : undefined;
+
       const response = await fetch('/api/generate-brick-model', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -671,6 +856,7 @@ export default function App() {
           targetStuds: Math.max(8, Math.min(28, targetStuds)),
           maxColors,
           variationSeed: nextVariationSeed,
+          refineFromModel,
         }),
       });
 
@@ -726,6 +912,7 @@ export default function App() {
       setActivePresetId(null);
       setSelectedPlateColorId(null);
       setTargetStuds(getGridMaxDimension(fullSource));
+      setBuildAnimNonce((n) => n + 1);
       if (trimmed) {
         lastCommittedPromptRef.current = trimmed;
       }
@@ -864,13 +1051,13 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#F7F7F5] text-[#1E2022]">
-      {/* Top Bar Contract: Single Row, 3 Clean Zones (Brand | 4 Nav Tabs | 1 Primary Action) */}
-      <header className="h-14 shrink-0 bg-white border-b border-[#E4E4DF] px-4 lg:px-6 flex items-center justify-between gap-6">
+      {/* Top Bar Contract: Single Row on Desktop (Brand | 4 Nav Tabs | 1 Primary Action), clean 2-row wrap on mobile */}
+      <header className="shrink-0 bg-white border-b border-[#E4E4DF] px-4 lg:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 md:gap-x-6 md:h-14">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
           onClick={() => setActiveTab('studio')}
-          className="inline-flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer"
+          className="order-1 h-12 md:h-full inline-flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer"
         >
           <span
             aria-hidden="true"
@@ -889,9 +1076,9 @@ export default function App() {
         {/* Zone 2: 4 Clean Single-Line Navigation Tabs */}
         <nav
           aria-label="Ana sekmeler"
-          className="flex items-center overflow-x-auto no-scrollbar h-full"
+          className="order-3 md:order-2 w-full md:w-auto flex items-center overflow-x-auto no-scrollbar h-10 md:h-full border-t border-[#EFEFEA] md:border-t-0 -mx-4 px-4 md:mx-0 md:px-0"
         >
-          <div role="tablist" aria-label="Çalışma sekmeleri" className="flex items-center gap-1 sm:gap-5 h-full">
+          <div role="tablist" aria-label="Çalışma sekmeleri" className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-5 h-full">
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.key;
               return (
@@ -901,7 +1088,7 @@ export default function App() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`relative h-full inline-flex items-center px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative h-full inline-flex items-center px-1.5 sm:px-2 text-[11.5px] sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'text-[#1E2022] font-semibold'
                       : 'text-[#5C6166] hover:text-[#1E2022]'
@@ -921,14 +1108,14 @@ export default function App() {
         </nav>
 
         {/* Zone 3: 1 Primary Action */}
-        <div className="shrink-0 flex items-center gap-2.5">
+        <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-2.5">
           <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F4F4F0] text-[11px] font-mono tabular-nums text-[#5C6166]">
             {printProfile === 'eco' ? 'Ekonomik' : 'Standart'} · ~{builtModel.stats.estimatedGramsPla} g
           </span>
           <button
             type="button"
             onClick={() => setActiveTab('print')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             STL Dışa Aktar
@@ -939,43 +1126,50 @@ export default function App() {
       {/* Active Workspace Tab */}
       <div className="flex-1 min-h-0 overflow-hidden">
         {activeTab === 'studio' && (
-          <StudioTab
-            model={builtModel}
-            activePresetId={activePresetId}
-            promptText={promptText}
-            onPromptTextChange={setPromptText}
-            uploadedImage={uploadedImage}
-            uploadedImageName={uploadedImageName}
-            onUploadedImageChange={handleUploadedImageChange}
-            style={style}
-            onStyleChange={handleStyleChange}
-            scale={scale}
-            onScaleChange={handleScaleChange}
-            targetStuds={targetStuds}
-            onTargetStudsChange={handleTargetStudsChange}
-            maxColors={maxColors}
-            onMaxColorsChange={handleMaxColorsChange}
-            hollowEnabled={hollowEnabled}
-            onHollowToggle={setHollowEnabled}
-            sideLocksEnabled={sideLocksEnabled}
-            onSideLocksToggle={setSideLocksEnabled}
-            printProfile={printProfile}
-            onPrintProfileChange={handlePrintProfileChange}
-            isGenerating={isGenerating}
-            aiAvailable={aiAvailable}
-            errorMessage={errorMessage}
-            infoMessage={infoMessage}
-            onClearError={() => {
-              setErrorMessage(null);
-              setInfoMessage(null);
-            }}
-            onGenerateAi={handleGenerateAi}
-            onGenerateLocal3D={handleGenerateLocal3D}
-            onCancelGenerate={handleCancelGenerate}
-            onConvertLocalImage={handleConvertLocalImage}
-            onSwitchDimension={handleSwitchDimension}
-            onSelectPreset={handleSelectPreset}
-          />
+          <div key="tab-studio" className="h-full w-full bk-tab-enter">
+            <StudioTab
+              model={builtModel}
+              activePresetId={activePresetId}
+              promptText={promptText}
+              onPromptTextChange={setPromptText}
+              uploadedImage={uploadedImage}
+              uploadedImageName={uploadedImageName}
+              onUploadedImageChange={handleUploadedImageChange}
+              style={style}
+              onStyleChange={handleStyleChange}
+              scale={scale}
+              onScaleChange={handleScaleChange}
+              targetStuds={targetStuds}
+              onTargetStudsChange={handleTargetStudsChange}
+              maxColors={maxColors}
+              onMaxColorsChange={handleMaxColorsChange}
+              hollowEnabled={hollowEnabled}
+              onHollowToggle={setHollowEnabled}
+              sideLocksEnabled={sideLocksEnabled}
+              onSideLocksToggle={setSideLocksEnabled}
+              printProfile={printProfile}
+              onPrintProfileChange={handlePrintProfileChange}
+              isGenerating={isGenerating}
+              aiAvailable={aiAvailable}
+              errorMessage={errorMessage}
+              infoMessage={infoMessage}
+              onClearError={() => {
+                setErrorMessage(null);
+                setInfoMessage(null);
+              }}
+              onGenerateAi={handleGenerateAi}
+              onGenerateLocal3D={handleGenerateLocal3D}
+              onCancelGenerate={handleCancelGenerate}
+              onConvertLocalImage={handleConvertLocalImage}
+              onSwitchDimension={handleSwitchDimension}
+              onSelectPreset={handleSelectPreset}
+              buildAnimNonce={buildAnimNonce}
+              onReplayBuildAnim={() => setBuildAnimNonce((n) => n + 1)}
+              lastSavedAt={lastSavedAt}
+              onExportProjectJson={handleExportProjectJson}
+              onImportProjectJson={handleImportProjectJson}
+            />
+          </div>
         )}
 
         {activeTab !== 'studio' && (
@@ -987,49 +1181,58 @@ export default function App() {
               </div>
             }
           >
-            {activeTab === 'assembly' && <AssemblyTab model={builtModel} />}
+            {activeTab === 'assembly' && (
+              <div key="tab-assembly" className="h-full w-full bk-tab-enter">
+                <AssemblyTab model={builtModel} />
+              </div>
+            )}
 
             {activeTab === 'editor' && (
-              <EditorTab
-                model={builtModel}
-                onGridCommit={(next, isStrokeContinuation) => {
-                  localImageModeRef.current = null;
-                  setActivePresetId(null);
-                  setTargetStuds(getGridMaxDimension(next));
-                  commitNewGrid(next, undefined, {
-                    skipUndoPush: Boolean(isStrokeContinuation),
-                    unquantizedSource: null,
-                  });
-                }}
-                canUndo={undoStack.length > 0}
-                canRedo={redoStack.length > 0}
-                onUndo={handleUndo}
-                onRedo={handleRedo}
-              />
+              <div key="tab-editor" className="h-full w-full bk-tab-enter">
+                <EditorTab
+                  model={builtModel}
+                  onGridCommit={(next, isStrokeContinuation) => {
+                    localImageModeRef.current = null;
+                    setActivePresetId(null);
+                    setTargetStuds(getGridMaxDimension(next));
+                    commitNewGrid(next, undefined, {
+                      skipUndoPush: Boolean(isStrokeContinuation),
+                      unquantizedSource: null,
+                    });
+                  }}
+                  canUndo={undoStack.length > 0}
+                  canRedo={redoStack.length > 0}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  autoBridgedCount={autoBridgedCount}
+                />
+              </div>
             )}
 
             {activeTab === 'print' && (
-              <PrintExportTab
-                model={builtModel}
-                exportMode={exportMode}
-                onExportModeChange={setExportMode}
-                printProfile={printProfile}
-                onPrintProfileChange={handlePrintProfileChange}
-                pitchMm={pitchMm}
-                onPitchMmChange={setPitchMm}
-                toleranceMm={toleranceMm}
-                onToleranceMmChange={setToleranceMm}
-                bedGapMm={bedGapMm}
-                onBedGapMmChange={setBedGapMm}
-                hollowEnabled={hollowEnabled}
-                onHollowToggle={setHollowEnabled}
-                sideLocksEnabled={sideLocksEnabled}
-                onSideLocksToggle={setSideLocksEnabled}
-                includeAutoSupports={includeAutoSupports}
-                onIncludeAutoSupportsToggle={setIncludeAutoSupports}
-                selectedPlateColorId={selectedPlateColorId}
-                onSelectedPlateColorIdChange={setSelectedPlateColorId}
-              />
+              <div key="tab-print" className="h-full w-full bk-tab-enter">
+                <PrintExportTab
+                  model={builtModel}
+                  exportMode={exportMode}
+                  onExportModeChange={setExportMode}
+                  printProfile={printProfile}
+                  onPrintProfileChange={handlePrintProfileChange}
+                  pitchMm={pitchMm}
+                  onPitchMmChange={setPitchMm}
+                  toleranceMm={toleranceMm}
+                  onToleranceMmChange={setToleranceMm}
+                  bedGapMm={bedGapMm}
+                  onBedGapMmChange={setBedGapMm}
+                  hollowEnabled={hollowEnabled}
+                  onHollowToggle={setHollowEnabled}
+                  sideLocksEnabled={sideLocksEnabled}
+                  onSideLocksToggle={setSideLocksEnabled}
+                  includeAutoSupports={includeAutoSupports}
+                  onIncludeAutoSupportsToggle={setIncludeAutoSupports}
+                  selectedPlateColorId={selectedPlateColorId}
+                  onSelectedPlateColorIdChange={setSelectedPlateColorId}
+                />
+              </div>
             )}
           </Suspense>
         )}

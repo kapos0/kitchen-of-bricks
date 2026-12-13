@@ -28,6 +28,7 @@ import {
 import { buildModelFromGrid, getBrickPhysicalDims } from '../engine/voxelEngine';
 import { project3DGridTo2DMosaicGrid } from '../engine/localImageTo3d';
 import { generateBomCsv, generatePrintableBookletHtml } from '../engine/exporters';
+import { downloadBlob, slugifyTurkish as slugify } from '../engine/utils';
 import { PRINTER_PRESETS } from '../engine/types';
 import type {
   BuiltModel,
@@ -60,37 +61,6 @@ interface PrintExportTabProps {
   onSelectedPlateColorIdChange: (colorId: string | null) => void;
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-const TURKISH_ASCII_MAP: Record<string, string> = {
-  ğ: 'g',
-  ü: 'u',
-  ş: 's',
-  ı: 'i',
-  ö: 'o',
-  ç: 'c',
-};
-
-function slugify(str: string): string {
-  return (
-    str
-      .toLocaleLowerCase('tr-TR')
-      .replace(/[ğüşıöç]/g, (ch) => TURKISH_ASCII_MAP[ch] ?? ch)
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'brick-kitchen-model'
-  );
-}
 
 function formatDurationTurkish(totalMinutes: number): string {
   const hours = Math.floor(totalMinutes / 60);

@@ -39,6 +39,14 @@ export interface BrickViewport3DProps {
   printerViewMode?: 'print-layout' | 'assembled';
   /** External camera preset trigger */
   cameraTrigger?: { preset: CameraPresetKey; nonce: number } | null;
+  /** Smooth exploded-view layer separation factor (0 = assembled, 1 = fully exploded) */
+  explodedFactor?: number;
+  /** Increment to trigger a bottom-to-top layer build reveal cascade in Studio mode */
+  buildAnimNonce?: number;
+  /** Smooth slow turntable rotation in Studio mode */
+  autoTurntable?: boolean;
+  /** Optional highlighted Y layer (0-indexed) rendered with a vermilion frame in Editor 3D preview */
+  editorHighlightLayer?: number | null;
   testId?: string;
 }
 
@@ -248,6 +256,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
   includeAutoSupports = false,
   printerViewMode = 'print-layout',
   cameraTrigger = null,
+  explodedFactor = 0,
+  buildAnimNonce = 0,
+  autoTurntable = false,
+  editorHighlightLayer = null,
   testId = 'brick-viewport-3d',
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -274,17 +286,38 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     slotMarkerMat: THREE.MeshStandardMaterial;
     seamLineMat: THREE.LineBasicMaterial;
     highlightLineMat: THREE.LineBasicMaterial;
-    activeAnimBrick: { group: THREE.Group; targetY: number; currentOffset: number } | null;
+    activeAnimBrick: {
+      group: THREE.Group;
+      layerY: number;
+      baseY: number;
+      offset: number;
+      velocity: number;
+      scalePulse: number;
+    } | null;
+    layerGroups: Array<{ layerY: number; group: THREE.Group }>;
+    editorHighlightObj: { group: THREE.Group; layerY: number; baseY: number } | null;
+    explodeState: {
+      current: number;
+      target: number;
+      layerStep: number;
+    };
+    buildReveal: {
+      active: boolean;
+      elapsed: number;
+      staggerSec: number;
+      durationSec: number;
+    };
+    turntableActive: boolean;
     camTransition: {
       active: boolean;
       targetPos: THREE.Vector3;
       targetLook: THREE.Vector3;
     };
     isSoftwareGl: boolean;
+    prefersReducedMotion: boolean;
     requestRender: () => void;
     fitCameraPreset: (preset: CameraPresetKey, instant?: boolean) => void;
-    pickInstancedMesh: THREE.InstancedMesh | null;
-    pickBrickMap: Brick[];
+    pickTargets: Array<{ mesh: THREE.InstancedMesh; bricks: Brick[] }>;
     pickHighlightMesh: THREE.Mesh | null;
     lastModelCenter: THREE.Vector3;
     lastModelRadius: number;
@@ -297,6 +330,10 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
 
@@ -511,21 +548,133 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
           }
         }
 
-        if (ctx && ctx.activeAnimBrick) {
-          const anim = ctx.activeAnimBrick;
-          if (isSoftwareGl) {
-            anim.currentOffset = 0;
-            anim.group.position.y = anim.targetY;
-            ctx.activeAnimBrick = null;
-          } else {
-            anim.currentOffset = THREE.MathUtils.damp(anim.currentOffset, 0, 10, dt);
-            anim.group.position.y = anim.targetY + anim.currentOffset;
-            if (Math.abs(anim.currentOffset) < 0.01) {
-              anim.group.position.y = anim.targetY;
+        if (ctx) {
+          const skipSmoothAnim = isSoftwareGl || ctx.prefersReducedMotion;
+
+          // 1. Exploded view smooth vertical layer damping
+          if (Math.abs(ctx.explodeState.current - ctx.explodeState.target) > 0.001) {
+            if (skipSmoothAnim) {
+              ctx.explodeState.current = ctx.explodeState.target;
+            } else {
+              ctx.explodeState.current = THREE.MathUtils.damp(
+                ctx.explodeState.current,
+                ctx.explodeState.target,
+                10,
+                dt,
+              );
+              if (Math.abs(ctx.explodeState.current - ctx.explodeState.target) <= 0.002) {
+                ctx.explodeState.current = ctx.explodeState.target;
+              } else {
+                needsAnotherFrame = true;
+              }
+            }
+          }
+
+          // 2. Layer-by-layer build reveal cascade in Studio mode
+          let revealRunning = false;
+          if (ctx.buildReveal.active) {
+            if (skipSmoothAnim || ctx.layerGroups.length === 0) {
+              ctx.buildReveal.active = false;
+              for (const entry of ctx.layerGroups) {
+                entry.group.visible = true;
+                entry.group.scale.set(1, 1, 1);
+              }
+            } else {
+              ctx.buildReveal.elapsed += dt;
+              const { elapsed, staggerSec, durationSec } = ctx.buildReveal;
+              for (const entry of ctx.layerGroups) {
+                const startT = entry.layerY * staggerSec;
+                const t = Math.max(0, Math.min(1, (elapsed - startT) / durationSec));
+                if (t <= 0) {
+                  entry.group.visible = false;
+                  revealRunning = true;
+                } else {
+                  entry.group.visible = true;
+                  // Cubic ease-out with gentle drop from above
+                  const ease = 1 - Math.pow(1 - t, 3);
+                  const dropY = (1 - ease) * 1.15;
+                  const s = 0.9 + 0.1 * ease;
+                  entry.group.scale.set(s, s, s);
+                  entry.group.position.y =
+                    entry.layerY * ctx.explodeState.current * ctx.explodeState.layerStep + dropY;
+                  if (t < 1) revealRunning = true;
+                }
+              }
+              if (!revealRunning) {
+                ctx.buildReveal.active = false;
+              } else {
+                needsAnotherFrame = true;
+              }
+            }
+          }
+
+          // Apply exploded offset to all layer groups when build reveal isn't driving them
+          if (!revealRunning) {
+            const explodeShift = ctx.explodeState.current * ctx.explodeState.layerStep;
+            for (const entry of ctx.layerGroups) {
+              entry.group.visible = true;
+              entry.group.scale.set(1, 1, 1);
+              entry.group.position.y = entry.layerY * explodeShift;
+            }
+          }
+
+          // Keep active editor layer highlight frame aligned with exploded offset
+          if (ctx.editorHighlightObj) {
+            const explodeShift = ctx.explodeState.current * ctx.explodeState.layerStep;
+            ctx.editorHighlightObj.group.position.y =
+              ctx.editorHighlightObj.baseY + ctx.editorHighlightObj.layerY * explodeShift;
+          }
+
+          // 3. Second-order spring drop-in animation for active assembly brick
+          if (ctx.activeAnimBrick) {
+            const anim = ctx.activeAnimBrick;
+            const explodeY = anim.layerY * ctx.explodeState.current * ctx.explodeState.layerStep;
+            if (skipSmoothAnim) {
+              anim.offset = 0;
+              anim.velocity = 0;
+              anim.scalePulse = 0;
+              anim.group.position.y = anim.baseY + explodeY;
+              anim.group.scale.set(1, 1, 1);
               ctx.activeAnimBrick = null;
             } else {
-              needsAnotherFrame = true;
+              // Under-damped spring (k=190, c=19) for crisp tactile brick snap
+              const accel = -190 * anim.offset - 19 * anim.velocity;
+              anim.velocity += accel * dt;
+              anim.offset += anim.velocity * dt;
+              anim.scalePulse = THREE.MathUtils.damp(anim.scalePulse, 0, 14, dt);
+
+              const settled =
+                Math.abs(anim.offset) < 0.008 &&
+                Math.abs(anim.velocity) < 0.02 &&
+                Math.abs(anim.scalePulse) < 0.004;
+
+              if (settled) {
+                anim.group.position.y = anim.baseY + explodeY;
+                anim.group.scale.set(1, 1, 1);
+                ctx.activeAnimBrick = null;
+              } else {
+                anim.group.position.y = anim.baseY + explodeY + anim.offset;
+                const sc = 1 + anim.scalePulse * 0.055;
+                anim.group.scale.set(sc, sc, sc);
+                needsAnotherFrame = true;
+              }
             }
+          } else if (ctx.pickHighlightMesh && ctx.pickHighlightMesh.parent) {
+            // Keep static highlighted brick synced with exploded view
+            const hlGroup = ctx.pickHighlightMesh.parent;
+            if (typeof hlGroup.userData.layerY === 'number' && typeof hlGroup.userData.baseY === 'number') {
+              const explodeShift = ctx.explodeState.current * ctx.explodeState.layerStep;
+              hlGroup.position.y = hlGroup.userData.baseY + hlGroup.userData.layerY * explodeShift;
+            }
+          }
+
+          // 4. Optional smooth turntable orbit
+          if (ctx.turntableActive && !skipSmoothAnim) {
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 1.65;
+            needsAnotherFrame = true;
+          } else {
+            controls.autoRotate = false;
           }
         }
 
@@ -552,7 +701,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     controls.addEventListener('start', onControlStart);
     controls.addEventListener('change', onControlChange);
 
-    // Raycasting on InstancedMesh + highlight brick
+    // Raycasting on layer InstancedMeshes + highlight brick
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     let downX = 0;
@@ -576,19 +725,20 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
       const targets: THREE.Object3D[] = [];
       if (ctx.pickHighlightMesh) targets.push(ctx.pickHighlightMesh);
-      if (ctx.pickInstancedMesh) targets.push(ctx.pickInstancedMesh);
+      for (const entry of ctx.pickTargets) {
+        targets.push(entry.mesh);
+      }
 
       const hits = raycaster.intersectObjects(targets, false);
       if (hits.length > 0) {
         const hit = hits[0];
         if (hit.object === ctx.pickHighlightMesh && hit.object.userData?.brick) {
           onSelectBrickRef.current(hit.object.userData.brick as Brick);
-        } else if (
-          hit.object === ctx.pickInstancedMesh &&
-          typeof hit.instanceId === 'number' &&
-          ctx.pickBrickMap[hit.instanceId]
-        ) {
-          onSelectBrickRef.current(ctx.pickBrickMap[hit.instanceId]);
+        } else if (typeof hit.instanceId === 'number') {
+          const matched = ctx.pickTargets.find((entry) => entry.mesh === hit.object);
+          if (matched && matched.bricks[hit.instanceId]) {
+            onSelectBrickRef.current(matched.bricks[hit.instanceId]);
+          }
         }
       }
     };
@@ -667,12 +817,26 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       seamLineMat,
       highlightLineMat,
       activeAnimBrick: null,
+      layerGroups: [],
+      editorHighlightObj: null,
+      explodeState: {
+        current: explodedFactor,
+        target: explodedFactor,
+        layerStep: BRICK_HEIGHT_RATIO * 0.65,
+      },
+      buildReveal: {
+        active: false,
+        elapsed: 0,
+        staggerSec: 0.055,
+        durationSec: 0.24,
+      },
+      turntableActive: autoTurntable,
       camTransition,
       isSoftwareGl,
+      prefersReducedMotion,
       requestRender,
       fitCameraPreset,
-      pickInstancedMesh: null,
-      pickBrickMap: [],
+      pickTargets: [],
       pickHighlightMesh: null,
       lastModelCenter: new THREE.Vector3(0, 6, 0),
       lastModelRadius: 10,
@@ -761,17 +925,21 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     modelGroup.clear();
     disposeObject3D(plateGroup, sharedGeos);
     plateGroup.clear();
-    ctx.pickInstancedMesh = null;
-    ctx.pickBrickMap = [];
+    ctx.pickTargets = [];
     ctx.pickHighlightMesh = null;
     ctx.activeAnimBrick = null;
+    ctx.layerGroups = [];
+    ctx.editorHighlightObj = null;
 
     const physDims = getBrickPhysicalDims(model.pitchMm, model.toleranceMm, model.printProfile);
     const activeHeightRatio = physDims.heightRatio;
     const activeStudHeightRatio = physDims.studHeight / Math.max(1, model.pitchMm);
+    const layerSpan = Math.max(1, model.stats.layerCount - 1);
+    const maxTotalExplosion = Math.min(model.stats.layerCount * activeHeightRatio * 0.28, 3.6);
+    ctx.explodeState.layerStep = Math.min(activeHeightRatio * 0.52, maxTotalExplosion / layerSpan);
 
     /**
-     * Helper: renders an array of bricks using 2 InstancedMeshes (bodies + studs) + 1 merged seam LineSegments.
+     * Helper: renders an array of bricks into a target container group using InstancedMeshes + 1 merged seam LineSegments.
      */
     const addInstancedBricks = (
       bricksToRender: Array<{ brick: Brick; dim: boolean }>,
@@ -780,6 +948,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       offsetZ: number,
       baseY: number,
       includeSeams: boolean,
+      targetGroup: THREE.Group = modelGroup,
     ) => {
       if (bricksToRender.length === 0) return;
       const brickH = activeHeightRatio * scaleUnit;
@@ -916,26 +1085,25 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       if (studInst.instanceColor) studInst.instanceColor.needsUpdate = true;
       studInst.computeBoundingSphere();
 
-      modelGroup.add(bodyInst);
-      modelGroup.add(studInst);
+      targetGroup.add(bodyInst);
+      targetGroup.add(studInst);
       if (tabInst) {
         tabInst.instanceMatrix.needsUpdate = true;
         if (tabInst.instanceColor) tabInst.instanceColor.needsUpdate = true;
         tabInst.computeBoundingSphere();
-        modelGroup.add(tabInst);
+        targetGroup.add(tabInst);
       }
       if (slotInst) {
         slotInst.instanceMatrix.needsUpdate = true;
         slotInst.computeBoundingSphere();
-        modelGroup.add(slotInst);
+        targetGroup.add(slotInst);
       }
-      ctx.pickInstancedMesh = bodyInst;
-      ctx.pickBrickMap = pickMap;
+      ctx.pickTargets.push({ mesh: bodyInst, bricks: pickMap });
 
       if (includeSeams && seamBoxes.length > 0) {
         const seamGeo = buildSeamEdgesGeometry(seamBoxes);
         const seamLines = new THREE.LineSegments(seamGeo, seamLineMat);
-        modelGroup.add(seamLines);
+        targetGroup.add(seamLines);
       }
     };
 
@@ -1275,10 +1443,11 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
             bodyInst.setColorAt(idx, _color);
 
             if (v.hasTopStud && studInst) {
-              const studY = baseY + (v.y + 1) * brickHUnit + (STUD_HEIGHT_RATIO * scaleUnit) / 2 - 0.008 * scaleUnit;
+              const studY = baseY + (v.y + 1) * brickHUnit + (activeStudHeightRatio * scaleUnit) / 2 - 0.008 * scaleUnit;
+              const monoStudScaleY = (activeStudHeightRatio / STUD_HEIGHT_RATIO) * scaleUnit;
               _dummy.position.set(cx, studY, cz);
               _dummy.rotation.set(0, 0, 0);
-              _dummy.scale.set(scaleUnit, scaleUnit, scaleUnit);
+              _dummy.scale.set(scaleUnit, monoStudScaleY, scaleUnit);
               _dummy.updateMatrix();
               studInst.setMatrixAt(studCursor, _dummy.matrix);
               studInst.setColorAt(studCursor, _color);
@@ -1466,10 +1635,64 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       });
     }
 
-    // Draw all non-highlighted bricks in 3 draw calls total (bodies + studs + seams)!
-    addInstancedBricks(batchBricks, 1, halfW, halfD, 0, true);
+    // Group non-highlighted bricks by layer so exploded view & build-reveal cascade smoothly!
+    const bricksByLayer = new Map<number, Array<{ brick: Brick; dim: boolean }>>();
+    for (const item of batchBricks) {
+      const y = item.brick.y;
+      const bucket = bricksByLayer.get(y);
+      if (bucket) bucket.push(item);
+      else bricksByLayer.set(y, [item]);
+    }
+    const sortedLayerYs = Array.from(bricksByLayer.keys()).sort((a, b) => a - b);
+    const explodeShiftNow = ctx.explodeState.current * ctx.explodeState.layerStep;
+    for (const y of sortedLayerYs) {
+      const layerGroup = new THREE.Group();
+      layerGroup.position.y = y * explodeShiftNow;
+      addInstancedBricks(bricksByLayer.get(y)!, 1, halfW, halfD, 0, true, layerGroup);
+      modelGroup.add(layerGroup);
+      ctx.layerGroups.push({ layerY: y, group: layerGroup });
+    }
 
-    // Draw the single active highlighted brick with crisp vermilion outline + smooth drop-in animation
+    // Active Layer Editor 3D highlight frame
+    if (
+      mode === 'studio' &&
+      editorHighlightLayer !== null &&
+      editorHighlightLayer >= 0 &&
+      editorHighlightLayer < gridH
+    ) {
+      const frameGroup = new THREE.Group();
+      const fw = gridW + 0.16;
+      const fd = gridD + 0.16;
+      const fh = activeHeightRatio + 0.04;
+      const frameEdges = new THREE.LineSegments(unitEdgeGeo, highlightLineMat);
+      frameEdges.scale.set(fw, fh, fd);
+      frameEdges.position.set(0, activeHeightRatio / 2, 0);
+      frameGroup.add(frameEdges);
+
+      const sliceGeo = new THREE.PlaneGeometry(fw, fd);
+      const sliceMat = new THREE.MeshBasicMaterial({
+        color: '#D9381E',
+        transparent: true,
+        opacity: 0.09,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const slicePlane = new THREE.Mesh(sliceGeo, sliceMat);
+      slicePlane.rotation.x = -Math.PI / 2;
+      slicePlane.position.y = 0.02;
+      frameGroup.add(slicePlane);
+
+      const frameBaseY = editorHighlightLayer * activeHeightRatio;
+      frameGroup.position.set(0, frameBaseY + editorHighlightLayer * explodeShiftNow, 0);
+      modelGroup.add(frameGroup);
+      ctx.editorHighlightObj = {
+        group: frameGroup,
+        layerY: editorHighlightLayer,
+        baseY: frameBaseY,
+      };
+    }
+
+    // Draw the single active highlighted brick with crisp vermilion outline + spring drop-in animation
     if (highlightedBrick) {
       const col = getColorById(highlightedBrick.colorId);
       const hlMat = new THREE.MeshStandardMaterial({
@@ -1547,14 +1770,24 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       }
 
       const targetX = highlightedBrick.x + highlightedBrick.sizeX / 2 - halfW;
-      const targetY = highlightedBrick.y * activeHeightRatio;
+      const baseY = highlightedBrick.y * activeHeightRatio;
       const targetZ = highlightedBrick.z + highlightedBrick.sizeZ / 2 - halfD;
-      bGroup.position.set(targetX, targetY, targetZ);
+      bGroup.userData.layerY = highlightedBrick.y;
+      bGroup.userData.baseY = baseY;
+      bGroup.position.set(targetX, baseY + highlightedBrick.y * explodeShiftNow, targetZ);
 
-      if (animateHighlighted && !ctx.isSoftwareGl) {
-        const dropOffset = 1.5;
-        bGroup.position.y = targetY + dropOffset;
-        ctx.activeAnimBrick = { group: bGroup, targetY, currentOffset: dropOffset };
+      const hasSideTab = highlightedBrick.sideLocks.some((l) => l.kind === 'tab');
+      if (animateHighlighted && !ctx.isSoftwareGl && !ctx.prefersReducedMotion) {
+        const dropOffset = hasSideTab ? 1.95 : 1.55;
+        bGroup.position.y = baseY + highlightedBrick.y * explodeShiftNow + dropOffset;
+        ctx.activeAnimBrick = {
+          group: bGroup,
+          layerY: highlightedBrick.y,
+          baseY,
+          offset: dropOffset,
+          velocity: 0,
+          scalePulse: 1,
+        };
       }
 
       modelGroup.add(bGroup);
@@ -1582,6 +1815,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     activeLayer,
     activeBrickIndex,
     selectedBrickId,
+    editorHighlightLayer,
     printer,
     externalStl,
     showExternalStl,
@@ -1590,6 +1824,36 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     includeAutoSupports,
     printerViewMode,
   ]);
+
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.explodeState.target = Math.max(0, Math.min(1, explodedFactor));
+    ctx.requestRender();
+  }, [explodedFactor]);
+
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx || buildAnimNonce <= 0 || mode !== 'studio') return;
+    if (ctx.isSoftwareGl || ctx.prefersReducedMotion) {
+      ctx.buildReveal.active = false;
+      ctx.requestRender();
+      return;
+    }
+    const layerCount = Math.max(1, ctx.layerGroups.length);
+    ctx.buildReveal.active = true;
+    ctx.buildReveal.elapsed = 0;
+    ctx.buildReveal.staggerSec = Math.min(0.065, Math.max(0.025, 0.85 / layerCount));
+    ctx.buildReveal.durationSec = 0.24;
+    ctx.requestRender();
+  }, [buildAnimNonce, mode]);
+
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.turntableActive = autoTurntable && mode === 'studio';
+    ctx.requestRender();
+  }, [autoTurntable, mode]);
 
   useEffect(() => {
     if (!cameraTrigger || !sceneCtxRef.current) return;
@@ -1602,6 +1866,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       data-testid={testId}
       data-model-title={model.title}
       data-brick-count={model.stats.brickCount}
+      data-exploded={explodedFactor > 0.05 ? 'true' : 'false'}
+      data-turntable={autoTurntable ? 'true' : 'false'}
     >
       <div ref={mountRef} className="w-full h-full" />
 

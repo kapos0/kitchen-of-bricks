@@ -6,6 +6,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   FileText,
+  Layers,
   Link2,
   Pause,
   Play,
@@ -14,41 +15,16 @@ import {
 import { getColorById } from '../engine/palette';
 import { buildBom, getBomTypeLabel } from '../engine/voxelEngine';
 import { generatePrintableBookletHtml } from '../engine/exporters';
+import { buildDovetailSvgPolygon, downloadBlob, slugifyTurkish } from '../engine/utils';
 import type { Brick, BuiltModel, SideLockConnector } from '../engine/types';
-import { BrickViewport3D, type CameraPresetKey } from './BrickViewport3D';
+import { LazyBrickViewport3D, type CameraPresetKey } from './LazyBrickViewport3D';
 
-function buildDovetailSvgPolygon(
-  brick: Brick,
-  lock: SideLockConnector,
-  cellSize: number,
-  pad: number,
-): string {
-  const inset = 1.5;
-  const neck = 3.2;
-  const head = 5.4;
-  const depth = lock.kind === 'tab' ? 4.8 : 4.2;
-  const sign = lock.kind === 'tab' ? 1 : -1;
-
-  if (lock.dir === 'z-' || lock.dir === 'z+') {
-    const cx = pad + (brick.x + lock.offset + 0.5) * cellSize;
-    const edgeY =
-      lock.dir === 'z-'
-        ? pad + brick.z * cellSize + inset
-        : pad + (brick.z + brick.sizeZ) * cellSize - inset;
-    const outDir = lock.dir === 'z-' ? -1 : 1;
-    const tipY = edgeY + outDir * sign * depth;
-    return `${cx - neck},${edgeY} ${cx + neck},${edgeY} ${cx + head},${tipY} ${cx - head},${tipY}`;
-  }
-
-  const cy = pad + (brick.z + lock.offset + 0.5) * cellSize;
-  const edgeX =
-    lock.dir === 'x-'
-      ? pad + brick.x * cellSize + inset
-      : pad + (brick.x + brick.sizeX) * cellSize - inset;
-  const outDir = lock.dir === 'x-' ? -1 : 1;
-  const tipX = edgeX + outDir * sign * depth;
-  return `${edgeX},${cy - neck} ${edgeX},${cy + neck} ${tipX},${cy + head} ${tipX},${cy - head}`;
-}
+type PlaybackSpeed = 0.5 | 1 | 2;
+const SPEED_INTERVAL_MS: Record<PlaybackSpeed, number> = {
+  0.5: 1850,
+  1: 1050,
+  2: 520,
+};
 
 interface AssemblyTabProps {
   model: BuiltModel;
@@ -58,6 +34,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   const [activeLayer, setActiveLayer] = useState(0);
   const [activeBrickIdx, setActiveBrickIdx] = useState(1); // 1-indexed inside activeLayer
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
+  const [explodedView, setExplodedView] = useState(false);
   const [partsTab, setPartsTab] = useState<'brick' | 'layer'>('brick');
   const [cameraTrigger, setCameraTrigger] = useState<{
     preset: CameraPresetKey;
@@ -167,14 +145,14 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [stepNextBrick, stepPrevBrick, stepNextLayer, stepPrevLayer]);
 
-  // Auto-play step timer
+  // Auto-play step timer with selectable playback speed
   useEffect(() => {
     if (!isPlaying) return;
     const timer = window.setInterval(() => {
       stepNextBrick();
-    }, 1150);
+    }, SPEED_INTERVAL_MS[playbackSpeed]);
     return () => window.clearInterval(timer);
-  }, [isPlaying, stepNextBrick]);
+  }, [isPlaying, playbackSpeed, stepNextBrick]);
 
   const layerBom = useMemo(
     () => buildBom(layerBricks, model.pitchMm, model.toleranceMm, model.printProfile),
@@ -184,22 +162,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   const handleDownloadBooklet = () => {
     const html = generatePrintableBookletHtml(model);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    const trMap: Record<string, string> = { ğ: 'g', ü: 'u', ş: 's', ı: 'i', ö: 'o', ç: 'c' };
-    const slug = model.title
-      .toLocaleLowerCase('tr-TR')
-      .replace(/[ğüşıöç]/g, (ch) => trMap[ch] ?? ch)
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    a.download = `${slug || 'brick-kitchen'}-montaj-kitapcigi.html`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    downloadBlob(blob, `${slugifyTurkish(model.title)}-montaj-kitapcigi.html`);
   };
 
   const handleSelectBrickFrom3D = (brick: Brick | null) => {
@@ -217,6 +180,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   const prevLayerBricks = safeLayer > 0 ? model.layers[safeLayer - 1] ?? [] : [];
 
   const placedSoFar = activeBrick ? activeBrick.globalIndex : 0;
+  const progressFraction =
+    model.stats.brickCount > 0 ? Math.min(1, placedSoFar / model.stats.brickCount) : 0;
 
   const layerSideLockedCount = useMemo(
     () => layerBricks.filter((b) => b.assemblyRole === 'side-locked').length,
@@ -289,114 +254,164 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
       {/* Two-Stage Assembly Step Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-white border-b border-[#E4E4DF]">
-        <div className="flex flex-wrap items-center gap-4">
-          {/* Layer Controls */}
-          <div className="flex items-center gap-1" role="group" aria-label="Katman adımları">
-            <button
-              type="button"
-              onClick={stepPrevLayer}
-              disabled={safeLayer === 0}
-              aria-label="Önceki Katman"
-              className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
-            >
-              <ChevronsLeft className="w-4 h-4" />
-            </button>
-            <div className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#1E2022] min-w-[116px] text-center">
-              Katman {safeLayer + 1} / {totalLayers}
-            </div>
-            <button
-              type="button"
-              onClick={stepNextLayer}
-              disabled={safeLayer >= totalLayers - 1}
-              aria-label="Sonraki Katman"
-              className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
-            >
-              <ChevronsRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          <span className="text-[#D8D8D2] hidden sm:inline" aria-hidden="true">
-            |
-          </span>
-
-          {/* Brick-by-Brick Controls */}
-          <div className="flex items-center gap-1" role="group" aria-label="Tuğla adımları">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPlaying(false);
-                stepPrevBrick();
-              }}
-              disabled={safeLayer === 0 && safeBrickIdx <= 1}
-              aria-label="Önceki Tuğla"
-              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              Önceki Tuğla
-            </button>
-
-            <div
-              className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#D9381E] min-w-[106px] text-center"
-              data-testid="assembly-brick-counter"
-            >
-              Tuğla {safeBrickIdx} / {layerBricks.length}
+      <div className="relative bg-white border-b border-[#E4E4DF]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Layer Controls */}
+            <div className="flex items-center gap-1" role="group" aria-label="Katman adımları">
+              <button
+                type="button"
+                onClick={stepPrevLayer}
+                disabled={safeLayer === 0}
+                aria-label="Önceki Katman"
+                className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <ChevronsLeft className="w-4 h-4" />
+              </button>
+              <div className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#1E2022] min-w-[116px] text-center">
+                Katman {safeLayer + 1} / {totalLayers}
+              </div>
+              <button
+                type="button"
+                onClick={stepNextLayer}
+                disabled={safeLayer >= totalLayers - 1}
+                aria-label="Sonraki Katman"
+                className="p-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <ChevronsRight className="w-4 h-4" />
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setIsPlaying(false);
-                stepNextBrick();
-              }}
-              disabled={safeLayer >= totalLayers - 1 && safeBrickIdx >= layerBricks.length}
-              aria-label="Sonraki Tuğla"
-              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#1E2022] bg-[#1E2022] hover:bg-[#323539] disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Sonraki Tuğla
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+            <span className="text-[#D8D8D2] hidden sm:inline" aria-hidden="true">
+              |
+            </span>
+
+            {/* Brick-by-Brick Controls */}
+            <div className="flex items-center gap-1" role="group" aria-label="Tuğla adımları">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  stepPrevBrick();
+                }}
+                disabled={safeLayer === 0 && safeBrickIdx <= 1}
+                aria-label="Önceki Tuğla"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] disabled:opacity-40 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Önceki Tuğla
+              </button>
+
+              <div
+                className="px-3 py-1.5 text-xs font-mono tabular-nums font-semibold text-[#D9381E] min-w-[106px] text-center"
+                data-testid="assembly-brick-counter"
+              >
+                Tuğla {safeBrickIdx} / {layerBricks.length}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  stepNextBrick();
+                }}
+                disabled={safeLayer >= totalLayers - 1 && safeBrickIdx >= layerBricks.length}
+                aria-label="Sonraki Tuğla"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-[#1E2022] bg-[#1E2022] hover:bg-[#323539] disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Sonraki Tuğla
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Play/Pause, Speed, Exploded View & Reset */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsPlaying((p) => !p)}
+                aria-label={isPlaying ? 'Otomatik oynatmayı duraklat' : 'Adımları otomatik oynat'}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {isPlaying ? (
+                  <Pause className="w-3.5 h-3.5 text-[#D9381E]" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 text-[#D9381E]" />
+                )}
+                {isPlaying ? 'Duraklat' : 'Oynat'}
+              </button>
+              <div
+                className="inline-flex items-center rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] p-0.5"
+                role="group"
+                aria-label="Oynatma hızı"
+              >
+                {([0.5, 1, 2] as PlaybackSpeed[]).map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => setPlaybackSpeed(spd)}
+                    aria-pressed={playbackSpeed === spd}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                      playbackSpeed === spd
+                        ? 'bg-[#1E2022] text-white'
+                        : 'text-[#5C6166] hover:text-[#1E2022]'
+                    }`}
+                  >
+                    {spd}×
+                  </button>
+                ))}
+              </div>
+              {totalLayers > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setExplodedView((v) => !v)}
+                  aria-pressed={explodedView}
+                  data-testid="assembly-exploded-toggle"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    explodedView
+                      ? 'border-[#D9381E] bg-[#FFF8F6] text-[#D9381E]'
+                      : 'border-[#E4E4DF] bg-white text-[#5C6166] hover:border-[#1E2022] hover:text-[#1E2022]'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Katman Ayır
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setActiveLayer(0);
+                  setActiveBrickIdx(1);
+                }}
+                aria-label="Montajı başa sar"
+                className="p-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-[#5C6166] hover:text-[#1E2022] transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
-          {/* Play/Pause & Reset */}
-          <div className="flex items-center gap-1.5">
+          {/* Progress + Printable Booklet Export */}
+          <div className="flex items-center gap-4">
+            <span className="text-xs font-mono tabular-nums text-[#5C6166] hidden md:inline">
+              İlerleme: <strong className="text-[#1E2022]">{placedSoFar}</strong> / {model.stats.brickCount}
+            </span>
             <button
               type="button"
-              onClick={() => setIsPlaying((p) => !p)}
-              aria-label={isPlaying ? 'Otomatik oynatmayı duraklat' : 'Adımları otomatik oynat'}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-xs font-medium text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+              onClick={handleDownloadBooklet}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              {isPlaying ? <Pause className="w-3.5 h-3.5 text-[#D9381E]" /> : <Play className="w-3.5 h-3.5 text-[#D9381E]" />}
-              {isPlaying ? 'Duraklat' : 'Oynat'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsPlaying(false);
-                setActiveLayer(0);
-                setActiveBrickIdx(1);
-              }}
-              aria-label="Montajı başa sar"
-              className="p-2 rounded-lg border border-[#E4E4DF] bg-white hover:border-[#1E2022] text-[#5C6166] hover:text-[#1E2022] transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5" />
+              HTML Kitapçık İndir (PDF)
             </button>
           </div>
         </div>
-
-        {/* Progress + Printable Booklet Export */}
-        <div className="flex items-center gap-4">
-          <span className="text-xs font-mono tabular-nums text-[#5C6166] hidden md:inline">
-            İlerleme: <strong className="text-[#1E2022]">{placedSoFar}</strong> / {model.stats.brickCount}
-          </span>
-          <button
-            type="button"
-            onClick={handleDownloadBooklet}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            HTML Kitapçık İndir (PDF)
-          </button>
+        {/* Smooth compositor-only progress bar */}
+        <div className="h-[2.5px] w-full bg-[#ECECE7] overflow-hidden" aria-hidden="true">
+          <div
+            className="h-full w-full bg-[#D9381E] origin-left transition-transform duration-300 ease-out"
+            style={{ transform: `scaleX(${progressFraction})` }}
+          />
         </div>
       </div>
 
@@ -405,13 +420,14 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
         {/* 3D Highlighted Assembly Viewport */}
         <main className="flex-1 flex flex-col min-w-0 min-h-[320px] relative">
           <div className="flex-1 min-h-0 relative">
-            <BrickViewport3D
+            <LazyBrickViewport3D
               model={model}
               mode="assembly"
               activeLayer={safeLayer}
               activeBrickIndex={safeBrickIdx}
               selectedBrickId={activeBrick?.id ?? null}
               onSelectBrick={handleSelectBrickFrom3D}
+              explodedFactor={explodedView ? 0.85 : 0}
               cameraTrigger={cameraTrigger}
               testId="assembly-viewport-3d"
             />
@@ -560,7 +576,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                           setActiveBrickIdx(brick.indexInLayer);
                         }
                       }}
-                      className="cursor-pointer outline-none"
+                      className={`cursor-pointer outline-none ${isActive ? 'bk-brick-pop' : ''}`}
                       opacity={isFuture ? 0.32 : 1}
                     >
                       <rect
@@ -604,7 +620,7 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
                       {brick.sideLocks.map((lock, lockIdx) => (
                         <polygon
                           key={`${brick.id}-lock-${lockIdx}`}
-                          points={buildDovetailSvgPolygon(brick, lock, cellSize, pad)}
+                          points={buildDovetailSvgPolygon(brick, lock, cellSize, pad, 'interactive')}
                           fill={
                             lock.kind === 'tab'
                               ? isActive
@@ -685,7 +701,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
 
             {partsTab === 'brick' && activeBrick ? (
               <div
-                className="rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] p-4 space-y-3"
+                key={activeBrick.id}
+                className="bk-step-enter rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] p-4 space-y-3"
                 data-testid="active-brick-card"
               >
                 <div className="flex items-center gap-3">

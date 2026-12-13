@@ -693,12 +693,299 @@ function buildSwordRecipe(bladeColor: string, hiltColor: string, style: DesignSt
   };
 }
 
+function buildAirplaneRecipe(primary: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: '3B Brick Yolcu & Akrobasi Uçağı',
+    description: 'Geniş kanatlı, kokpit camlı, dikey kuyruklu ve iniş takımlı 3B brick uçak maketi.',
+    style,
+    scale,
+    parts: [
+      { name: 'İniş tekerleri ön', x0: 6, x1: 7, y0: 0, y1: 1, z0: 11, z1: 12, colorId: 'anthracite', operation: 'add' },
+      { name: 'İniş tekerleri arka sol', x0: 4, x1: 5, y0: 0, y1: 1, z0: 6, z1: 7, colorId: 'anthracite', operation: 'add' },
+      { name: 'İniş tekerleri arka sağ', x0: 8, x1: 9, y0: 0, y1: 1, z0: 6, z1: 7, colorId: 'anthracite', operation: 'add' },
+      { name: 'Ana gövde', x0: 5, x1: 8, y0: 2, y1: 5, z0: 2, z1: 13, colorId: primary, operation: 'add' },
+      { name: 'Burun konisi', x0: 6, x1: 7, y0: 2, y1: 4, z0: 14, z1: 15, colorId: accent, operation: 'add' },
+      { name: 'Kokpit camı', x0: 6, x1: 7, y0: 4, y1: 5, z0: 11, z1: 13, colorId: 'cyan', operation: 'add' },
+      { name: 'Gövde şeridi', x0: 5, x1: 8, y0: 3, y1: 3, z0: 2, z1: 13, colorId: accent, operation: 'add' },
+      { name: 'Sol ana kanat', x0: 0, x1: 4, y0: 2, y1: 3, z0: 6, z1: 10, colorId: primary, operation: 'add' },
+      { name: 'Sağ ana kanat', x0: 9, x1: 13, y0: 2, y1: 3, z0: 6, z1: 10, colorId: primary, operation: 'add' },
+      { name: 'Sol motor', x0: 2, x1: 3, y0: 1, y1: 2, z0: 8, z1: 10, colorId: 'anthracite', operation: 'add' },
+      { name: 'Sağ motor', x0: 10, x1: 11, y0: 1, y1: 2, z0: 8, z1: 10, colorId: 'anthracite', operation: 'add' },
+      { name: 'Kuyruk yatay kanat', x0: 3, x1: 10, y0: 4, y1: 4, z0: 1, z1: 3, colorId: primary, operation: 'add' },
+      { name: 'Kuyruk dikey yüzgeç', x0: 6, x1: 7, y0: 5, y1: 9, z0: 1, z1: 4, colorId: accent, operation: 'add' },
+    ],
+    details: [
+      { name: 'Sol kanat ışığı', x: 0, y: 3, z: 10, colorId: 'red' },
+      { name: 'Sağ kanat ışığı', x: 13, y: 3, z: 10, colorId: 'green' },
+      { name: 'Pencere 1', x: 5, y: 4, z: 9, colorId: 'sky_blue' },
+      { name: 'Pencere 2', x: 5, y: 4, z: 7, colorId: 'sky_blue' },
+      { name: 'Pencere 3', x: 8, y: 4, z: 9, colorId: 'sky_blue' },
+      { name: 'Pencere 4', x: 8, y: 4, z: 7, colorId: 'sky_blue' },
+    ],
+  };
+}
+
+function buildShipRecipe(hullColor: string, sailColor: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Yelkenli 3B Brick Gemi',
+    description: 'Ahşap gövdeli, yüksek direkli, şişkin yelkenli ve bayraklı 3B brick yelkenli gemi.',
+    style,
+    scale,
+    parts: [
+      { name: 'Deniz kaidesi', x0: 1, x1: 10, y0: 0, y1: 0, z0: 0, z1: 13, colorId: 'blue', operation: 'add' },
+      { name: 'Alt karina', x0: 3, x1: 8, y0: 1, y1: 2, z0: 2, z1: 11, colorId: hullColor, operation: 'add' },
+      { name: 'Üst gövde', x0: 2, x1: 9, y0: 3, y1: 4, z0: 1, z1: 12, colorId: hullColor, operation: 'add' },
+      { name: 'Pruva ucu', x0: 4, x1: 7, y0: 3, y1: 4, z0: 13, z1: 13, colorId: accent, operation: 'add' },
+      { name: 'Güverte içi', x0: 3, x1: 8, y0: 4, y1: 4, z0: 2, z1: 11, colorId: 'tan', operation: 'add' },
+      { name: 'Kıç kamara', x0: 3, x1: 8, y0: 5, y1: 6, z0: 1, z1: 4, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Ana direk', x0: 5, x1: 6, y0: 5, y1: 14, z0: 7, z1: 8, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Ana yelken', x0: 2, x1: 9, y0: 7, y1: 12, z0: 8, z1: 9, colorId: sailColor, operation: 'add' },
+      { name: 'Yelken şeridi', x0: 2, x1: 9, y0: 9, y1: 10, z0: 9, z1: 9, colorId: accent, operation: 'add' },
+      { name: 'Tepe bayrağı', x0: 5, x1: 8, y0: 14, y1: 15, z0: 7, z1: 8, colorId: accent, operation: 'add' },
+    ],
+    details: [
+      { name: 'Pruva amblemi', x: 5, y: 4, z: 13, colorId: 'gold' },
+      { name: 'Pruva amblemi 2', x: 6, y: 4, z: 13, colorId: 'gold' },
+      { name: 'Lumboz 1', x: 2, y: 3, z: 5, colorId: 'yellow' },
+      { name: 'Lumboz 2', x: 2, y: 3, z: 9, colorId: 'yellow' },
+      { name: 'Lumboz 3', x: 9, y: 3, z: 5, colorId: 'yellow' },
+      { name: 'Lumboz 4', x: 9, y: 3, z: 9, colorId: 'yellow' },
+    ],
+  };
+}
+
+function buildCakeRecipe(frosting: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Mumlı 3B Doğum Günü Pastası',
+    description: 'İki katlı kremalı, renkli şekerlemeli ve yanan mumlu neşeli 3B brick doğum günü pastası.',
+    style,
+    scale,
+    parts: [
+      { name: 'Pasta tabağı', x0: 0, x1: 11, y0: 0, y1: 0, z0: 0, z1: 11, colorId: 'white', operation: 'add' },
+      { name: 'Alt kek katı', x0: 1, x1: 10, y0: 1, y1: 4, z0: 1, z1: 10, colorId: 'cream', operation: 'add' },
+      { name: 'Alt kat krema şeridi', x0: 1, x1: 10, y0: 4, y1: 5, z0: 1, z1: 10, colorId: frosting, operation: 'add' },
+      { name: 'Üst kek katı', x0: 2, x1: 9, y0: 6, y1: 8, z0: 2, z1: 9, colorId: 'cream', operation: 'add' },
+      { name: 'Üst kat krema örtüsü', x0: 2, x1: 9, y0: 9, y1: 9, z0: 2, z1: 9, colorId: frosting, operation: 'add' },
+      { name: 'Sol mum', x0: 3, x1: 3, y0: 10, y1: 12, z0: 5, z1: 6, colorId: 'sky_blue', operation: 'add' },
+      { name: 'Orta mum', x0: 5, x1: 6, y0: 10, y1: 13, z0: 5, z1: 6, colorId: accent, operation: 'add' },
+      { name: 'Sağ mum', x0: 8, x1: 8, y0: 10, y1: 12, z0: 5, z1: 6, colorId: 'lime', operation: 'add' },
+      { name: 'Sol alev', x0: 3, x1: 3, y0: 13, y1: 13, z0: 5, z1: 6, colorId: 'yellow', operation: 'add' },
+      { name: 'Orta alev', x0: 5, x1: 6, y0: 14, y1: 15, z0: 5, z1: 6, colorId: 'orange', operation: 'add' },
+      { name: 'Sağ alev', x0: 8, x1: 8, y0: 13, y1: 13, z0: 5, z1: 6, colorId: 'yellow', operation: 'add' },
+    ],
+    details: [
+      { name: 'Şekerleme 1', x: 2, y: 4, z: 10, colorId: 'yellow' },
+      { name: 'Şekerleme 2', x: 5, y: 4, z: 10, colorId: 'cyan' },
+      { name: 'Şekerleme 3', x: 8, y: 4, z: 10, colorId: accent },
+      { name: 'Şekerleme 4', x: 4, y: 9, z: 9, colorId: 'yellow' },
+      { name: 'Şekerleme 5', x: 7, y: 9, z: 9, colorId: 'cyan' },
+      { name: 'Krema damlası 1', x: 3, y: 3, z: 10, colorId: frosting },
+      { name: 'Krema damlası 2', x: 7, y: 3, z: 10, colorId: frosting },
+    ],
+  };
+}
+
+function buildBurgerRecipe(style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Katmanlı 3B Brick Hamburger',
+    description: 'Susamlı ekmek, erimiş peynir, köfte, domates ve marul katmanlı 3B brick burger.',
+    style,
+    scale,
+    parts: [
+      { name: 'Alt ekmek', x0: 2, x1: 9, y0: 0, y1: 1, z0: 2, z1: 9, colorId: 'tan', operation: 'add' },
+      { name: 'Marul katmanı', x0: 1, x1: 10, y0: 2, y1: 2, z0: 1, z1: 10, colorId: 'lime', operation: 'add' },
+      { name: 'Izgara köfte', x0: 1, x1: 10, y0: 3, y1: 4, z0: 1, z1: 10, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Cheddar peynir', x0: 1, x1: 10, y0: 5, y1: 5, z0: 1, z1: 10, colorId: 'yellow', operation: 'add' },
+      { name: 'Domates dilimi', x0: 2, x1: 9, y0: 6, y1: 6, z0: 2, z1: 9, colorId: 'red', operation: 'add' },
+      { name: 'Üst ekmek alt', x0: 1, x1: 10, y0: 7, y1: 8, z0: 1, z1: 10, colorId: 'orange', operation: 'add' },
+      { name: 'Üst ekmek kubbe', x0: 2, x1: 9, y0: 9, y1: 9, z0: 2, z1: 9, colorId: 'orange', operation: 'add' },
+      { name: 'Üst ekmek tepe', x0: 3, x1: 8, y0: 10, y1: 10, z0: 3, z1: 8, colorId: 'orange', operation: 'add' },
+    ],
+    details: [
+      { name: 'Susam 1', x: 4, y: 10, z: 7, colorId: 'cream' },
+      { name: 'Susam 2', x: 7, y: 10, z: 6, colorId: 'cream' },
+      { name: 'Susam 3', x: 5, y: 10, z: 4, colorId: 'cream' },
+      { name: 'Susam 4', x: 3, y: 9, z: 9, colorId: 'cream' },
+      { name: 'Susam 5', x: 8, y: 9, z: 9, colorId: 'cream' },
+    ],
+  };
+}
+
+function buildCameraRecipe(bodyColor: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Retro 3B Fotoğraf Makinesi',
+    description: 'Kademeli objektifli, üst vizörlü, flaşlı ve deklanşör düğmeli klasik 3B brick kamera.',
+    style,
+    scale,
+    parts: [
+      { name: 'Alt şasi', x0: 1, x1: 12, y0: 0, y1: 1, z0: 2, z1: 6, colorId: 'light_gray', operation: 'add' },
+      { name: 'Ana gövde', x0: 1, x1: 12, y0: 2, y1: 6, z0: 2, z1: 6, colorId: bodyColor, operation: 'add' },
+      { name: 'Üst kapak', x0: 1, x1: 12, y0: 7, y1: 8, z0: 2, z1: 6, colorId: 'light_gray', operation: 'add' },
+      { name: 'Vizör çıkıntısı', x0: 5, x1: 8, y0: 9, y1: 10, z0: 2, z1: 6, colorId: 'anthracite', operation: 'add' },
+      { name: 'Deklanşör düğmesi', x0: 2, x1: 3, y0: 9, y1: 9, z0: 4, z1: 5, colorId: accent, operation: 'add' },
+      { name: 'Ayar tekeri', x0: 10, x1: 11, y0: 9, y1: 9, z0: 3, z1: 5, colorId: 'anthracite', operation: 'add' },
+      { name: 'Objektif dış halka', x0: 4, x1: 9, y0: 2, y1: 7, z0: 7, z1: 8, colorId: 'anthracite', operation: 'add' },
+      { name: 'Objektif orta halka', x0: 5, x1: 8, y0: 3, y1: 6, z0: 9, z1: 10, colorId: 'light_gray', operation: 'add' },
+      { name: 'Objektif camı', x0: 5, x1: 8, y0: 3, y1: 6, z0: 10, z1: 10, colorId: 'cyan', operation: 'add' },
+    ],
+    details: [
+      { name: 'Flaş penceresi 1', x: 10, y: 7, z: 6, colorId: 'white' },
+      { name: 'Flaş penceresi 2', x: 11, y: 7, z: 6, colorId: 'yellow' },
+      { name: 'Kayıt ışığı', x: 2, y: 7, z: 6, colorId: accent },
+      { name: 'Lens yansıması', x: 6, y: 5, z: 10, colorId: 'white' },
+    ],
+  };
+}
+
+function buildGuitarRecipe(bodyColor: string, accent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Standlı 3B Brick Gitar',
+    description: 'Kaide üzerinde dik duran, ses delikli, uzun saplı ve burgulu 3B brick gitar maketi.',
+    style,
+    scale,
+    parts: [
+      { name: 'Sergi kaidesi', x0: 2, x1: 9, y0: 0, y1: 0, z0: 1, z1: 5, colorId: 'anthracite', operation: 'add' },
+      { name: 'Alt gövde', x0: 2, x1: 9, y0: 1, y1: 4, z0: 2, z1: 4, colorId: bodyColor, operation: 'add' },
+      { name: 'Gövde beli', x0: 3, x1: 8, y0: 5, y1: 6, z0: 2, z1: 4, colorId: bodyColor, operation: 'add' },
+      { name: 'Üst gövde', x0: 2, x1: 9, y0: 7, y1: 9, z0: 2, z1: 4, colorId: bodyColor, operation: 'add' },
+      { name: 'Pickguard', x0: 7, x1: 8, y0: 2, y1: 5, z0: 4, z1: 4, colorId: accent, operation: 'add' },
+      { name: 'Gitar sapı', x0: 5, x1: 6, y0: 10, y1: 16, z0: 2, z1: 3, colorId: 'dark_brown', operation: 'add' },
+      { name: 'Kafa / burguluk', x0: 4, x1: 7, y0: 17, y1: 19, z0: 2, z1: 3, colorId: bodyColor, operation: 'add' },
+    ],
+    details: [
+      { name: 'Ses deliği 1', x: 5, y: 6, z: 4, colorId: 'black' },
+      { name: 'Ses deliği 2', x: 6, y: 6, z: 4, colorId: 'black' },
+      { name: 'Ses deliği 3', x: 5, y: 5, z: 4, colorId: 'black' },
+      { name: 'Ses deliği 4', x: 6, y: 5, z: 4, colorId: 'black' },
+      { name: 'Köprü', x: 5, y: 3, z: 4, colorId: 'dark_brown' },
+      { name: 'Köprü 2', x: 6, y: 3, z: 4, colorId: 'dark_brown' },
+      { name: 'Burgu sol', x: 4, y: 18, z: 3, colorId: 'gold' },
+      { name: 'Burgu sağ', x: 7, y: 18, z: 3, colorId: 'gold' },
+    ],
+  };
+}
+
+function buildButterflyRecipe(wingPrimary: string, wingAccent: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Renkli 3B Brick Kelebek',
+    description: 'Kaide üzerinde kanat açmış, simetrik desenli ve antenli 3B brick kelebek heykeli.',
+    style,
+    scale,
+    parts: [
+      { name: 'Çiçekli taban', x0: 4, x1: 9, y0: 0, y1: 0, z0: 2, z1: 6, colorId: 'green', operation: 'add' },
+      { name: 'Gövde', x0: 6, x1: 7, y0: 1, y1: 9, z0: 3, z1: 5, colorId: 'anthracite', operation: 'add' },
+      { name: 'Sol alt kanat', x0: 2, x1: 5, y0: 2, y1: 5, z0: 3, z1: 5, colorId: wingPrimary, operation: 'add' },
+      { name: 'Sağ alt kanat', x0: 8, x1: 11, y0: 2, y1: 5, z0: 3, z1: 5, colorId: wingPrimary, operation: 'add' },
+      { name: 'Sol üst kanat', x0: 1, x1: 5, y0: 6, y1: 10, z0: 3, z1: 5, colorId: wingPrimary, operation: 'add' },
+      { name: 'Sağ üst kanat', x0: 8, x1: 12, y0: 6, y1: 10, z0: 3, z1: 5, colorId: wingPrimary, operation: 'add' },
+      { name: 'Sol anten', x0: 5, x1: 5, y0: 10, y1: 11, z0: 4, z1: 5, colorId: 'black', operation: 'add' },
+      { name: 'Sağ anten', x0: 8, x1: 8, y0: 10, y1: 11, z0: 4, z1: 5, colorId: 'black', operation: 'add' },
+    ],
+    details: [
+      { name: 'Sol üst benek', x: 3, y: 8, z: 5, colorId: wingAccent },
+      { name: 'Sağ üst benek', x: 10, y: 8, z: 5, colorId: wingAccent },
+      { name: 'Sol alt benek', x: 3, y: 3, z: 5, colorId: 'white' },
+      { name: 'Sağ alt benek', x: 10, y: 3, z: 5, colorId: 'white' },
+      { name: 'Sol kenar vurgu', x: 1, y: 9, z: 5, colorId: 'black' },
+      { name: 'Sağ kenar vurgu', x: 12, y: 9, z: 5, colorId: 'black' },
+    ],
+  };
+}
+
+function buildFrogRecipe(primary: string, belly: string, style: DesignStyle, scale: ScalePreset): ModelRecipe {
+  return {
+    title: 'Sevimli 3B Brick Kurbağa',
+    description: 'Tepede çıkıntılı büyük gözlü, açık göbekli ve oturan patili 3B brick kurbağa figürü.',
+    style,
+    scale,
+    parts: [
+      { name: 'Sol arka ayak', x0: 0, x1: 2, y0: 0, y1: 1, z0: 2, z1: 7, colorId: primary, operation: 'add' },
+      { name: 'Sağ arka ayak', x0: 8, x1: 10, y0: 0, y1: 1, z0: 2, z1: 7, colorId: primary, operation: 'add' },
+      { name: 'Gövde', x0: 2, x1: 8, y0: 0, y1: 5, z0: 2, z1: 8, colorId: primary, operation: 'add' },
+      { name: 'Göbek', x0: 3, x1: 7, y0: 1, y1: 4, z0: 8, z1: 8, colorId: belly, operation: 'add' },
+      { name: 'Kafa', x0: 1, x1: 9, y0: 5, y1: 8, z0: 2, z1: 9, colorId: primary, operation: 'add' },
+      { name: 'Sol göz tepesi', x0: 2, x1: 3, y0: 9, y1: 10, z0: 5, z1: 8, colorId: 'white', operation: 'add' },
+      { name: 'Sağ göz tepesi', x0: 7, x1: 8, y0: 9, y1: 10, z0: 5, z1: 8, colorId: 'white', operation: 'add' },
+    ],
+    details: [
+      { name: 'Sol göz bebeği', x: 2, y: 9, z: 8, colorId: 'black' },
+      { name: 'Sağ göz bebeği', x: 8, y: 9, z: 8, colorId: 'black' },
+      { name: 'Sol yanak', x: 2, y: 6, z: 9, colorId: 'pink' },
+      { name: 'Sağ yanak', x: 8, y: 6, z: 9, colorId: 'pink' },
+      { name: 'Gülümseme 1', x: 4, y: 6, z: 9, colorId: 'dark_green' },
+      { name: 'Gülümseme 2', x: 5, y: 6, z: 9, colorId: 'dark_green' },
+      { name: 'Gülümseme 3', x: 6, y: 6, z: 9, colorId: 'dark_green' },
+    ],
+  };
+}
+
+function buildCrownOrTrophyRecipe(
+  isTrophy: boolean,
+  primary: string,
+  gemColor: string,
+  style: DesignStyle,
+  scale: ScalePreset,
+): ModelRecipe {
+  if (isTrophy) {
+    return {
+      title: 'Altın Şampiyonluk Kupası',
+      description: 'Koyu sergi kaideli, çift kulplu ve parlak altın gövdeli 3B brick ödül kupası.',
+      style,
+      scale,
+      parts: [
+        { name: 'Kaide taban', x0: 2, x1: 9, y0: 0, y1: 2, z0: 2, z1: 7, colorId: 'anthracite', operation: 'add' },
+        { name: 'Kupa ayağı', x0: 4, x1: 7, y0: 3, y1: 5, z0: 3, z1: 6, colorId: primary, operation: 'add' },
+        { name: 'Kupa gövdesi', x0: 3, x1: 8, y0: 6, y1: 11, z0: 2, z1: 7, colorId: primary, operation: 'add' },
+        { name: 'Kupa ağız oyuğu', x0: 4, x1: 7, y0: 9, y1: 11, z0: 3, z1: 6, colorId: primary, operation: 'carve' },
+        { name: 'Sol kulp üst', x0: 1, x1: 2, y0: 10, y1: 10, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+        { name: 'Sol kulp yan', x0: 1, x1: 1, y0: 7, y1: 10, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+        { name: 'Sol kulp alt', x0: 1, x1: 2, y0: 7, y1: 7, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+        { name: 'Sağ kulp üst', x0: 9, x1: 10, y0: 10, y1: 10, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+        { name: 'Sağ kulp yan', x0: 10, x1: 10, y0: 7, y1: 10, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+        { name: 'Sağ kulp alt', x0: 9, x1: 10, y0: 7, y1: 7, z0: 4, z1: 5, colorId: primary, operation: 'add' },
+      ],
+      details: [
+        { name: 'Kaide plaketi 1', x: 4, y: 1, z: 7, colorId: 'gold' },
+        { name: 'Kaide plaketi 2', x: 5, y: 1, z: 7, colorId: 'gold' },
+        { name: 'Kaide plaketi 3', x: 6, y: 1, z: 7, colorId: 'gold' },
+        { name: 'Kaide plaketi 4', x: 7, y: 1, z: 7, colorId: 'gold' },
+        { name: 'Yıldız mücevher', x: 5, y: 8, z: 7, colorId: gemColor },
+        { name: 'Yıldız mücevher 2', x: 6, y: 8, z: 7, colorId: gemColor },
+      ],
+    };
+  }
+
+  return {
+    title: 'Mücevherli 3B Kraliyet Tacı',
+    description: 'Kırmızı kadife iç kubbeli, altın sivri uçlu ve renkli mücevherli 3B brick taç.',
+    style,
+    scale,
+    parts: [
+      { name: 'Taç alt çemberi', x0: 1, x1: 10, y0: 0, y1: 2, z0: 1, z1: 10, colorId: primary, operation: 'add' },
+      { name: 'Kadife iç kubbe', x0: 2, x1: 9, y0: 1, y1: 5, z0: 2, z1: 9, colorId: gemColor, operation: 'add' },
+      { name: 'Ön orta sivri uç', x0: 5, x1: 6, y0: 3, y1: 6, z0: 9, z1: 10, colorId: primary, operation: 'add' },
+      { name: 'Arka orta sivri uç', x0: 5, x1: 6, y0: 3, y1: 6, z0: 1, z1: 2, colorId: primary, operation: 'add' },
+      { name: 'Sol sivri uç', x0: 1, x1: 2, y0: 3, y1: 6, z0: 5, z1: 6, colorId: primary, operation: 'add' },
+      { name: 'Sağ sivri uç', x0: 9, x1: 10, y0: 3, y1: 6, z0: 5, z1: 6, colorId: primary, operation: 'add' },
+      { name: 'Tepe küresi', x0: 5, x1: 6, y0: 6, y1: 7, z0: 5, z1: 6, colorId: primary, operation: 'add' },
+    ],
+    details: [
+      { name: 'Ön yakut', x: 5, y: 1, z: 10, colorId: gemColor },
+      { name: 'Ön yakut 2', x: 6, y: 1, z: 10, colorId: gemColor },
+      { name: 'Sol safir', x: 2, y: 1, z: 10, colorId: 'cyan' },
+      { name: 'Sağ safir', x: 9, y: 1, z: 10, colorId: 'cyan' },
+    ],
+  };
+}
+
 /**
  * Universal parameterized BlockFig / Voxel / Chibi / Mini 3D character generator
  * used for arbitrary prompts when no dedicated preset/archetype keyword matches.
+ * Actively detects prompt modifiers (wizard hat, crown, cape, glasses, headphones, sword/wand).
  */
 function buildCustomCharacterRecipe(
   prompt: string,
+  normPrompt: string,
   colors: string[],
   style: DesignStyle,
   scale: ScalePreset,
@@ -710,7 +997,24 @@ function buildCustomCharacterRecipe(
   const skinColor = seed % 3 === 0 ? 'peach' : 'skin';
   const hairPool = ['brown', 'anthracite', 'gold', 'dark_red', 'navy'];
   const hairColor = colors[2] ?? hairPool[(seed >>> 3) % hairPool.length];
-  const headgearVariant = (seed >>> 5) % 4; // 0: hair tuft, 1: crown/crest, 2: cap/hat, 3: headphones/ears
+
+  const wantsWizardHat = hasAnyKeyword(normPrompt, ['büyücü', 'buyucu', 'cadı', 'cadi', 'wizard', 'witch']);
+  const wantsCrown = hasAnyKeyword(normPrompt, ['kral', 'kraliçe', 'kralice', 'prenses', 'prens', 'king', 'queen', 'princess']);
+  const wantsCap = hasAnyKeyword(normPrompt, ['şapka', 'sapka', 'kasket', 'hat', 'cap', 'korsan', 'pirate']);
+  const wantsHeadphones = hasAnyKeyword(normPrompt, ['kulaklık', 'kulaklik', 'dj', 'müzik', 'muzik', 'headphones']);
+  const wantsCape = hasAnyKeyword(normPrompt, ['pelerin', 'süper', 'super', 'cape', 'hero', 'vampir']);
+  const wantsGlasses = hasAnyKeyword(normPrompt, ['gözlük', 'gozluk', 'glasses', 'bilim', 'profesör', 'profesor']);
+  const wantsStaffOrSword = hasAnyKeyword(normPrompt, ['asa', 'wand', 'staff', 'samuray', 'ninja']);
+
+  const headgearVariant = wantsWizardHat
+    ? 4
+    : wantsCrown
+      ? 1
+      : wantsCap
+        ? 2
+        : wantsHeadphones
+          ? 3
+          : (seed >>> 5) % 4; // 0: hair tuft, 1: crown/crest, 2: cap/hat, 3: headphones/ears
 
   const headH = style === 'blockfig' || style === 'chibi' ? 6 : 5;
   const bodyH = style === 'mini' ? 4 : 5;
@@ -727,7 +1031,17 @@ function buildCustomCharacterRecipe(
     { name: 'Sol el', x0: 1, x1: 1, y0: 2, y1: 2, z0: 4, z1: 6, colorId: skinColor, operation: 'add' },
     { name: 'Sağ kol', x0: 9, x1: 9, y0: 3, y1: bodyTop, z0: 4, z1: 6, colorId: primary, operation: 'add' },
     { name: 'Sağ el', x0: 9, x1: 9, y0: 2, y1: 2, z0: 4, z1: 6, colorId: skinColor, operation: 'add' },
-    { name: 'Sırt çantası / pelerin', x0: 3, x1: 7, y0: 3, y1: bodyTop, z0: 2, z1: 2, colorId: secondary, operation: 'add' },
+    {
+      name: wantsCape ? 'Dalgalı pelerin' : 'Sırt çantası',
+      x0: wantsCape ? 2 : 3,
+      x1: wantsCape ? 8 : 7,
+      y0: wantsCape ? 1 : 3,
+      y1: bodyTop,
+      z0: 2,
+      z1: 2,
+      colorId: secondary,
+      operation: 'add',
+    },
     { name: 'Kafa', x0: 2, x1: 8, y0: headBase, y1: headTop, z0: 2, z1: 8, colorId: skinColor, operation: 'add' },
     { name: 'Saç arka ve yanlar', x0: 2, x1: 8, y0: headBase + 1, y1: headTop, z0: 2, z1: 6, colorId: hairColor, operation: 'add' },
     { name: 'Saç üst', x0: 2, x1: 8, y0: headTop, y1: headTop + 1, z0: 2, z1: 8, colorId: hairColor, operation: 'add' },
@@ -741,7 +1055,14 @@ function buildCustomCharacterRecipe(
     );
   }
 
-  if (headgearVariant === 1) {
+  if (headgearVariant === 4) {
+    // Pointed wizard hat
+    parts.push(
+      { name: 'Büyücü şapka kenarı', x0: 1, x1: 9, y0: headTop + 1, y1: headTop + 1, z0: 1, z1: 9, colorId: primary, operation: 'add' },
+      { name: 'Büyücü şapka koni alt', x0: 3, x1: 7, y0: headTop + 2, y1: headTop + 3, z0: 3, z1: 7, colorId: primary, operation: 'add' },
+      { name: 'Büyücü şapka koni uç', x0: 4, x1: 6, y0: headTop + 4, y1: headTop + 5, z0: 4, z1: 6, colorId: secondary, operation: 'add' },
+    );
+  } else if (headgearVariant === 1) {
     parts.push({
       name: 'Taç / amblem',
       x0: 3,
@@ -772,6 +1093,13 @@ function buildCustomCharacterRecipe(
     );
   }
 
+  if (wantsStaffOrSword || wantsWizardHat) {
+    parts.push(
+      { name: 'Asa / aksesuar sapı', x0: 10, x1: 10, y0: 0, y1: bodyTop + 3, z0: 5, z1: 6, colorId: 'brown', operation: 'add' },
+      { name: 'Asa ucu kristali', x0: 10, x1: 10, y0: bodyTop + 4, y1: bodyTop + 5, z0: 5, z1: 6, colorId: 'cyan', operation: 'add' },
+    );
+  }
+
   const eyeY = headBase + Math.floor(headH / 2);
   const details: DetailPoint[] = [
     { name: 'Sol göz', x: 3, y: eyeY, z: 8, colorId: 'black' },
@@ -780,6 +1108,14 @@ function buildCustomCharacterRecipe(
     { name: 'Sağ göz parıltı', x: 7, y: eyeY + 1, z: 8, colorId: 'white' },
     { name: 'Gülümseme', x: 5, y: headBase + 1, z: 8, colorId: 'coral' },
   ];
+
+  if (wantsGlasses) {
+    details.push(
+      { name: 'Gözlük köprüsü', x: 5, y: eyeY, z: 8, colorId: 'anthracite' },
+      { name: 'Gözlük sol cam', x: 4, y: eyeY, z: 8, colorId: 'sky_blue' },
+      { name: 'Gözlük sağ cam', x: 6, y: eyeY, z: 8, colorId: 'sky_blue' },
+    );
+  }
 
   return {
     title: capitalizeTitle(prompt, 'Özel 3B Brick Figürü'),
@@ -824,11 +1160,33 @@ export function generateLocal3DModelFromPrompt(req: LocalPromptRequest): ModelRe
   let recipe: ModelRecipe | null = null;
 
   // 1. Check dedicated procedural archetypes (compound objects BEFORE single-word nouns!)
-  if (hasAnyKeyword(norm, ['kupa', 'fincan', 'bardak', 'mug', 'cup', 'kahve'])) {
+  if (hasAnyKeyword(norm, ['ödül', 'odul', 'şampiyon', 'sampiyon', 'şampiyonluk', 'sampiyonluk', 'trophy'])) {
+    recipe = buildCrownOrTrophyRecipe(true, primary ?? 'gold', secondary ?? 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['kupa', 'fincan', 'bardak', 'mug', 'cup', 'kahve'])) {
     const hasHeart = hasAnyKeyword(norm, ['kalp', 'kalpli', 'heart', 'aşk', 'ask', 'sevgi']);
     recipe = buildHeartMugRecipe(primary ?? 'white', secondary ?? 'red', hasHeart, req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['taç', 'tac', 'tacı', 'taci', 'crown'])) {
+    recipe = buildCrownOrTrophyRecipe(false, primary ?? 'gold', secondary ?? 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['uçak', 'ucak', 'jet', 'airplane', 'plane'])) {
+    recipe = buildAirplaneRecipe(primary ?? 'white', secondary ?? 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['gemi', 'tekne', 'yat', 'yelkenli', 'ship', 'boat'])) {
+    recipe = buildShipRecipe(primary ?? 'brown', secondary ?? 'white', 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['pasta', 'kek', 'doğum günü', 'dogum gunu', 'cake', 'cupcake'])) {
+    recipe = buildCakeRecipe(primary ?? 'pink', secondary ?? 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['burger', 'hamburger', 'sandviç', 'sandvic'])) {
+    recipe = buildBurgerRecipe(req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['kamera', 'fotoğraf', 'fotograf', 'camera'])) {
+    recipe = buildCameraRecipe(primary ?? 'anthracite', secondary ?? 'red', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['gitar', 'guitar'])) {
+    recipe = buildGuitarRecipe(primary ?? 'red', secondary ?? 'white', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['kelebek', 'butterfly'])) {
+    recipe = buildButterflyRecipe(primary ?? 'orange', secondary ?? 'yellow', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['kurbağa', 'kurbaga', 'frog'])) {
+    recipe = buildFrogRecipe(primary ?? 'green', secondary ?? 'lime', req.style, req.scale);
   } else if (hasAnyKeyword(norm, ['zombi', 'zombie'])) {
     recipe = buildZombieRecipe(primary ?? 'green', secondary ?? 'teal', 'indigo', req.style, req.scale);
+  } else if (hasAnyKeyword(norm, ['büyücü', 'buyucu', 'sihirbaz', 'cadı', 'cadi', 'wizard', 'mage'])) {
+    recipe = buildCustomCharacterRecipe(req.prompt, norm, requestedColors, req.style, req.scale, seed);
   } else if (hasAnyKeyword(norm, ['steve', 'kılıçlı', 'kilicli', 'şövalye', 'sovalye', 'kahraman'])) {
     recipe = buildSteveRecipe(primary ?? 'teal', secondary ?? 'indigo', req.style, req.scale);
   } else if (hasAnyKeyword(norm, ['kılıç', 'kilic', 'sword'])) {
@@ -872,9 +1230,9 @@ export function generateLocal3DModelFromPrompt(req: LocalPromptRequest): ModelRe
     }
   }
 
-  // 3. Universal custom 3D brick character for any other prompt
+  // 3. Universal custom 3D brick character for any other prompt (with prompt accessory detection)
   if (!recipe) {
-    recipe = buildCustomCharacterRecipe(req.prompt, requestedColors, req.style, req.scale, seed);
+    recipe = buildCustomCharacterRecipe(req.prompt, norm, requestedColors, req.style, req.scale, seed);
   }
 
   // Apply variation color accent swap when user requests a variation

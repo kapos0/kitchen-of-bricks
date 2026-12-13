@@ -4,12 +4,16 @@ import {
   ChevronDown,
   ChevronRight,
   Crop,
+  Download,
+  FolderOpen,
   Grid2x2,
   ImagePlus,
   Layers,
   Leaf,
   Loader2,
   Minus,
+  Orbit,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -52,12 +56,17 @@ interface StudioTabProps {
   errorMessage: string | null;
   infoMessage?: string | null;
   onClearError: () => void;
-  onGenerateAi: (variation?: boolean) => void;
+  onGenerateAi: (options?: { variation?: boolean; refineCurrent?: boolean }) => void;
   onGenerateLocal3D: (preferImage?: boolean) => void;
   onCancelGenerate?: () => void;
   onConvertLocalImage: () => void;
   onSwitchDimension: (target: '3d' | '2d') => void;
   onSelectPreset: (presetId: string) => void;
+  buildAnimNonce?: number;
+  onReplayBuildAnim?: () => void;
+  lastSavedAt?: string | null;
+  onExportProjectJson?: () => void;
+  onImportProjectJson?: (file: File) => void;
 }
 
 const CAMERA_BUTTONS: Array<{ key: CameraPresetKey; label: string }> = [
@@ -102,13 +111,21 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onConvertLocalImage,
   onSwitchDimension,
   onSelectPreset,
+  buildAnimNonce = 0,
+  onReplayBuildAnim,
+  lastSavedAt = null,
+  onExportProjectJson,
+  onImportProjectJson,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const projectImportRef = useRef<HTMLInputElement | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
-  const [aiStylePickerOpen, setAiStylePickerOpen] = useState(false);
   const [isPresetsOpen, setIsPresetsOpen] = useState(false);
   const [presetCategory, setPresetCategory] = useState<string>('Tümü');
   const [visibleMaxLayer, setVisibleMaxLayer] = useState<number>(model.stats.layerCount - 1);
+  const [explodedView, setExplodedView] = useState(false);
+  const [autoTurntable, setAutoTurntable] = useState(false);
+  const [localAnimNonce, setLocalAnimNonce] = useState(0);
   const [cameraTrigger, setCameraTrigger] = useState<{
     preset: CameraPresetKey;
     nonce: number;
@@ -132,13 +149,20 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       setElapsedSec(0);
       return;
     }
-    setAiStylePickerOpen(false);
     const start = Date.now();
     const timer = window.setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - start) / 1000));
     }, 500);
     return () => window.clearInterval(timer);
   }, [isGenerating]);
+
+  const effectiveBuildAnimNonce = buildAnimNonce + localAnimNonce;
+  const generatingStageLabel =
+    elapsedSec < 3
+      ? '3B geometri planlanıyor'
+      : elapsedSec < 8
+        ? 'Parçalar ve detaylar oluşturuluyor'
+        : 'Bağlantı ve baskı kontrolü yapılıyor';
 
   // Clamp visible layer if model height changes
   const maxLayerIdx = Math.max(0, model.stats.layerCount - 1);
@@ -677,88 +701,65 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             </div>
           )}
 
-          {/* Primary AI + Compact On-Demand Style Selector + Local 3D Action Buttons */}
-          <section className="space-y-2">
-            {aiStylePickerOpen && !isGenerating && (
-              <div
-                className="rounded-xl border border-[#D9381E]/35 bg-[#FFF9F7] p-3 space-y-2.5"
-                data-testid="ai-style-popover"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#1E2022]">
-                    AI Tasarım Stili Seç
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAiStylePickerOpen(false)}
-                    aria-label="Stil seçiciyi kapat"
-                    className="p-0.5 text-[#5C6166] hover:text-[#1E2022] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(Object.keys(STYLE_SPECS) as DesignStyle[]).map((key) => {
-                    const active = style === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => onStyleChange(key)}
-                        aria-pressed={active}
-                        className={`px-2.5 py-1.5 text-left rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'border-[#1E2022] bg-[#1E2022] text-white'
-                            : 'border-[#E4E4DF] bg-white text-[#1E2022] hover:border-[#BCBCB4]'
-                        }`}
-                      >
-                        <span className="block truncate">{STYLE_SPECS[key].label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] text-[#5C6166] leading-snug">
-                  {STYLE_SPECS[style].hint}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiStylePickerOpen(false);
-                    onGenerateAi(false);
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] text-white text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {STYLE_SPECS[style].label} Stiliyle Üret
-                </button>
+          {/* Compact Always-Visible Style Bar + 1-Click Primary AI + Local 3D Action Buttons */}
+          <section className="space-y-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#5C6166]">Tasarım Stili</span>
+                <span className="text-[11px] text-[#8C9196] truncate">{STYLE_SPECS[style].hint}</span>
               </div>
-            )}
+              <div
+                className="grid grid-cols-4 gap-1"
+                role="group"
+                aria-label="3B tasarım stili"
+              >
+                {(Object.keys(STYLE_SPECS) as DesignStyle[]).map((key) => {
+                  const active = style === key;
+                  const shortName =
+                    key === 'blockfig'
+                      ? 'Küp Figür'
+                      : key === 'voxel'
+                        ? 'Voxel'
+                        : key === 'chibi'
+                          ? 'Chibi'
+                          : 'Mini';
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => onStyleChange(key)}
+                      aria-pressed={active}
+                      title={STYLE_SPECS[key].hint}
+                      className={`px-2 py-1.5 text-center rounded-md border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
+                        active
+                          ? 'border-[#1E2022] bg-[#1E2022] text-white'
+                          : 'border-[#E4E4DF] bg-[#FAFAF8] text-[#1E2022] hover:border-[#BCBCB4]'
+                      }`}
+                    >
+                      {shortName}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => {
-                if (!aiStylePickerOpen) {
-                  setAiStylePickerOpen(true);
-                } else {
-                  setAiStylePickerOpen(false);
-                  onGenerateAi(false);
-                }
-              }}
+              onClick={() => onGenerateAi({ variation: false, refineCurrent: false })}
+              data-testid="studio-ai-generate-btn"
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#D9381E] hover:bg-[#BD2E17] disabled:opacity-70 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
             >
               {isGenerating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  3B Brick Model Tasarlanıyor...{elapsedSec > 0 ? ` (${elapsedSec} sn)` : ''}
+                  {generatingStageLabel}...{elapsedSec > 0 ? ` (${elapsedSec} sn)` : ''}
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
                   <span>AI ile 3B Model Üret</span>
-                  <span className="ml-0.5 px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-medium">
-                    {STYLE_SPECS[style].label}
-                  </span>
                 </>
               )}
             </button>
@@ -783,13 +784,25 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               <button
                 type="button"
                 disabled={isGenerating}
-                onClick={() => onGenerateAi(true)}
+                onClick={() => onGenerateAi({ variation: true, refineCurrent: false })}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D8D2] bg-white hover:border-[#1E2022] disabled:opacity-45 disabled:cursor-not-allowed text-[#1E2022] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Varyasyon
               </button>
             </div>
+
+            {promptText.trim().length > 0 && !isGenerating && (
+              <button
+                type="button"
+                onClick={() => onGenerateAi({ variation: false, refineCurrent: true })}
+                data-testid="studio-ai-refine-btn"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D9381E]/35 bg-[#FFF9F7] hover:bg-[#FFF0EC] text-[#9E2412] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Mevcut Modeli Tarife Göre AI ile Geliştir
+              </button>
+            )}
 
             {isGenerating && onCancelGenerate && (
               <button
@@ -907,6 +920,56 @@ export const StudioTab: React.FC<StudioTabProps> = ({
               </div>
             )}
           </section>
+
+          {/* Project Save / Load (.brickkitchen.json) + Quiet Autosave Status */}
+          {(onExportProjectJson || onImportProjectJson) && (
+            <section className="pt-2 border-t border-[#ECECE7] space-y-2">
+              <input
+                ref={projectImportRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file && onImportProjectJson) {
+                    onImportProjectJson(file);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                {onExportProjectJson && (
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={onExportProjectJson}
+                    data-testid="studio-export-project-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[11px] font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#5C6166]" />
+                    Proje Kaydet
+                  </button>
+                )}
+                {onImportProjectJson && (
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => projectImportRef.current?.click()}
+                    data-testid="studio-import-project-btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[11px] font-semibold text-[#1E2022] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[#5C6166]" />
+                    Proje Aç (.json)
+                  </button>
+                )}
+              </div>
+              {lastSavedAt && (
+                <p className="text-[10px] text-[#8C9196] text-center font-mono">
+                  Tarayıcıya otomatik kaydedildi · {lastSavedAt}
+                </p>
+              )}
+            </section>
+          )}
         </div>
       </aside>
 
@@ -1023,12 +1086,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
             mode="studio"
             visibleMaxLayer={effectiveVisibleLayer}
             cameraTrigger={cameraTrigger}
+            explodedFactor={explodedView ? 0.85 : 0}
+            buildAnimNonce={effectiveBuildAnimNonce}
+            autoTurntable={autoTurntable}
             testId="studio-viewport-3d"
           />
         </div>
 
-        {/* Bottom Docked Camera + Layer Cutaway Controls (Solid surface, no backdrop-blur over WebGL) */}
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3 bg-white border-t border-[#E4E4DF]">
+        {/* Bottom Docked Camera + Animation + Layer Cutaway Controls (Solid surface, no backdrop-blur over WebGL) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-white border-t border-[#E4E4DF]">
           {/* Camera Shortcuts */}
           <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Kamera açıları">
             {CAMERA_BUTTONS.map((btn) => (
@@ -1042,10 +1108,62 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 {btn.label}
               </button>
             ))}
+
+            <span className="mx-1 text-[#DCDCD4]" aria-hidden="true">
+              |
+            </span>
+
+            {/* 3D Animation Controls: Build Reveal, Exploded Layers, 360 Turntable */}
+            {!is2D && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisibleMaxLayer(maxLayerIdx);
+                    setLocalAnimNonce((n) => n + 1);
+                    onReplayBuildAnim?.();
+                  }}
+                  title="Katman katman inşa animasyonunu oynat"
+                  data-testid="studio-build-anim-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-[#1E2022] bg-[#F4F4F0] hover:bg-[#E7E7E0] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-3 h-3 text-[#D9381E]" />
+                  İnşa Et
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExplodedView((v) => !v)}
+                  aria-pressed={explodedView}
+                  data-testid="studio-exploded-toggle"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    explodedView
+                      ? 'bg-[#FFF5F3] text-[#D9381E] border border-[#D9381E]/40'
+                      : 'text-[#3D4145] bg-[#F4F4F0] hover:bg-[#E7E7E0] hover:text-[#1E2022]'
+                  }`}
+                >
+                  <Layers className="w-3 h-3" />
+                  Katman Ayır
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setAutoTurntable((v) => !v)}
+              aria-pressed={autoTurntable}
+              data-testid="studio-turntable-toggle"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                autoTurntable
+                  ? 'bg-[#1E2022] text-white'
+                  : 'text-[#3D4145] bg-[#F4F4F0] hover:bg-[#E7E7E0] hover:text-[#1E2022]'
+              }`}
+            >
+              <Orbit className="w-3 h-3" />
+              360°
+            </button>
           </div>
 
           {/* Layer Cutaway Slider */}
-          <div className="flex items-center gap-3 flex-1 min-w-[210px] max-w-sm">
+          <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-xs">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[#5C6166] whitespace-nowrap">
               <Layers className="w-3.5 h-3.5 text-[#D9381E]" />
               <label htmlFor="studio-layer-slider">Katman Kesiti</label>

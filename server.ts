@@ -3,10 +3,12 @@ import express from 'express';
 import fs from 'fs';
 import type { Server } from 'http';
 import path from 'path';
+import { pipeline } from 'stream';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { getPalettePromptSummary, isValidColorId } from './src/engine/palette.ts';
+import { getPalettePromptSummary } from './src/engine/palette.ts';
+import { sanitizeAndEnhanceAiRecipe } from './src/engine/aiRecipeSanitizer.ts';
 import { SCALE_SPECS, STYLE_SPECS } from './src/engine/types.ts';
 import type { DesignStyle, ScalePreset } from './src/engine/types.ts';
 
@@ -48,7 +50,6 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
@@ -125,8 +126,8 @@ function getSanitizedApiKey(): string | null {
   return cleaned;
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
-const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODELS = ['gemini-3.5-flash-lite'];
 const VALID_MODEL_PATTERN = /^(?:models\/)?gemini-[a-z0-9._-]+$/i;
 
 function getSafeModelName(): string {
@@ -252,6 +253,12 @@ app.post('/api/generate-brick-model', async (req, res) => {
             targetStuds?: number;
             maxColors?: number;
             variationSeed?: number;
+            refineFromModel?: {
+              title?: string;
+              description?: string;
+              dimensions?: string;
+              colors?: string[];
+            };
           })
         : {};
 
@@ -264,6 +271,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
       targetStuds,
       maxColors = 6,
       variationSeed,
+      refineFromModel,
     } = body;
 
     const trimmedPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1000) : '';
@@ -344,7 +352,7 @@ app.post('/api/generate-brick-model', async (req, res) => {
 KRİTİK 3B TASARIM VE GEOMETRİ KURALLARI:
 1. KONUYA ÖZGÜ GERÇEK FORM: Her şeyi insansı figüre zorlama!
    - Karakter/hayvan/yaratık istenirse (örn. zombi, penguen, kedi, robot): dengeli ayaklar/taban (y0=0), gövde, belirgin kol/kanat/kuyruk, orantılı 3B kafa ve öne (+Z) çıkıntılı yüz/burun/gaga katmanları kur.
-   - Nesne/mimari/araç istenirse (örn. kalpli kupa, ev, araba, kılıç, roket, kale): o nesnenin gerçek 3B formunu yap! Örneğin kupa için "carve" ile içi oyulmuş hazne, +X yanında C-şekilli kulp ve +Z ön yüzünde net piksel motif/kalp oluştur.
+   - Nesne/mimari/araç istenirse (örn. kalpli kupa, ev, araba, uçak, pasta, kılıç, roket, kale): o nesnenin gerçek 3B formunu yap! Örneğin kupa için "carve" ile içi oyulmuş hazne, +X yanında C-şekilli kulp ve +Z ön yüzünde net piksel motif/kalp oluştur.
 2. GERÇEK 3B HACİM VE DENGELİ KOORDİNATLAR: Asla yassı duvar/kabartma yapma (Z derinliği en az genişliğin %55-100'ü). Tüm koordinatlar 0 ile ${resolvedTargetStuds - 1} arasında tamsayı olsun; x0<=x1, y0<=y1, z0<=z1 sağlansın ve model mutlaka y0=0 zeminine geniş ve sağlam bassın.
 3. SİMETRİ VE SAĞLAM BAĞLANTI: Figürü X=${centerX} ekseni etrafında simetrik kur (kulp, kılıç, kuyruk gibi kasıtlı asimetrik detaylar hariç). Her "add" parçası ana gövdeye doğrudan temas etsin veya en az 1 stud üst üste binsin; havada kopuk blok bırakma.
 4. ÖLÇEK BÜTÇESİ: Ana boyutlar ${minStuds}–${resolvedTargetStuds} stud aralığında kalsın.
@@ -352,9 +360,38 @@ KRİTİK 3B TASARIM VE GEOMETRİ KURALLARI:
 6. RENK EKONOMİSİ VE KONTRAST: En fazla ${clampedMaxColors} net, yüksek kontrastlı renk seç (ana gövde + ikincil detay + vurgu + göz/kontrast). Sadece şu geçerli colorId değerlerini kullan:
 ${getPalettePromptSummary()}
 7. ÖN YÜZ (+Z) VE GÖRÜNÜR DETAYLAR: Ön yüz DAİMA en büyük Z (+Z) tarafına baksın. "details" dizisindeki her göz, ağız, yanak, düğme, kalp veya amblem mutlaka bir "add" parçasının EN DIŞTAKİ görünür +Z yüzey koordinatında (z = parçanın z1 değeri) olsun — asla gövde içine gömme veya boşluğa koyma!
-8. PARÇA KALİTESİ VE BAŞLIK: 14–34 arası anlamlı yapı parçası (parts) ve 6–20 arası net yüzey detayı (details) üret. "title" alanı yalnızca bu yeni isteği yansıtan kısa, temiz Türkçe bir başlık olsun.`;
+8. PARÇA KALİTESİ VE BAŞLIK: 14–36 arası anlamlı yapı parçası (parts) ve 6–22 arası net yüzey detayı (details) üret. "title" alanı yalnızca bu yeni isteği yansıtan kısa, temiz Türkçe bir başlık olsun.
+
+ÖRNEK KOORDİNAT MANTIĞI (mini şema):
+- Taban ayaklar: x0=2,x1=4,y0=0,y1=1,z0=3,z1=6 (add) + simetrik sağ ayak x0=6,x1=8,y0=0,y1=1,z0=3,z1=6 (add)
+- Gövde: x0=2,x1=8,y0=2,y1=6,z0=2,z1=7 (add)
+- Baş köşe pahı: x0=1,x1=1,y0=11,y1=11,z0=1,z1=8 (carve)
+- Ön yüz sol/sağ göz detayı (z = başın z1 yüzeyi): { name:"Sol Göz", x:3, y:9, z:8, colorId:"black" }`;
+
+    const safeRefineTitle =
+      refineFromModel && typeof refineFromModel.title === 'string'
+        ? refineFromModel.title.trim().slice(0, 100)
+        : '';
+    const safeRefineDesc =
+      refineFromModel && typeof refineFromModel.description === 'string'
+        ? refineFromModel.description.trim().slice(0, 220)
+        : '';
+    const safeRefineDims =
+      refineFromModel && typeof refineFromModel.dimensions === 'string'
+        ? refineFromModel.dimensions.trim().slice(0, 48)
+        : '';
+    const safeRefineColors =
+      refineFromModel && Array.isArray(refineFromModel.colors)
+        ? refineFromModel.colors
+            .filter((c): c is string => typeof c === 'string')
+            .slice(0, 10)
+            .join(', ')
+        : '';
 
     const userText = [
+      safeRefineTitle
+        ? `MEVCUT MODELİ GELİŞTİRME / REVİZYON MODU:\nMevcut model: "${safeRefineTitle}"${safeRefineDesc ? ` — ${safeRefineDesc}` : ''}${safeRefineDims ? ` (Ölçü: ${safeRefineDims})` : ''}${safeRefineColors ? ` [Mevcut renkler: ${safeRefineColors}]` : ''}.\nKullanıcının revizyon isteğini mevcut modelin kimliğini koruyarak ve 3B detay kalitesini artırarak uygula.`
+        : '',
       trimmedPrompt
         ? `Kullanıcı tarifi: "${trimmedPrompt}"`
         : 'Yüklenen görseldeki karakteri veya objeyi tüm 3B oranları, renkleri, yüz ifadesi ve karakteristik aksesuarlarıyla birlikte tanınabilir bir 3B brick figürüne dönüştür.',
@@ -402,7 +439,11 @@ ${getPalettePromptSummary()}
       }
     });
 
-    const callGeminiModelWithTimeout = async (targetModel: string, maxAttemptMs: number) => {
+    const callGeminiModelWithTimeout = async (
+      targetModel: string,
+      maxAttemptMs: number,
+      thinkingLevel: ThinkingLevel = ThinkingLevel.MEDIUM,
+    ) => {
       if (clientDisconnected) {
         throw new Error('CLIENT_ABORTED');
       }
@@ -434,7 +475,7 @@ ${getPalettePromptSummary()}
         };
         if (supportsThinkingLevelConfig(targetModel)) {
           config.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel,
           };
         }
 
@@ -497,35 +538,64 @@ ${getPalettePromptSummary()}
     let modelUsed = modelChain[0];
     let lastErr: unknown = null;
 
+    const isTransientRetryable = (err: unknown): boolean => {
+      const s =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      const m = err instanceof Error ? err.message : String(err ?? '');
+      return s === 503 || s === 500 || m.includes('UNAVAILABLE');
+    };
+
     for (let i = 0; i < modelChain.length; i++) {
       const candidate = modelChain[i];
-      const attemptCap = PER_MODEL_TIMEOUT_MS[i] ?? 14_000;
-      const attemptStart = Date.now();
-      try {
-        response = await callGeminiModelWithTimeout(candidate, attemptCap);
-        modelUsed = candidate;
-        break;
-      } catch (err: unknown) {
-        if (clientDisconnected) return;
-        lastErr = err;
-        if (isAuthError(err)) {
+      const attemptCap = PER_MODEL_TIMEOUT_MS[i] ?? 16_000;
+      const maxAttemptsForModel = i === 0 ? 2 : 1;
+
+      for (let attempt = 0; attempt < maxAttemptsForModel; attempt++) {
+        const attemptStart = Date.now();
+        const level = attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
+        try {
+          response = await callGeminiModelWithTimeout(candidate, attemptCap, level);
+          modelUsed = candidate;
+          break;
+        } catch (err: unknown) {
+          if (clientDisconnected) return;
+          lastErr = err;
+          if (isAuthError(err)) {
+            throw err;
+          }
+          const elapsed = Date.now() - attemptStart;
+          const status =
+            typeof (err as { status?: number })?.status === 'number'
+              ? (err as { status: number }).status
+              : undefined;
+          const reason = status ? `HTTP ${status}` : err instanceof Error ? err.message : 'error';
+
+          if (
+            attempt + 1 < maxAttemptsForModel &&
+            isTransientRetryable(err) &&
+            deadline - Date.now() > 8_000
+          ) {
+            console.warn(
+              `[Brick'kitchen AI] ${candidate} geçici hata (${reason}, ${elapsed}ms) -> kısa bekleme ile tekrar deneniyor`,
+            );
+            await new Promise((r) => setTimeout(r, 600));
+            if (clientDisconnected) return;
+            continue;
+          }
+
+          const hasNext = i + 1 < modelChain.length && deadline - Date.now() > 2500;
+          if (hasNext && isRecoverableModelError(err)) {
+            console.warn(
+              `[Brick'kitchen AI] ${candidate} başarısız (${reason}, ${elapsed}ms) -> ${modelChain[i + 1]} deneniyor`,
+            );
+            break;
+          }
           throw err;
         }
-        const elapsed = Date.now() - attemptStart;
-        const status =
-          typeof (err as { status?: number })?.status === 'number'
-            ? (err as { status: number }).status
-            : undefined;
-        const reason = status ? `HTTP ${status}` : err instanceof Error ? err.message : 'error';
-        const hasNext = i + 1 < modelChain.length && deadline - Date.now() > 2500;
-        if (hasNext && isRecoverableModelError(err)) {
-          console.warn(
-            `[Brick'kitchen AI] ${candidate} başarısız (${reason}, ${elapsed}ms) -> ${modelChain[i + 1]} deneniyor`,
-          );
-          continue;
-        }
-        throw err;
       }
+      if (response) break;
     }
 
     if (!response) {
@@ -553,96 +623,25 @@ ${getPalettePromptSummary()}
       return;
     }
 
-    const toFiniteInt = (val: unknown): number | null => {
-      const n = typeof val === 'number' ? val : Number(val);
-      return Number.isFinite(n) ? Math.round(n) : null;
-    };
+    const enhanced = sanitizeAndEnhanceAiRecipe(parsed, {
+      style: safeStyle,
+      scale: safeScale,
+      maxCoord: 28,
+    });
 
-    const clampCoord = (n: number): number => Math.max(0, Math.min(28, n));
-    const sanitizeColor = (raw: unknown): string => {
-      const c = typeof raw === 'string' ? raw.trim() : '';
-      return isValidColorId(c) ? c : 'light_gray';
-    };
-
-    const sanitizedParts = Array.isArray(parsed.parts)
-      ? parsed.parts
-          .slice(0, 120)
-          .map((rawPart) => {
-            if (!rawPart || typeof rawPart !== 'object') return null;
-            const p = rawPart as Record<string, unknown>;
-            const rx0 = toFiniteInt(p.x0);
-            const rx1 = toFiniteInt(p.x1);
-            const ry0 = toFiniteInt(p.y0);
-            const ry1 = toFiniteInt(p.y1);
-            const rz0 = toFiniteInt(p.z0);
-            const rz1 = toFiniteInt(p.z1);
-            if (rx0 === null || rx1 === null || ry0 === null || ry1 === null || rz0 === null || rz1 === null) {
-              return null;
-            }
-            const x0 = clampCoord(Math.min(rx0, rx1));
-            const x1 = clampCoord(Math.max(rx0, rx1));
-            const y0 = clampCoord(Math.min(ry0, ry1));
-            const y1 = clampCoord(Math.max(ry0, ry1));
-            const z0 = clampCoord(Math.min(rz0, rz1));
-            const z1 = clampCoord(Math.max(rz0, rz1));
-            return {
-              name: typeof p.name === 'string' ? p.name.trim().slice(0, 80) : undefined,
-              x0,
-              x1,
-              y0,
-              y1,
-              z0,
-              z1,
-              colorId: sanitizeColor(p.colorId),
-              operation: p.operation === 'carve' ? ('carve' as const) : ('add' as const),
-            };
-          })
-          .filter((p): p is NonNullable<typeof p> => p !== null)
-      : [];
-
-    if (!sanitizedParts.some((p) => p.operation === 'add')) {
+    if (!enhanced) {
       res.status(502).json({
         error: 'Üretilen 3B modelde geçerli yapı parçaları bulunamadı. Lütfen tarifi biraz daha detaylandırın.',
       });
       return;
     }
 
-    const sanitizedDetails = Array.isArray(parsed.details)
-      ? parsed.details
-          .slice(0, 120)
-          .map((rawDetail) => {
-            if (!rawDetail || typeof rawDetail !== 'object') return null;
-            const d = rawDetail as Record<string, unknown>;
-            const x = toFiniteInt(d.x);
-            const y = toFiniteInt(d.y);
-            const z = toFiniteInt(d.z);
-            if (x === null || y === null || z === null) return null;
-            return {
-              name: typeof d.name === 'string' ? d.name.trim().slice(0, 80) : undefined,
-              x: clampCoord(x),
-              y: clampCoord(y),
-              z: clampCoord(z),
-              colorId: sanitizeColor(d.colorId),
-            };
-          })
-          .filter((d): d is NonNullable<typeof d> => d !== null)
-      : [];
-
     res.json({
-      recipe: {
-        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 120) : 'Özel 3B Brick Modeli',
-        description:
-          typeof parsed.description === 'string' && parsed.description.trim()
-            ? parsed.description.trim().slice(0, 320)
-            : 'Yapay zeka ile tasarlanan 3B brick modeli.',
-        style: safeStyle,
-        scale: safeScale,
-        parts: sanitizedParts,
-        details: sanitizedDetails,
-      },
+      recipe: enhanced.recipe,
       meta: {
         modelUsed,
         durationMs: Date.now() - requestStartedAt,
+        repairsApplied: enhanced.repairsApplied,
       },
     });
   } catch (err: unknown) {
@@ -755,7 +754,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
         throw new Error(msg);
       }
 
-      // Serve on-the-fly gzipped static assets & JSON cleanly with zero extra deps
+      // Serve on-the-fly gzipped static assets & JSON cleanly with async stat and stream error safety
       const COMPRESSIBLE_EXT = /\.(js|css|html|svg|json|xml|txt)$/i;
       app.use((req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -767,38 +766,60 @@ export async function startServer(options: StartServerOptions = {}): Promise<Sta
           next();
           return;
         }
-        const candidatePath = path.resolve(distDir, '.' + req.path);
-        if (!candidatePath.startsWith(distDir + path.sep) || !fs.existsSync(candidatePath)) {
+        let decodedPath: string;
+        try {
+          decodedPath = decodeURIComponent(req.path);
+        } catch {
           next();
           return;
         }
-        const stat = fs.statSync(candidatePath);
-        if (!stat.isFile() || stat.size < 1024) {
+        const candidatePath = path.resolve(distDir, '.' + decodedPath);
+        if (!candidatePath.startsWith(distDir + path.sep)) {
           next();
           return;
         }
-        const ext = path.extname(candidatePath).toLowerCase();
-        const mimeMap: Record<string, string> = {
-          '.js': 'application/javascript; charset=utf-8',
-          '.css': 'text/css; charset=utf-8',
-          '.html': 'text/html; charset=utf-8',
-          '.svg': 'image/svg+xml',
-          '.json': 'application/json; charset=utf-8',
-          '.txt': 'text/plain; charset=utf-8',
-        };
-        res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream');
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        if (req.path.startsWith('/assets/')) {
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        } else if (ext === '.html') {
-          res.setHeader('Cache-Control', 'no-cache');
-        }
-        if (req.method === 'HEAD') {
-          res.end();
-          return;
-        }
-        fs.createReadStream(candidatePath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+        void fs.promises
+          .stat(candidatePath)
+          .then((stat) => {
+            if (!stat.isFile() || stat.size < 1024) {
+              next();
+              return;
+            }
+            const ext = path.extname(candidatePath).toLowerCase();
+            const mimeMap: Record<string, string> = {
+              '.js': 'application/javascript; charset=utf-8',
+              '.css': 'text/css; charset=utf-8',
+              '.html': 'text/html; charset=utf-8',
+              '.svg': 'image/svg+xml',
+              '.json': 'application/json; charset=utf-8',
+              '.txt': 'text/plain; charset=utf-8',
+            };
+            res.setHeader('Content-Type', mimeMap[ext] ?? 'application/octet-stream');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            if (req.path.startsWith('/assets/')) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (ext === '.html') {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+            if (req.method === 'HEAD') {
+              res.end();
+              return;
+            }
+            pipeline(
+              fs.createReadStream(candidatePath),
+              zlib.createGzip({ level: 6 }),
+              res,
+              (streamErr) => {
+                if (streamErr && !res.headersSent) {
+                  next(streamErr);
+                }
+              },
+            );
+          })
+          .catch(() => {
+            next();
+          });
       });
 
       app.use(
