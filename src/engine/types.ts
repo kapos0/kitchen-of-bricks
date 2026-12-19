@@ -80,7 +80,7 @@ export interface Brick {
   hasVerticalSupport: boolean;
   /** Structural assembly role used for ordering and step-by-step guidance */
   assemblyRole: BrickAssemblyRole;
-  /** Vertical sliding dovetail connectors attached to hidden internal shared faces */
+  /** Vertical sliding dovetail connectors attached to shared faces in single-layer 2D mosaics */
   sideLocks: SideLockConnector[];
 }
 

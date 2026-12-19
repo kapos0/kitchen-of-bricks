@@ -35,17 +35,18 @@ export function buildDovetailSvgPolygon(
   pad: number,
   variant: 'interactive' | 'print' = 'interactive',
 ): string {
-  const inset = 1.5;
-  const neck = variant === 'print' ? 3.0 : 3.2;
-  const head = variant === 'print' ? 5.0 : 5.4;
+  const s = cellSize / 26;
+  const inset = 1.5 * s;
+  const neck = (variant === 'print' ? 3.0 : 3.2) * s;
+  const head = (variant === 'print' ? 5.0 : 5.4) * s;
   const depth =
-    variant === 'print'
+    (variant === 'print'
       ? lock.kind === 'tab'
         ? 4.4
         : 3.8
       : lock.kind === 'tab'
         ? 4.8
-        : 4.2;
+        : 4.2) * s;
   const sign = lock.kind === 'tab' ? 1 : -1;
 
   if (lock.dir === 'z-' || lock.dir === 'z+') {

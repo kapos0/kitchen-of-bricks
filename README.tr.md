@@ -31,10 +31,10 @@
 - **Tek Atölyede 3 Baskı Modu:**
   - **Mod A — Parçalı 3B Brick:** Renk bazlı baskı tablaları + tek tıkla ZIP paketi (STL + CSV parça listesi + yazdırılabilir HTML/PDF montaj kitapçığı).
   - **Mod B — Tek Parça (Monolitik) STL:** Üst çivili tek parça kabuk, sarkma (overhang) analizi ve isteğe bağlı kırılabilir konik destek direkleri.
-  - **Mod C — 2B Mozaik:** Tek katmanlı renk ayrımlı ve desteksiz 45° yandan geçmeli kırlangıç kilitli duvar/masa mozaikleri.
-- **%100 Çevrimdışı Motor + İsteğe Bağlı Gemini AI:**
-  - **Yerel 3B & 2B Motor:** Oklab algısal renk eşlemeli fotoğraftan 3B heykel dönüştürücü, 14 hazır şablon ve 24+ yerel 3B arketip (uçak, gemi, doğum günü pastası, hamburger, retro kamera, gitar, kelebek, kurbağa, şampiyonluk kupası, taç, karakter aksesuarları vb.).
-  - **Gemini AI Hattı:** `gemini-4-hydrogen` (+ otomatik `gemini-3.5-flash-lite` yedeği), mevcut modeli tarife göre geliştirme modu ve yapay zeka yanıtlarını yere oturtup derinliğini onaran deterministik geometri düzeltici.
+  - **Mod C — 2B Mozaik:** Tek katmanlı renk ayrımlı ve `<= 45°` desteksiz dikey kırlangıç kilitli duvar/masa mozaikleri.
+- **%100 Çevrimdışı Motor + İsteğe Bağlı Kendi Anahtarını Getir (BYOK) Gemini AI:**
+  - **Yerel 3B & 2B Motor:** Oklab algısal renk eşlemeli fotoğraftan 3B heykel dönüştürücü, 14 hazır şablon ve 30+ yerel 3B arketip (şövalye, denizaltı, deniz feneri, kamyon, köpekbalığı, balina, uçak, gemi, doğum günü pastası, hamburger, retro kamera, gitar, kelebek, kurbağa, şampiyonluk kupası, taç vb.).
+  - **Kullanıcı API Anahtarı & Netlify Desteği:** Web ve Electron arayüzünden kullanıcılar **kendi Gemini API anahtarlarını** girebilir (maliyet doğrudan kendi Google hesabına yansır). `netlify/functions/*` ve `src/server/brickAiHandler.ts` sayesinde Netlify'da sıfır sunucu maliyetiyle (`REQUIRE_USER_API_KEY=true`) çalışır.
 - **Animasyonlu Montaj Kılavuzu & Canlı Katman Editörü:** Yay fizikli adım adım tuğla yerleşimi (`0.5× / 1× / 2×`), Katman Ayır (Exploded View), 360° döner sahne, baştan inşa akışı, 40 renkli PLA paletli X-simetrili katman editörü ve `.brickkitchen.json` proje kaydetme/açma.
 - **Çift Dilli Arayüz (TR | EN):** Üst çubuktan anında Türkçe/İngilizce geçiş, tarayıcı diline göre otomatik seçim (`?lang=tr` / `?lang=en`), yerelleştirilmiş 40 PLA renk adı, ₺/$ filament maliyet hesabı ve seçilen dilde HTML/PDF montaj kitapçığı ile CSV parça listesi.
 
@@ -55,7 +55,7 @@
 ## Hızlı Başlangıç
 
 ### Gereksinimler
-- Node.js `22.14+`
+- Node.js `22.18+` (veya `--experimental-strip-types` ile `22.14–22.17`)
 - `pnpm` `10+`
 
 ```bash
@@ -67,12 +67,17 @@ pnpm dev
 
 Tarayıcıda **`http://localhost:3000`** adresini açın.
 
-### İsteğe Bağlı AI Anahtarı
-Tüm yerel 3B/2B motorlar, katman editörü, montaj kılavuzu ve STL araçları API anahtarı olmadan çevrimdışı çalışır. Yapay zeka üretimini de açmak için:
+### İsteğe Bağlı AI Anahtarı (BYOK — Web, Netlify & Electron)
+Tüm yerel 3B/2B motorlar, katman editörü, montaj kılavuzu ve STL araçları API anahtarı olmadan çevrimdışı çalışır. İsteğe bağlı Gemini AI için:
+- Üst çubuktaki **AI / API Anahtarı** düğmesinden kendi anahtarınızı doğrudan arayüze girebilirsiniz (sunucuda saklanmaz veya günlüklenmez).
+- Netlify dağıtımlarında `netlify/functions/*` otomatik olarak `/api/health`, `/api/verify-ai-key` ve `/api/generate-brick-model` uç noktalarını sunar; sunucu sahibi maliyeti tamamen kapatmak için `REQUIRE_USER_API_KEY=true` ayarlayabilir.
+- Kendi sunucunuzda barındırırken:
 
 ```bash
 cp .env.example .env
-# .env içine GEMINI_API_KEY=... değerini ekleyin
+# İsteğe bağlı sunucu anahtarı (boş bırakırsanız BYOK / çevrimdışı çalışır):
+# GEMINI_API_KEY=...
+# REQUIRE_USER_API_KEY=true
 ```
 
 ### Masaüstü Uygulaması (Electron — Windows & Linux)
@@ -81,7 +86,7 @@ cp .env.example .env
 pnpm electron:start   # Masaüstü penceresini başlatır
 pnpm pack:win         # release/Brick-kitchen-1.0.0-windows-portable-x64.exe
 pnpm pack:linux       # Linux AppImage + FUSE gerektirmeyen .tar.gz
-pnpm check            # Tip kontrolü + 46 birim testi + web ve Electron derlemesi
+pnpm check            # Tip kontrolü + 53 birim testi + web ve Electron derlemesi
 ```
 
 ---

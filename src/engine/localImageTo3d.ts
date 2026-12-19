@@ -788,6 +788,166 @@ function pruneTinyMaskComponents(mask: Uint8Array, w: number, h: number, minFrac
  * Smooths isolated 1-cell speckles surrounded by 3+ identical orthogonal neighbors
  * while protecting ALL compact minority accents (eyes, pink cheeks, highlights) via global share.
  */
+export interface MosaicConvertOptions {
+  /** Remove uniform or checkerboard backdrop before building 2D mosaic */
+  removeBackground?: boolean;
+  /** Crop tightly to foreground silhouette before resizing (best for isolated stickers/sprites) */
+  cropToSubject?: boolean;
+  /** Bridge detached floating islands into a single 6-connected mosaic sheet */
+  bridgeIslands?: boolean;
+}
+
+function isValidImageData(imageData: ImageDataLike | null | undefined): boolean {
+  if (!imageData) return false;
+  const { width, height, data } = imageData;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    return false;
+  }
+  if (!data || typeof data.length !== 'number') return false;
+  const required = width * height * 4;
+  return required > 0 && Number.isSafeInteger(required) && data.length >= required;
+}
+
+/**
+ * Adaptive exposure, contrast, and bounded white-balance enhancer for real-world selfies
+ * and low-light / hazy phone photos. Only triggers when a photo is demonstrably dark,
+ * overexposed, narrow-dynamic-range, or strongly color-cast — leaving crisp icons,
+ * sprites, and well-lit studio renders untouched.
+ */
+export function autoEnhancePhotoImageData(
+  imageData: ImageDataLike,
+  fgMask?: Uint8Array | null,
+): ImageDataLike {
+  const { width, height, data } = imageData;
+  const total = width * height;
+  if (total < 64) return imageData;
+
+  // Strided luminance & channel average sampling (strictly on foreground when mask provided)
+  const stride = Math.max(1, Math.floor(total / 4096));
+  const lumHist = new Uint32Array(256);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let samples = 0;
+
+  for (let i = 0; i < total; i += stride) {
+    if (fgMask && fgMask[i] !== 1) continue;
+    const o = i * 4;
+    if ((data[o + 3] ?? 255) < 120) continue;
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    const lum = Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+    lumHist[lum]++;
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    samples++;
+  }
+
+  if (samples < 64) return imageData;
+
+  const percentile = (p: number): number => {
+    const target = samples * p;
+    let acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += lumHist[v];
+      if (acc >= target) return v;
+    }
+    return 255;
+  };
+
+  const p05 = percentile(0.05);
+  const p50 = percentile(0.5);
+  const p95 = percentile(0.95);
+  const spread = p95 - p05;
+
+  // Skip flat solid-color graphics / logos so single-hue shapes are never crushed to black/white
+  if (spread < 12) return imageData;
+
+  const isLowContrast = spread < 155;
+  const isDark = p50 < 92;
+  const isOverexposed = p50 > 200;
+
+  const meanR = sumR / samples;
+  const meanG = sumG / samples;
+  const meanB = sumB / samples;
+  const grayAvg = (meanR + meanG + meanB) / 3;
+  const maxMeanDiff = Math.max(
+    Math.abs(meanR - grayAvg),
+    Math.abs(meanG - grayAvg),
+    Math.abs(meanB - grayAvg),
+  );
+  // Bounded gray-world white balance only for noticeable indoor yellow/blue casts (keeps colorful art intact)
+  const needsWhiteBalance = grayAvg > 35 && grayAvg < 220 && maxMeanDiff > 16 && maxMeanDiff < 48;
+
+  if (!isLowContrast && !isDark && !isOverexposed && !needsWhiteBalance) {
+    return imageData;
+  }
+
+  const gainR = needsWhiteBalance ? Math.max(0.86, Math.min(1.16, grayAvg / Math.max(1, meanR))) : 1;
+  const gainG = needsWhiteBalance ? Math.max(0.86, Math.min(1.16, grayAvg / Math.max(1, meanG))) : 1;
+  const gainB = needsWhiteBalance ? Math.max(0.86, Math.min(1.16, grayAvg / Math.max(1, meanB))) : 1;
+
+  const gamma = isDark ? 0.8 : isOverexposed ? 1.18 : 1;
+  const stretchMin = isLowContrast ? p05 : 0;
+  const stretchScale = isLowContrast ? 255 / Math.max(36, spread) : 1;
+  const blend = isLowContrast || isDark ? 0.65 : 0.45;
+
+  const out = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < total; i++) {
+    const o = i * 4;
+    const a = data[o + 3] ?? 255;
+    if (a < 90) {
+      out[o] = data[o];
+      out[o + 1] = data[o + 1];
+      out[o + 2] = data[o + 2];
+      out[o + 3] = a;
+      continue;
+    }
+    const enhanceChannel = (v: number, gain: number): number => {
+      const balanced = v * gain;
+      const stretched = (balanced - stretchMin) * stretchScale;
+      const clamped01 = Math.max(0, Math.min(1, stretched / 255));
+      const corrected = Math.pow(clamped01, gamma) * 255;
+      return Math.max(0, Math.min(255, Math.round(v * (1 - blend) + corrected * blend)));
+    };
+    out[o] = enhanceChannel(data[o], gainR);
+    out[o + 1] = enhanceChannel(data[o + 1], gainG);
+    out[o + 2] = enhanceChannel(data[o + 2], gainB);
+    out[o + 3] = a;
+  }
+
+  return { width, height, data: out };
+}
+
+/**
+ * Downscales oversized raw ImageData inputs (> maxDim) cleanly using nearest-strided sampling
+ * so direct Node/engine calls with 4000x4000 images stay fast and memory-safe.
+ */
+function downscaleImageDataIfHuge(imageData: ImageDataLike, maxDim = 640): ImageDataLike {
+  const { width, height, data } = imageData;
+  const longest = Math.max(width, height);
+  if (longest <= maxDim) return imageData;
+  const scale = maxDim / longest;
+  const nextW = Math.max(1, Math.round(width * scale));
+  const nextH = Math.max(1, Math.round(height * scale));
+  const out = new Uint8ClampedArray(nextW * nextH * 4);
+  for (let y = 0; y < nextH; y++) {
+    const sy = Math.min(height - 1, Math.floor((y / nextH) * height));
+    for (let x = 0; x < nextW; x++) {
+      const sx = Math.min(width - 1, Math.floor((x / nextW) * width));
+      const si = (sy * width + sx) * 4;
+      const di = (y * nextW + x) * 4;
+      out[di] = data[si];
+      out[di + 1] = data[si + 1];
+      out[di + 2] = data[si + 2];
+      out[di + 3] = data[si + 3];
+    }
+  }
+  return { width: nextW, height: nextH, data: out };
+}
+
 function despeckleSampledColors(
   colors: Array<string | undefined>,
   w: number,
@@ -795,7 +955,7 @@ function despeckleSampledColors(
   globalColorShares?: Map<string, number>,
 ): void {
   const snapshot = colors.slice();
-  const PROTECTED = new Set(['white', 'black', 'indigo', 'purple', 'yellow', 'red', 'pink', 'rose', 'coral']);
+  const PROTECTED = new Set(['white', 'black', 'indigo', 'purple', 'yellow', 'red', 'pink', 'coral']);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
@@ -837,21 +997,51 @@ function despeckleSampledColors(
  * using pixel-art grid auto-detection, exact symmetric sampling, and minority-feature preservation.
  */
 export function convertImageDataTo2DMosaicGrid(
-  imageData: ImageDataLike,
+  rawImageData: ImageDataLike,
   scale: ScalePreset,
   maxColors: number,
   targetMaxStuds?: number,
+  options?: MosaicConvertOptions,
 ): VoxelGrid {
-  const { width: imgW, height: imgH } = imageData;
-  if (imgW <= 0 || imgH <= 0) {
+  if (!isValidImageData(rawImageData)) {
     return { width: 1, height: 1, depth: 1, voxels: new Map() };
   }
+  const imageData = downscaleImageDataIfHuge(rawImageData);
+  const { width: imgW, height: imgH } = imageData;
+
+  const fgMask = options?.removeBackground ? buildForegroundMask(imageData) : null;
+  let minPx = 0;
+  let minPy = 0;
+  let maxPx = imgW - 1;
+  let maxPy = imgH - 1;
+  if (fgMask && options?.cropToSubject) {
+    minPx = imgW;
+    minPy = imgH;
+    maxPx = -1;
+    maxPy = -1;
+    for (let py = 0; py < imgH; py++) {
+      const row = py * imgW;
+      for (let px = 0; px < imgW; px++) {
+        if (fgMask[row + px]) {
+          if (px < minPx) minPx = px;
+          if (px > maxPx) maxPx = px;
+          if (py < minPy) minPy = py;
+          if (py > maxPy) maxPy = py;
+        }
+      }
+    }
+    if (maxPx < minPx || maxPy < minPy) {
+      return { width: 1, height: 1, depth: 1, voxels: new Map() };
+    }
+  }
+  const cropW = maxPx - minPx + 1;
+  const cropH = maxPy - minPy + 1;
 
   const maxSide =
     typeof targetMaxStuds === 'number' && Number.isFinite(targetMaxStuds)
       ? Math.max(8, Math.min(40, Math.round(targetMaxStuds)))
       : (MOSAIC_MAX_SIDE[scale] ?? 26);
-  const aspect = imgW / Math.max(1, imgH);
+  const aspect = cropW / Math.max(1, cropH);
 
   let targetWidth: number;
   let targetDepth: number;
@@ -863,7 +1053,7 @@ export function convertImageDataTo2DMosaicGrid(
     targetWidth = Math.max(6, Math.round(maxSide * aspect));
   }
 
-  const nativePixelArt = detectPixelArtGrid(imageData, null, 0, 0, imgW, imgH);
+  const nativePixelArt = detectPixelArtGrid(imageData, fgMask, minPx, minPy, cropW, cropH);
   let sampledColors: Array<string | undefined>;
 
   if (nativePixelArt) {
@@ -874,16 +1064,16 @@ export function convertImageDataTo2DMosaicGrid(
     const resampled = resampleDiscreteSpriteGrid(nativePixelArt, targetWidth, targetDepth);
     sampledColors = resampled.colors;
   } else {
-    const globalShares = computeGlobalColorShares(imageData, null, 0, 0, imgW, imgH);
+    const globalShares = computeGlobalColorShares(imageData, fgMask, minPx, minPy, cropW, cropH);
     sampledColors = new Array<string | undefined>(targetWidth * targetDepth);
 
     for (let z = 0; z < targetDepth; z++) {
-      const py0 = Math.round((z / targetDepth) * imgH);
-      const py1 = Math.min(imgH, Math.max(py0 + 1, Math.round(((z + 1) / targetDepth) * imgH)));
+      const py0 = minPy + Math.round((z / targetDepth) * cropH);
+      const py1 = Math.min(maxPy + 1, Math.max(py0 + 1, minPy + Math.round(((z + 1) / targetDepth) * cropH)));
 
       for (let x = 0; x < targetWidth; x++) {
-        const px0 = Math.round((x / targetWidth) * imgW);
-        const px1 = Math.min(imgW, Math.max(px0 + 1, Math.round(((x + 1) / targetWidth) * imgW)));
+        const px0 = minPx + Math.round((x / targetWidth) * cropW);
+        const px1 = Math.min(maxPx + 1, Math.max(px0 + 1, minPx + Math.round(((x + 1) / targetWidth) * cropW)));
 
         const { colorId, coverage } = sampleSharpCellColor(
           imageData,
@@ -891,7 +1081,7 @@ export function convertImageDataTo2DMosaicGrid(
           py0,
           px1,
           py1,
-          null,
+          fgMask,
           globalShares,
         );
         if (!colorId || coverage < 0.35) continue;
@@ -915,7 +1105,8 @@ export function convertImageDataTo2DMosaicGrid(
   }
 
   const normalized = normalizeVoxelGrid(voxels);
-  return quantizeGridColors(normalized, maxColors);
+  const finalized = options?.bridgeIslands ? ensureConnectivityAndGrounding(normalized) : normalized;
+  return quantizeGridColors(finalized, maxColors);
 }
 
 /**
@@ -941,7 +1132,7 @@ function buildForegroundMask(imageData: ImageDataLike): Uint8Array {
 
   // If the image already carries meaningful transparency, trust its alpha silhouette (prune stray dust flecks)
   if (transparentPixels / Math.max(1, total) >= 0.04) {
-    pruneTinyMaskComponents(mask, w, h, 0.025);
+    pruneTinyMaskComponents(mask, w, h, 0.02);
     return mask;
   }
 
@@ -979,18 +1170,11 @@ function buildForegroundMask(imageData: ImageDataLike): Uint8Array {
     }
   }
 
-  // Check for secondary neutral backdrop color (detects baked-in white + light-gray checkerboard PNGs!)
+  // Check for secondary backdrop color (detects both light AND dark/tinted baked-in checkerboards!)
   const bgRefs: Array<[number, number, number]> = [bestRef];
   let combinedClose = bestCloseCount;
-  const isNeutralLight = (rgb: [number, number, number]) => {
-    const spread = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]);
-    const avg = (rgb[0] + rgb[1] + rgb[2]) / 3;
-    return spread <= 20 && avg >= 150;
-  };
-  if (bestCloseCount / borderRgb.length < 0.7 && isNeutralLight(bestRef)) {
-    const remaining = borderRgb.filter(
-      (c) => colorDistanceSq(c, bestRef) > BG_THRESH_SQ && isNeutralLight(c),
-    );
+  if (bestCloseCount / borderRgb.length < 0.72) {
+    const remaining = borderRgb.filter((c) => colorDistanceSq(c, bestRef) > BG_THRESH_SQ);
     if (remaining.length >= borderRgb.length * 0.2) {
       let secondRef = remaining[0];
       let secondCount = -1;
@@ -1004,7 +1188,12 @@ function buildForegroundMask(imageData: ImageDataLike): Uint8Array {
           secondRef = remaining[i];
         }
       }
-      if ((bestCloseCount + secondCount) / borderRgb.length >= 0.68) {
+      const isBothNeutral =
+        Math.max(...bestRef) - Math.min(...bestRef) <= 24 &&
+        Math.max(...secondRef) - Math.min(...secondRef) <= 24;
+      const minCombined = isBothNeutral ? 0.68 : 0.76;
+      const refDist = colorDistanceSq(bestRef, secondRef);
+      if ((bestCloseCount + secondCount) / borderRgb.length >= minCombined && refDist <= 28000) {
         bgRefs.push(secondRef);
         combinedClose = bestCloseCount + secondCount;
       }
@@ -1083,12 +1272,12 @@ function buildForegroundMask(imageData: ImageDataLike): Uint8Array {
   }
 
   // Prune tiny isolated background noise islands left behind
-  pruneTinyMaskComponents(mask, w, h, 0.03);
+  pruneTinyMaskComponents(mask, w, h, 0.025);
 
-  // Safety guard: if flood-fill accidentally cleared almost everything, keep original opaque mask
+  // Safety guard: only revert to full mask if flood-fill cleared essentially everything (< 0.4% and < 8px)
   let remaining = 0;
   for (let i = 0; i < total; i++) remaining += mask[i];
-  if (remaining < total * 0.04) {
+  if (remaining < Math.max(8, total * 0.004)) {
     mask.fill(1);
   }
 
@@ -1200,7 +1389,6 @@ function computeBackColorGrid(
   const compSizes: number[] = [0];
   const compTopLeftRightTouches: number[] = [0];
   const compBottomGroundTouches: number[] = [0];
-  const compColor: string[] = [''];
   const queue = new Int32Array(total);
   let nextComp = 1;
   let totalFg = 0;
@@ -1250,7 +1438,6 @@ function computeBackColorGrid(
       compSizes[cid] = tail;
       compTopLeftRightTouches[cid] = tlrTouches;
       compBottomGroundTouches[cid] = groundTouches;
-      compColor[cid] = col;
     }
   }
 
@@ -1458,19 +1645,20 @@ function computeBackColorGrid(
  * - Topological outer-shell back-face synthesis (eyes/beaks/cheeks/bellies stay strictly on +Z front)
  */
 export function convertImageDataTo3DSculptureGrid(
-  imageData: ImageDataLike,
+  rawImageData: ImageDataLike,
   style: DesignStyle,
   scale: ScalePreset,
   maxColors: number,
   targetMaxStuds?: number,
   printProfile: PrintProfile = 'standard',
 ): VoxelGrid {
-  const { width: imgW, height: imgH } = imageData;
-  if (imgW <= 0 || imgH <= 0) {
+  if (!isValidImageData(rawImageData)) {
     return { width: 1, height: 1, depth: 1, voxels: new Map() };
   }
+  const rawScaled = downscaleImageDataIfHuge(rawImageData);
+  const { width: imgW, height: imgH } = rawScaled;
 
-  const fgMask = buildForegroundMask(imageData);
+  const fgMask = buildForegroundMask(rawScaled);
 
   // Tightly crop to foreground bounding box so the 3D sculpture uses the full stud budget
   let minPx = imgW;
@@ -1499,7 +1687,9 @@ export function convertImageDataTo3DSculptureGrid(
       ? Math.max(8, Math.min(32, Math.round(targetMaxStuds)))
       : (SCULPT_MAX_SIDE[scale] ?? 18);
 
-  const nativePixelArt = detectPixelArtGrid(imageData, fgMask, minPx, minPy, cropW, cropH);
+  const nativePixelArt = detectPixelArtGrid(rawScaled, fgMask, minPx, minPy, cropW, cropH);
+  // Enhance dark/hazy/color-cast real-world selfies using foreground-only stats (ignores backdrops & solid sprites)
+  const imageData = nativePixelArt ? rawScaled : autoEnhancePhotoImageData(rawScaled, fgMask);
   const aspect = nativePixelArt
     ? nativePixelArt.width / Math.max(1, nativePixelArt.height)
     : cropW / Math.max(1, cropH);
@@ -1602,7 +1792,7 @@ export function convertImageDataTo3DSculptureGrid(
         }
       }
     }
-    pruneTinyMaskComponents(silMask, gridW, gridH, 0.04);
+    pruneTinyMaskComponents(silMask, gridW, gridH, 0.03);
     for (let i = 0; i < silMask.length; i++) {
       if (!silMask[i]) frontColors[i] = undefined;
     }
@@ -1623,10 +1813,10 @@ export function convertImageDataTo3DSculptureGrid(
     if (dist[i] > maxDist) maxDist = dist[i];
   }
 
-  // Detect full-frame rectangular photos (no isolated subject silhouette -> bas-relief plaque
-  // instead of a giant filament-wasting solid pillow!)
+  // Detect full-frame rectangular photos (including panoramic wide banners!) -> bas-relief plaque
+  // instead of a giant filament-wasting solid pillow
   const silhouetteFillRatio = totalFgCells / Math.max(1, gridW * gridH);
-  const isFullFramePhoto = silhouetteFillRatio >= 0.91 && gridW >= 10 && gridH >= 10;
+  const isFullFramePhoto = silhouetteFillRatio >= 0.9 && Math.max(gridW, gridH) >= 10;
 
   // Bound max sculpture depth strictly by actual core silhouette width (2 * maxDist),
   // preventing characters holding wide props from bloating deeper than their body!
@@ -1666,10 +1856,11 @@ export function convertImageDataTo3DSculptureGrid(
       if (isThinProp) thinPropGrid[idx] = 1;
 
       if (isFullFramePhoto) {
-        // Luminance-guided sculpted bas-relief plaque for full-bleed photos (economical & crisp!)
+        // Multi-level Oklab luminance-guided bas-relief plaque (2..4 layers for richer depth & contrast)
         const cLab = getColorOklab(frontColors[idx] ?? 'light_gray');
-        const reliefBoost = cLab[0] >= 0.55 ? 1 : 0;
-        thickness = Math.max(2, Math.min(maxCoreDepth, (d >= 2 ? 3 : 2) + reliefBoost));
+        const reliefBoost = cLab[0] >= 0.72 ? 2 : cLab[0] >= 0.48 ? 1 : 0;
+        const borderBase = d >= 2 ? 3 : 2;
+        thickness = Math.max(2, Math.min(maxCoreDepth, borderBase + reliefBoost));
       } else if (isThinProp) {
         thickness = d >= 1.4 ? 2 : 1;
       } else if (style === 'voxel') {
@@ -1743,15 +1934,15 @@ export function convertImageDataTo3DSculptureGrid(
       let zMin: number;
       let zMax: number;
 
-      if (style === 'chibi' && !isFullFramePhoto) {
+      if (isThinProp) {
+        const propFrontZ = Math.max(centerZ, coreFrontZ - 1);
+        zMax = propFrontZ;
+        zMin = propFrontZ - (thickness - 1);
+      } else if (style === 'chibi' && !isFullFramePhoto) {
         const halfBack = Math.floor((thickness - 1) / 2);
         const halfFront = thickness - 1 - halfBack;
         zMin = centerZ - halfBack;
         zMax = centerZ + halfFront;
-      } else if (isThinProp) {
-        const propFrontZ = Math.max(centerZ, coreFrontZ - 1);
-        zMax = propFrontZ;
-        zMin = propFrontZ - (thickness - 1);
       } else {
         const frontRecess =
           !isFullFramePhoto && style === 'blockfig' && d <= 1.05 && thickness <= maxCoreDepth - 2
@@ -1784,7 +1975,7 @@ export function project3DGridTo2DMosaicGrid(grid3d: VoxelGrid, maxColors = 12): 
     return { width: 1, height: 1, depth: 1, voxels: new Map() };
   }
   if (grid3d.height <= 1) {
-    return quantizeGridColors(normalizeVoxelGrid(grid3d.voxels), maxColors);
+    return quantizeGridColors(ensureConnectivityAndGrounding(normalizeVoxelGrid(grid3d.voxels)), maxColors);
   }
 
   // For each (x, y), keep the front-most voxel (highest z)

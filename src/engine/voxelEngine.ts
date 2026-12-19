@@ -60,13 +60,19 @@ export function getBrickPhysicalDims(
   const tubeInnerRadius = tubeOuterRadius > tubeWall + 0.45 ? tubeOuterRadius - tubeWall : 0;
   const ribRadius = isEco ? Math.max(0.52, pitchMm * 0.13) : Math.max(0.62, pitchMm * 0.16);
 
-  // Vertical dovetail connector dimensions (FDM support-free & stud-clearance safe for both profiles)
-  const slotDepth = pitchMm * (isEco ? 0.125 : 0.14);
-  const slotBottomZ = Math.min(cavityH - 0.75, studHeight + (isEco ? 0.32 : 0.45));
+  // Vertical dovetail connector dimensions (FDM support-free <=45° & stud/wall-clearance safe for both profiles)
+  // Always keep a solid perimeter backing strip behind every slot so orthogonal corner slots never slit open.
+  const slotDepth = Math.max(0.45, Math.min(pitchMm * (isEco ? 0.125 : 0.14), wall - 0.16));
+  const slotBottomZ = Math.min(cavityH - 0.75, studHeight + (isEco ? 0.85 : 1.15));
   const neckHalf = pitchMm * 0.13;
   const headHalf = pitchMm * 0.21;
   const bossSpanHalf = Math.min(pitchMm * 0.3, headHalf + (isEco ? 0.55 : 0.75));
-  const bossTotalDepth = Math.max(wall + 0.5, slotDepth + (isEco ? 0.75 : 0.95));
+  // Cap boss extra depth by available vertical ramp height so the internal ramp overhang stays <= 45°.
+  const maxBossOverhang = Math.max(0.1, slotBottomZ - (studHeight + 0.08));
+  const bossTotalDepth = Math.min(
+    wall + maxBossOverhang,
+    Math.max(wall + 0.45, slotDepth + (isEco ? 0.75 : 0.95)),
+  );
 
   return {
     tol,
@@ -159,7 +165,7 @@ export function normalizeVoxelGrid(voxels: Map<string, string>): VoxelGrid {
 export function rasterizeRecipe(recipe: ModelRecipe, maxColors = 8): VoxelGrid {
   const raw = new Map<string, string>();
 
-  // Clamp coordinates to safe bounds (max 32 per axis)
+  // Clamp coordinates to safe bounds ([-4, 30] per axis, max span 35)
   const clampCoord = (n: number) => Math.max(-4, Math.min(30, Math.round(n)));
 
   if (Array.isArray(recipe.parts)) {
@@ -979,33 +985,50 @@ export function hollowVoxels(
 
   // Final economy guard: if hollowing a layer (or removing support under an upper cap layer)
   // caused any layer to require more bricks than the solid baseline, revert that layer (or y-1) to solid.
-  for (let y = 0; y < height; y++) {
-    if (byLayerSolid[y].size === 0) continue;
+  let guardY = 0;
+  while (guardY < height) {
+    if (byLayerSolid[guardY].size === 0) {
+      guardY++;
+      continue;
+    }
     // Skip re-merge when neither this layer nor the supporting layer below was modified
-    if (!layerModified[y] && (y === 0 || !layerModified[y - 1])) continue;
+    if (!layerModified[guardY] && (guardY === 0 || !layerModified[guardY - 1])) {
+      guardY++;
+      continue;
+    }
 
-    const solidCount = getSolidBrickCount(y);
-    const belowMask = y > 0 ? keptOccByLayer[y - 1] : null;
+    const solidCount = getSolidBrickCount(guardY);
+    const belowMask = guardY > 0 ? keptOccByLayer[guardY - 1] : null;
     const currentCount = mergeLayerFromFlat(
-      keptColorsByLayer[y],
-      keptCounts[y],
-      y,
+      keptColorsByLayer[guardY],
+      keptCounts[guardY],
+      guardY,
       width,
       depth,
       belowMask,
     ).length;
     if (currentCount > solidCount) {
-      restoreLayerToSolid(y);
-      if (y > 0 && layerModified[y - 1]) {
-        const recheckMask = keptOccByLayer[y - 1];
+      restoreLayerToSolid(guardY);
+      if (guardY > 0 && layerModified[guardY - 1]) {
+        const recheckMask = keptOccByLayer[guardY - 1];
         if (
-          mergeLayerFromFlat(keptColorsByLayer[y], keptCounts[y], y, width, depth, recheckMask)
-            .length > solidCount
+          mergeLayerFromFlat(
+            keptColorsByLayer[guardY],
+            keptCounts[guardY],
+            guardY,
+            width,
+            depth,
+            recheckMask,
+          ).length > solidCount
         ) {
-          restoreLayerToSolid(y - 1);
+          restoreLayerToSolid(guardY - 1);
+          // Re-verify the restored layer against its own support layer below
+          guardY = Math.max(0, guardY - 1);
+          continue;
         }
       }
     }
+    guardY++;
   }
 
   return {
@@ -1113,12 +1136,12 @@ function attachSideLockPair(anchor: Brick, target: Brick, match: SharedFaceMatch
 }
 
 /**
- * Interlocking Brick Merger + Hybrid Side-Lock Structural Pass:
+ * Interlocking Brick Merger + 2D Mosaic Side-Lock Structural Pass:
  * 1. Alternates preferred axis orientation per layer (X on even, Z on odd) while prioritizing
  *    support-anchored cantilevers whenever a layer overhangs layer y - 1.
- * 2. When sideLocksEnabled is true, detects unsupported bricks (and top layers of side-hung
- *    appendages such as wings) and attaches reciprocal vertical sliding dovetail joints
- *    (female 'slot' on anchored brick, male 'tab' on hanging brick) along hidden internal faces.
+ * 2. For single-layer 2D mosaics (when sideLocksEnabled is true), attaches reciprocal vertical
+ *    sliding dovetail joints (female 'slot' on anchored brick, male 'tab' on mated brick) so
+ *    color-separated plates snap together rigidly. 3D multi-layer models interlock vertically.
  * 3. Orders each layer structurally so anchored ('slot') bricks are always placed before
  *    their mated ('tab') bricks in step-by-step assembly.
  */
@@ -1145,8 +1168,7 @@ export function mergeVoxelsToBricks(
     layers.push(layerBricks);
   }
 
-  // Track which bricks are vertically connected to ground (y = 0) via vertical studs only
-  const verticallyGrounded = new Set<string>();
+  // Build per-layer cell lookup grids for O(1) 2D neighbor matching
   const layerCellMaps: Array<Array<Brick | undefined>> = [];
   const cellCount = grid.width * grid.depth;
 
@@ -1161,28 +1183,6 @@ export function mergeVoxelsToBricks(
       }
     }
     layerCellMaps.push(map);
-
-    for (const b of layers[y]) {
-      if (y === 0) {
-        verticallyGrounded.add(b.id);
-      } else {
-        const belowMap = layerCellMaps[y - 1];
-        let touchesGrounded = false;
-        outer: for (let dz = 0; dz < b.sizeZ; dz++) {
-          const row = (b.z + dz) * grid.width + b.x;
-          for (let dx = 0; dx < b.sizeX; dx++) {
-            const belowBrick = belowMap[row + dx];
-            if (belowBrick && verticallyGrounded.has(belowBrick.id)) {
-              touchesGrounded = true;
-              break outer;
-            }
-          }
-        }
-        if (touchesGrounded) {
-          verticallyGrounded.add(b.id);
-        }
-      }
-    }
   }
 
   let globalIndex = 1;
@@ -1268,6 +1268,7 @@ export function mergeVoxelsToBricks(
                 let maxParentDepth = depthMap.get(primary.parent.id) ?? 0;
 
                 // Reinforce with one perpendicular already-placed neighbor so the 2D sheet cannot flex/hinge
+                let anyAdded = added > 0;
                 const primaryIsX = primary.match.targetDir === 'x-' || primary.match.targetDir === 'x+';
                 for (let pi = 1; pi < placedParents.length; pi++) {
                   const sec = placedParents[pi];
@@ -1275,13 +1276,14 @@ export function mergeVoxelsToBricks(
                   if (secIsX !== primaryIsX) {
                     const secAdded = attachSideLockPair(sec.parent, cand.brick, sec.match);
                     if (secAdded > 0) {
+                      anyAdded = true;
                       maxParentDepth = Math.max(maxParentDepth, depthMap.get(sec.parent.id) ?? 0);
                       break;
                     }
                   }
                 }
 
-                if (added > 0) {
+                if (anyAdded) {
                   cand.brick.assemblyRole = 'side-locked';
                 }
                 depthMap.set(cand.brick.id, maxParentDepth + 1);
@@ -1415,7 +1417,7 @@ export function resampleVoxelGrid(grid: VoxelGrid, targetMaxStuds: number): Voxe
 
           if (total === 0 || filled / total < 0.34) continue;
 
-          // Prefer front-most (+Z) color bias on exterior cells so facial details stay crisp
+          // Mildly boost high-contrast black/white accents so eyes/pupils survive downsampling
           let bestCol = '';
           let bestScore = -1;
           for (const [col, cnt] of counts.entries()) {
@@ -1434,8 +1436,7 @@ export function resampleVoxelGrid(grid: VoxelGrid, targetMaxStuds: number): Voxe
     }
   }
 
-  const normalized = normalizeVoxelGrid(nextVoxels);
-  return ensureConnectivityAndGrounding(normalized);
+  return ensureConnectivityAndGrounding({ width: nextW, height: nextH, depth: nextD, voxels: nextVoxels });
 }
 
 /**
@@ -1507,30 +1508,51 @@ export function computeSideLocksPlasticVolumeDeltaMm3(
 ): number {
   if (!sideLocks || sideLocks.length === 0) return 0;
   const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
-  const { tol, heightMm, wall, slotDepth, slotBottomZ, neckHalf, headHalf, bossSpanHalf, bossTotalDepth } =
-    dims;
-  const slotH = Math.max(0.8, heightMm - slotBottomZ);
+  const {
+    tol,
+    heightMm,
+    wall,
+    cavityH,
+    studHeight,
+    slotDepth,
+    slotBottomZ,
+    neckHalf,
+    headHalf,
+    bossSpanHalf,
+    bossTotalDepth,
+  } = dims;
+  const slotBodyH = Math.max(0.4, cavityH - slotBottomZ);
 
-  // Male tab dimensions
+  // Male tab dimensions matching stlEngine.ts (45° lead-in bevel starting at outD=0.02 -> tabTopZ=heightMm-0.08)
   const tabNeckHalf = Math.max(0.55, neckHalf - tol * 0.75);
   const tabHeadHalf = Math.max(tabNeckHalf + 0.3, headHalf - tol * 0.75);
   const tabZ0 = slotBottomZ + tol;
-  const tabH = Math.max(0.7, heightMm - tabZ0);
-  const tabTrapezoidArea = (tabNeckHalf + tabHeadHalf) * slotDepth;
+  const tabBaseProtrusion = 0.02;
+  const tabRampTopZ = Math.min(heightMm - 0.6, tabZ0 + Math.max(0.25, slotDepth - tabBaseProtrusion));
+  const tabTopZ = heightMm - 0.08;
+  const tabFullH = Math.max(0, tabTopZ - tabRampTopZ);
+  const tabRampH = Math.max(0, tabRampTopZ - tabZ0);
+  const tabBotHalfAvg = tabNeckHalf + (tabHeadHalf - tabNeckHalf) * 0.175;
+  const tabBotArea = 2 * tabBotHalfAvg * tabBaseProtrusion;
+  const tabFullArea = (tabNeckHalf + tabHeadHalf) * slotDepth;
 
-  // Female slot backing boss dimensions (solid internal reinforcement minus carved dovetail groove)
+  // Female slot backing boss dimensions (internal reinforcement minus carved dovetail groove)
   const bossSpan = bossSpanHalf * 2;
   const bossExtraDepth = Math.max(0, bossTotalDepth - wall);
+  const rampZ0 = Math.max(studHeight + 0.08, slotBottomZ - bossExtraDepth);
+  const rampH = Math.max(0, slotBottomZ - rampZ0);
   const slotGrooveArea = (neckHalf + headHalf) * slotDepth;
 
   let delta = 0;
   for (const lock of sideLocks) {
     if (lock.kind === 'tab') {
-      delta += tabTrapezoidArea * tabH * 0.9;
+      const rampVol = (tabRampH / 3) * (tabBotArea + tabFullArea + Math.sqrt(tabBotArea * tabFullArea));
+      delta += rampVol + tabFullArea * tabFullH;
     } else {
-      const addedBoss = bossSpan * bossExtraDepth * slotH;
-      const carvedGroove = slotGrooveArea * slotH;
-      delta += addedBoss - carvedGroove;
+      const bossBoxVol = bossExtraDepth > 0.05 ? bossSpan * bossExtraDepth * slotBodyH : 0;
+      const bossRampVol = bossExtraDepth > 0.05 && rampH > 0.05 ? 0.5 * bossSpan * bossExtraDepth * rampH : 0;
+      const carvedGroove = slotGrooveArea * slotBodyH;
+      delta += bossBoxVol + bossRampVol - carvedGroove;
     }
   }
   return delta;
@@ -1608,8 +1630,9 @@ export function computeBrickPlaGrams(
   return cm3 * PLA_DENSITY_G_PER_CM3;
 }
 
-export function getBomTypeLabel(brick: Brick): string {
-  return brick.sideLocks.length > 0 ? `${brick.typeLabel} (Kilitli)` : brick.typeLabel;
+export function getBomTypeLabel(brick: Brick, lang: 'tr' | 'en' = 'tr'): string {
+  if (brick.sideLocks.length === 0) return brick.typeLabel;
+  return lang === 'en' ? `${brick.typeLabel} (Locked)` : `${brick.typeLabel} (Kilitli)`;
 }
 
 export function buildBom(
@@ -1617,6 +1640,7 @@ export function buildBom(
   pitchMm = 8.0,
   toleranceMm = 0.15,
   printProfile: PrintProfile = 'standard',
+  lang: 'tr' | 'en' = 'tr',
 ): BomEntry[] {
   const map = new Map<
     string,
@@ -1632,7 +1656,7 @@ export function buildBom(
   >();
 
   for (const b of bricks) {
-    const label = getBomTypeLabel(b);
+    const label = getBomTypeLabel(b, lang);
     const key = `${b.colorId}__${label}`;
     const brickVolMm3 = computeBrickPlasticVolumeMm3(
       b.sizeX,
@@ -1676,7 +1700,7 @@ export function buildBom(
       };
     })
     .sort((a, b) => {
-      if (a.colorName !== b.colorName) return a.colorName.localeCompare(b.colorName, 'tr');
+      if (a.colorName !== b.colorName) return a.colorName.localeCompare(b.colorName, lang);
       if (b.studsPerBrick !== a.studsPerBrick) return b.studsPerBrick - a.studsPerBrick;
       return a.typeLabel.localeCompare(b.typeLabel);
     });

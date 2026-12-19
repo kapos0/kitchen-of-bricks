@@ -847,11 +847,22 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointerup', onPointerUp);
 
+    let contextLost = false;
     const onContextLost = (e: Event) => {
       e.preventDefault();
+      contextLost = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = 0;
+      }
       setWebglLost(true);
     };
     const onContextRestored = () => {
+      contextLost = false;
       setWebglLost(false);
       requestRender();
     };
@@ -931,7 +942,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         staggerSec: 0.055,
         durationSec: 0.24,
       },
-      turntableActive: autoTurntable,
+      turntableActive: autoTurntable && mode === 'studio',
       camTransition,
       isSoftwareGl,
       prefersReducedMotion,
@@ -994,6 +1005,13 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
       shadowTex.dispose();
       envRT.dispose();
       renderer.dispose();
+      if (!contextLost) {
+        try {
+          renderer.forceContextLoss();
+        } catch {
+          // ignore if context was already reclaimed
+        }
+      }
       sceneCtxRef.current = null;
     };
   }, []);
@@ -1307,7 +1325,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
         subjectHeightUnit = bb.max.y - bb.min.y;
 
         const stlMat = new THREE.MeshStandardMaterial({
-          color: fits ? '#D9381E' : '#DC2626',
+          color: fits ? '#15803D' : '#DC2626',
           roughness: 0.38,
           metalness: 0.06,
         });
@@ -1587,13 +1605,16 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
             });
             const shaftGeo = new THREE.CylinderGeometry(pillarRadiusUnit, pillarRadiusUnit, 1, 8);
             const tipGeo = new THREE.CylinderGeometry(tipRadiusUnit, pillarRadiusUnit, 1, 8);
-            const footGeo = new THREE.CylinderGeometry(pillarRadiusUnit, pillarRadiusUnit * 1.6, 1, 10);
 
             const groundCount = validOverhangs.filter((oh) => oh.supportBottomY === 0).length;
+            const footGeo =
+              groundCount > 0
+                ? new THREE.CylinderGeometry(pillarRadiusUnit, pillarRadiusUnit * 1.6, 1, 10)
+                : null;
             const shaftInst = new THREE.InstancedMesh(shaftGeo, supportMat, validOverhangs.length);
             const tipInst = new THREE.InstancedMesh(tipGeo, supportMat, validOverhangs.length);
             const footInst =
-              groundCount > 0 ? new THREE.InstancedMesh(footGeo, supportMat, groundCount) : null;
+              footGeo && groundCount > 0 ? new THREE.InstancedMesh(footGeo, supportMat, groundCount) : null;
 
             let footCursor = 0;
             validOverhangs.forEach((oh, idx) => {
@@ -1673,8 +1694,8 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
       const autoKey = `printer__${printer.id}__${printer.widthMm}x${printer.depthMm}x${printer.heightMm}__${
         showExternalStl
-          ? externalStl?.fileName
-          : `${model.title}__${printerViewMode}__${exportMode}`
+          ? `${externalStl?.fileName ?? ''}__${externalStl?.triangleCount ?? 0}__${externalStl?.sizeXMm ?? 0}x${externalStl?.sizeYMm ?? 0}x${externalStl?.sizeZMm ?? 0}`
+          : `${model.stats.widthStuds}x${model.stats.heightLayers}x${model.stats.depthStuds}__${model.stats.brickCount}__${printerViewMode}__${exportMode}`
       }`;
       if (lastAutoFramedKeyRef.current !== autoKey) {
         lastAutoFramedKeyRef.current = autoKey;
@@ -1902,7 +1923,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     const size = _box3.getSize(_vec3A);
     ctx.lastModelRadius = Math.max(4, size.length() * 0.54);
 
-    const autoKey = `${mode}__${model.title}__${gridW}x${gridH}x${gridD}`;
+    const autoKey = `${mode}__${gridW}x${gridH}x${gridD}__${model.stats.brickCount}`;
     if (lastAutoFramedKeyRef.current !== autoKey) {
       lastAutoFramedKeyRef.current = autoKey;
       ctx.fitCameraPreset(gridH === 1 ? 'top' : 'iso', true);
@@ -1933,9 +1954,14 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
     ctx.requestRender();
   }, [explodedFactor]);
 
+  const lastConsumedAnimNonceRef = useRef<number>(buildAnimNonce);
   useEffect(() => {
     const ctx = sceneCtxRef.current;
-    if (!ctx || buildAnimNonce <= 0 || mode !== 'studio') return;
+    if (!ctx || buildAnimNonce <= lastConsumedAnimNonceRef.current || mode !== 'studio') {
+      lastConsumedAnimNonceRef.current = buildAnimNonce;
+      return;
+    }
+    lastConsumedAnimNonceRef.current = buildAnimNonce;
     if (ctx.isSoftwareGl || ctx.prefersReducedMotion) {
       ctx.buildReveal.active = false;
       ctx.requestRender();

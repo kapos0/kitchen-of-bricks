@@ -53,12 +53,12 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
 
   const activeBrick: Brick | null = layerBricks[safeBrickIdx - 1] ?? null;
 
-  // Reset indices cleanly if model changes
+  // Reset indices cleanly only when structural model geometry changes (not on TR/EN title translation)
   useEffect(() => {
     setActiveLayer(0);
     setActiveBrickIdx(1);
     setIsPlaying(false);
-  }, [model.title, model.stats.brickCount]);
+  }, [model.stats.widthStuds, model.stats.heightLayers, model.stats.depthStuds, model.stats.brickCount]);
 
   const stepNextBrick = useCallback(() => {
     if (safeBrickIdx < layerBricks.length) {

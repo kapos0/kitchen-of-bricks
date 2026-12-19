@@ -18,7 +18,7 @@ const I18nContext = createContext<I18nContextValue>({
   tx: (trText) => trText,
 });
 
-function readInitialClientLang(): Language {
+export function readInitialClientLang(): Language {
   if (typeof window === 'undefined') return 'tr';
   let stored: string | null = null;
   try {
@@ -60,6 +60,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lang === 'en'
         ? "Brick'kitchen — 3D Brick Design & Printable STL Studio"
         : "Brick'kitchen — 3B Brick Tasarım ve Baskı Atölyesi";
+    void (window as { brickKitchenDesktop?: { setLanguage?: (l: Language) => Promise<unknown> } })
+      .brickKitchenDesktop?.setLanguage?.(lang);
   }, [lang]);
 
   const value = useMemo<I18nContextValue>(

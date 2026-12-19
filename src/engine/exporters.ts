@@ -14,6 +14,15 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeHexColor(hex: string): string {
+  return /^#[0-9a-fA-F]{3,8}$/.test(hex) ? hex : '#B8BCBF';
+}
+
+function sanitizeCsvField(raw: string): string {
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 /**
  * Generates a UTF-8 with BOM CSV Bill of Materials (BOM) in Turkish or English.
  */
@@ -32,10 +41,11 @@ export function generateBomCsv(model: BuiltModel, lang: Language = 'tr'): string
       ];
   const rows = model.bom.map((entry) => {
     const colorName = getLocalizedColorName(entry.colorId, entry.colorName, lang);
+    const typeLabel = isEn ? entry.typeLabel.replace(/ \(Kilitli\)$/, ' (Locked)') : entry.typeLabel;
     return [
-      `"${colorName.replace(/"/g, '""')}"`,
-      entry.hex,
-      entry.typeLabel,
+      sanitizeCsvField(colorName),
+      sanitizeCsvField(entry.hex),
+      sanitizeCsvField(typeLabel),
       String(entry.count),
       String(entry.studsPerBrick),
       String(entry.count * entry.studsPerBrick),
@@ -68,7 +78,7 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
   const layersHtml = model.layers
     .map((layerBricks, layerIndex) => {
       if (layerBricks.length === 0) return '';
-      const layerBom = buildBom(layerBricks, model.pitchMm, model.toleranceMm, model.printProfile);
+      const layerBom = buildBom(layerBricks, model.pitchMm, model.toleranceMm, model.printProfile, lang);
 
       // Build coordinate ticks & grid background
       let gridLines = '';
@@ -127,7 +137,7 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
         const isSubAssembly = b.assemblyRole === 'sub-assembly';
         brickSvgs += `
           <g>
-            <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="3" fill="${col.hex}" stroke="${isSubAssembly ? '#D97706' : '#1E2022'}" stroke-opacity="${isSubAssembly ? '0.95' : '0.35'}" stroke-width="${isSubAssembly ? '1.6' : '1.2'}"${isSubAssembly ? ' stroke-dasharray="3 2"' : ''}/>
+            <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="3" fill="${sanitizeHexColor(col.hex)}" stroke="${isSubAssembly ? '#D97706' : '#1E2022'}" stroke-opacity="${isSubAssembly ? '0.95' : '0.35'}" stroke-width="${isSubAssembly ? '1.6' : '1.2'}"${isSubAssembly ? ' stroke-dasharray="3 2"' : ''}/>
             ${studs}
             ${lockPolys}
             <text x="${rx + rw / 2}" y="${ry + rh / 2 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${textColor}" font-family="sans-serif">${b.indexInLayer}</text>
@@ -140,7 +150,7 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
           const cName = getLocalizedColorName(item.colorId, item.colorName, lang);
           return `
           <div class="part-item">
-            <span class="swatch" style="background:${item.hex}"></span>
+            <span class="swatch" style="background:${sanitizeHexColor(item.hex)}"></span>
             <span class="part-name">${escapeHtml(cName)} · <strong>${escapeHtml(item.typeLabel)}</strong></span>
             <span class="part-qty">×${item.count}</span>
           </div>
@@ -192,10 +202,11 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
   const fullBomRows = model.bom
     .map((b) => {
       const cName = getLocalizedColorName(b.colorId, b.colorName, lang);
+      const safeLabel = isEn ? b.typeLabel.replace(/ \(Kilitli\)$/, ' (Locked)') : b.typeLabel;
       return `
       <tr>
-        <td><span class="swatch" style="background:${b.hex}"></span> ${escapeHtml(cName)}</td>
-        <td class="mono">${b.typeLabel}</td>
+        <td><span class="swatch" style="background:${sanitizeHexColor(b.hex)}"></span> ${escapeHtml(cName)}</td>
+        <td class="mono">${escapeHtml(safeLabel)}</td>
         <td class="mono">${b.count}</td>
         <td class="mono">${b.count * b.studsPerBrick}</td>
         <td class="mono">${b.estimatedGramsPla.toFixed(1)} g</td>
@@ -273,7 +284,7 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
       <div class="stat"><div class="stat-label">${isEn ? 'Total Bricks' : 'Toplam Tuğla'}</div><div class="stat-val">${model.stats.brickCount}</div></div>
       <div class="stat"><div class="stat-label">${isEn ? 'Layers' : 'Katman Sayısı'}</div><div class="stat-val">${model.stats.layerCount}</div></div>
       <div class="stat"><div class="stat-label">${isEn ? 'Filament Colors' : 'Filament Rengi'}</div><div class="stat-val">${model.stats.colorCount}</div></div>
-      <div class="stat"><div class="stat-label">${isEn ? 'Estimated PLA' : 'Tahmini PLA'}</div><div class="stat-val">~${model.stats.estimatedGramsPla} g</div></div>
+      <div class="stat"><div class="stat-label">${isEn ? 'Estimated PLA' : 'Tahmini PLA'}</div><div class="stat-val">~${model.stats.estimatedGramsPla.toFixed(1)} g</div></div>
     </div>
     ${
       model.stats.sideLockPairCount > 0
@@ -301,7 +312,7 @@ export function generatePrintableBookletHtml(model: BuiltModel, lang: Language =
           <td class="mono">—</td>
           <td class="mono">${model.stats.brickCount}</td>
           <td class="mono">${model.stats.voxelCount}</td>
-          <td class="mono">~${model.stats.estimatedGramsPla} g</td>
+          <td class="mono">~${model.stats.estimatedGramsPla.toFixed(1)} g</td>
         </tr>
       </tfoot>
     </table>

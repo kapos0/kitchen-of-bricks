@@ -24,6 +24,7 @@ type EditorTool = 'brush' | 'eraser' | 'fill' | 'eyedropper';
 
 interface EditorTabProps {
   model: BuiltModel;
+  editableGrid?: VoxelGrid;
   onGridCommit: (nextGrid: VoxelGrid, isStrokeContinuation?: boolean) => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -34,6 +35,7 @@ interface EditorTabProps {
 
 export const EditorTab: React.FC<EditorTabProps> = ({
   model,
+  editableGrid,
   onGridCommit,
   canUndo,
   canRedo,
@@ -53,6 +55,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   const [explodedPreview, setExplodedPreview] = useState(false);
   const [hoveredCell, setHoveredCell] = useState<{ x: number; z: number } | null>(null);
   const [poppingKeys, setPoppingKeys] = useState<Set<string>>(() => new Set());
+  const [guardNotice, setGuardNotice] = useState<string | null>(null);
   const isPaintingRef = useRef(false);
   const strokeCommittedRef = useRef(false);
   const popTimersRef = useRef<Map<string, number>>(new Map());
@@ -78,7 +81,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
       const key = e.key.toLowerCase();
@@ -98,7 +107,8 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [canUndo, canRedo, onUndo, onRedo]);
 
-  const grid = model.rawGrid;
+  // Edit the unbridged source grid when provided so preview-only auto-bridges are never permanently baked
+  const grid = editableGrid ?? model.rawGrid;
   const maxLayerIdx = Math.max(0, grid.height - 1);
   const safeLayer = Math.min(activeLayer, maxLayerIdx);
 
@@ -119,13 +129,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     return ids.map(getColorById);
   }, [model.bom]);
 
-  // Keep selected color synced when switching to a brand-new model
+  // Keep selected color valid if model changes (without clobbering manual full-palette picks on language toggle)
+  const modelStructKey = `${model.stats.widthStuds}x${model.stats.heightLayers}x${model.stats.depthStuds}`;
   useEffect(() => {
-    if (modelColors.length > 0 && !modelColors.some((c) => c.id === selectedColorId)) {
+    if (modelColors.length > 0 && !PLA_PALETTE.some((c) => c.id === selectedColorId)) {
       setSelectedColorId(modelColors[0].id);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model.title]);
+  }, [modelStructKey, modelColors, selectedColorId]);
 
   const selectLayer = (nextLayer: number) => {
     const clamped = Math.max(0, Math.min(maxLayerIdx, nextLayer));
@@ -232,10 +242,18 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     }
 
     if (changed && next.voxels.size > 0) {
+      setGuardNotice(null);
       triggerVoxelPop(popped);
       const isContinuation = isDragStep && strokeCommittedRef.current;
       strokeCommittedRef.current = true;
       onGridCommit(next, isContinuation);
+    } else if (changed && next.voxels.size === 0) {
+      setGuardNotice(
+        tx(
+          'Modelde en az 1 tuğla kalmalıdır; son blok silinemedi.',
+          'At least 1 brick must remain in the model; cannot erase the last voxel.',
+        ),
+      );
     }
   };
 
@@ -294,7 +312,15 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       }
     }
     if (removed > 0 && next.voxels.size > 0) {
+      setGuardNotice(null);
       onGridCommit(next, false);
+    } else if (removed > 0 && next.voxels.size === 0) {
+      setGuardNotice(
+        tx(
+          'Tek dolu katman temizlenemez; modelde en az 1 tuğla kalmalıdır.',
+          'Cannot clear the only occupied layer; at least 1 voxel must remain.',
+        ),
+      );
     }
   };
 
@@ -538,6 +564,12 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                             applyCellAction(x, z, true);
                           }
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            applyCellAction(x, z, false);
+                          }
+                        }}
                         style={{
                           backgroundColor: col
                             ? col.hex
@@ -563,6 +595,15 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               </div>
             </div>
           </div>
+
+          {guardNotice && (
+            <p
+              role="status"
+              className="text-xs text-[#6E4F1D] bg-[#FFFBEB] border border-[#F5E0A9] rounded-lg px-3 py-2"
+            >
+              {guardNotice}
+            </p>
+          )}
 
           {/* Palette Section */}
           <div className="space-y-3">
@@ -595,6 +636,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                         key={`m-${c.id}`}
                         type="button"
                         title={cLabel}
+                        aria-pressed={selectedColorId === c.id}
                         aria-label={tx(`Renk seç: ${cLabel}`, `Select color: ${cLabel}`)}
                         onClick={() => {
                           setSelectedColorId(c.id);
@@ -625,6 +667,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                       key={c.id}
                       type="button"
                       title={cLabel}
+                      aria-pressed={selectedColorId === c.id}
                       aria-label={tx(`Palet rengi: ${cLabel}`, `Palette color: ${cLabel}`)}
                       onClick={() => {
                         setSelectedColorId(c.id);

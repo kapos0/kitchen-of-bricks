@@ -283,7 +283,11 @@ export function getLocalizedModelMeta(
   rawMeta: { title: string; description: string },
   lang: Language,
 ): { title: string; description: string } {
-  if (lang === 'en' && activePresetId && PRESET_EN_META[activePresetId]) {
+  if (
+    lang === 'en' &&
+    activePresetId &&
+    Object.prototype.hasOwnProperty.call(PRESET_EN_META, activePresetId)
+  ) {
     const enPreset = PRESET_EN_META[activePresetId];
     return { title: enPreset.title, description: enPreset.description };
   }

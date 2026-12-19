@@ -543,9 +543,9 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
         { name: 'Kontrol tablası', x0: 2, x1: 8, y0: 6, y1: 7, z0: 7, z1: 9, colorId: 'anthracite', operation: 'add' },
         // Upper monitor cabinet
         { name: 'Üst yan duvarlar', x0: 2, x1: 8, y0: 7, y1: 13, z0: 2, z1: 6, colorId: 'blue', operation: 'add' },
-        // Screen recessed bezel + glowing cyan screen
+        // Screen recessed bezel + glowing cyan screen (leaves crisp 1-stud black bezel on left/right/top/bottom)
         { name: 'Ekran çerçevesi', x0: 3, x1: 7, y0: 8, y1: 12, z0: 6, z1: 6, colorId: 'black', operation: 'add' },
-        { name: 'Oyun ekranı', x0: 3, x1: 7, y0: 9, y1: 11, z0: 6, z1: 6, colorId: 'cyan', operation: 'add' },
+        { name: 'Oyun ekranı', x0: 4, x1: 6, y0: 9, y1: 11, z0: 6, z1: 6, colorId: 'cyan', operation: 'add' },
         // Top marquee header overhang
         { name: 'Üst tabela kabini', x0: 2, x1: 8, y0: 13, y1: 15, z0: 2, z1: 8, colorId: 'blue', operation: 'add' },
         { name: 'Işıklı tabela önü', x0: 3, x1: 7, y0: 13, y1: 14, z0: 8, z1: 8, colorId: 'yellow', operation: 'add' },

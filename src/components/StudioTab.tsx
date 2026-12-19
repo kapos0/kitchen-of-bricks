@@ -65,7 +65,6 @@ interface StudioTabProps {
   onPrintProfileChange: (profile: PrintProfile) => void;
   isGenerating: boolean;
   aiAvailable?: boolean | null;
-  onOpenDesktopAiModal?: () => void;
   errorMessage: string | null;
   infoMessage?: string | null;
   onClearError: () => void;
@@ -115,7 +114,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   onPrintProfileChange,
   isGenerating,
   aiAvailable = null,
-  onOpenDesktopAiModal,
   errorMessage,
   infoMessage = null,
   onClearError,
@@ -134,31 +132,37 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const { lang, tx } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
+  const uploadSeqRef = useRef<number>(0);
   const [cropOpen, setCropOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [isPresetsOpen, setIsPresetsOpen] = useState(false);
-  const [presetCategory, setPresetCategory] = useState<string>('Tümü');
+  const [presetCategory, setPresetCategory] = useState<string>('__all__');
   const [visibleMaxLayer, setVisibleMaxLayer] = useState<number>(model.stats.layerCount - 1);
   const [explodedView, setExplodedView] = useState(false);
   const [autoTurntable, setAutoTurntable] = useState(false);
-  const [localAnimNonce, setLocalAnimNonce] = useState(0);
   const [cameraTrigger, setCameraTrigger] = useState<{
     preset: CameraPresetKey;
     nonce: number;
   } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      uploadSeqRef.current += 1;
+    };
+  }, []);
+
   const presetCategories = [
-    'Tümü',
+    '__all__',
     ...Array.from(new Set(PRESET_TEMPLATES.map((p) => p.category))),
   ];
   const filteredPresets =
-    presetCategory === 'Tümü'
+    presetCategory === '__all__'
       ? PRESET_TEMPLATES
       : PRESET_TEMPLATES.filter((p) => p.category === presetCategory);
   const activePreset = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
   const activePresetDisplayName = activePreset
-    ? lang === 'en'
-      ? PRESET_EN_META[activePreset.id]?.name ?? activePreset.name
+    ? lang === 'en' && Object.prototype.hasOwnProperty.call(PRESET_EN_META, activePreset.id)
+      ? PRESET_EN_META[activePreset.id].name
       : activePreset.name
     : null;
 
@@ -177,7 +181,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
     return () => window.clearInterval(timer);
   }, [isGenerating]);
 
-  const effectiveBuildAnimNonce = buildAnimNonce + localAnimNonce;
+  const effectiveBuildAnimNonce = buildAnimNonce;
   const generatingStageLabel =
     elapsedSec < 3
       ? tx('3B geometri planlanıyor', 'Planning 3D geometry')
@@ -189,15 +193,16 @@ export const StudioTab: React.FC<StudioTabProps> = ({
   const maxLayerIdx = Math.max(0, model.stats.layerCount - 1);
   const effectiveVisibleLayer = Math.min(visibleMaxLayer, maxLayerIdx);
 
-  // Sync cutaway slider to top cleanly via effect whenever a different model or height loads
+  // Sync cutaway slider to top cleanly whenever structural height or dimensions change (not on TR/EN title change)
   useEffect(() => {
     setVisibleMaxLayer(maxLayerIdx);
-  }, [model.title, maxLayerIdx]);
+  }, [model.stats.widthStuds, model.stats.depthStuds, maxLayerIdx]);
 
   const handleFileChange = (file: File | null | undefined) => {
     if (!file) return;
     setUploadError(null);
-    if (!file.type.startsWith('image/')) {
+    const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    if (!ALLOWED_TYPES.has(file.type.toLowerCase())) {
       setUploadError(
         tx(
           'Lütfen yalnızca PNG, JPG veya WEBP formatında bir görsel dosyası seçin.',
@@ -216,17 +221,20 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       );
       return;
     }
+    const reqSeq = ++uploadSeqRef.current;
     const reader = new FileReader();
     reader.onload = () => {
+      if (uploadSeqRef.current !== reqSeq) return;
       if (typeof reader.result !== 'string') return;
       const rawDataUrl = reader.result;
       const img = new Image();
       img.onload = () => {
+        if (uploadSeqRef.current !== reqSeq) return;
         try {
-          const maxDim = 768;
+          const maxDim = 1024;
           const natW = img.naturalWidth || img.width || 1;
           const natH = img.naturalHeight || img.height || 1;
-          const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 800_000;
+          const needsResize = natW > maxDim || natH > maxDim || rawDataUrl.length > 1_200_000;
           if (!needsResize) {
             onUploadedImageChange(rawDataUrl, file.name);
             onClearError();
@@ -238,6 +246,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           canvas.height = Math.max(16, Math.round(natH * ratio));
           const ctx = canvas.getContext('2d');
           if (!ctx) {
+            if (rawDataUrl.length > 8 * 1024 * 1024) {
+              setUploadError(
+                tx(
+                  'Görsel küçültülemedi ve boyutu çok büyük. Lütfen daha küçük bir PNG, JPG veya WEBP seçin.',
+                  'Could not resize image and it is too large. Please pick a smaller PNG, JPG, or WEBP file.',
+                ),
+              );
+              return;
+            }
             onUploadedImageChange(rawDataUrl, file.name);
             onClearError();
             return;
@@ -260,11 +277,21 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           onUploadedImageChange(optimized, file.name);
           onClearError();
         } catch {
+          if (rawDataUrl.length > 8 * 1024 * 1024) {
+            setUploadError(
+              tx(
+                'Görsel işlenemedi ve boyutu çok büyük. Lütfen daha küçük bir dosya deneyin.',
+                'Failed to process image and it is too large. Please try a smaller file.',
+              ),
+            );
+            return;
+          }
           onUploadedImageChange(rawDataUrl, file.name);
           onClearError();
         }
       };
       img.onerror = () => {
+        if (uploadSeqRef.current !== reqSeq) return;
         setUploadError(
           tx(
             'Görsel okunamadı. Lütfen geçerli bir PNG, JPG veya WEBP dosyası deneyin.',
@@ -275,6 +302,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       img.src = rawDataUrl;
     };
     reader.onerror = () => {
+      if (uploadSeqRef.current !== reqSeq) return;
       setUploadError(tx('Dosya okunurken bir hata oluştu.', 'Failed to read file.'));
     };
     reader.readAsDataURL(file);
@@ -839,20 +867,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   <RefreshCw className="w-3.5 h-3.5" />
                   {tx('Yeni Varyasyon Üret', 'Generate Variation')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenDesktopAiModal?.()}
-                  data-testid="studio-desktop-ai-info-btn"
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-[#D8D8D2] bg-[#FAFAF8] hover:border-[#1E2022] hover:bg-white text-[#5C6166] hover:text-[#1E2022] text-[11px] font-medium transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />
-                  <span>
-                    {tx(
-                      'AI Modu Nasıl Açılır?',
-                      'How to Enable AI Mode?',
-                    )}
-                  </span>
-                </button>
               </div>
             ) : (
               <>
@@ -978,7 +992,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                             : 'bg-[#F4F4F0] text-[#5C6166] hover:text-[#1E2022] hover:bg-[#E8E8E2]'
                         }`}
                       >
-                        {getLocalizedCategory(cat, lang)}
+                        {cat === '__all__' ? tx('Tümü', 'All') : getLocalizedCategory(cat, lang)}
                       </button>
                     );
                   })}
@@ -988,7 +1002,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                 <div className="max-h-[300px] overflow-y-auto pr-1 space-y-1.5">
                   {filteredPresets.map((preset) => {
                     const active = activePresetId === preset.id;
-                    const enMeta = lang === 'en' ? PRESET_EN_META[preset.id] : null;
+                    const enMeta =
+                      lang === 'en' && Object.prototype.hasOwnProperty.call(PRESET_EN_META, preset.id)
+                        ? PRESET_EN_META[preset.id]
+                        : null;
                     return (
                       <button
                         key={preset.id}
@@ -1269,7 +1286,6 @@ export const StudioTab: React.FC<StudioTabProps> = ({
                   type="button"
                   onClick={() => {
                     setVisibleMaxLayer(maxLayerIdx);
-                    setLocalAnimNonce((n) => n + 1);
                     onReplayBuildAnim?.();
                   }}
                   title={tx(

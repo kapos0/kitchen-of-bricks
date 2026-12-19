@@ -91,13 +91,6 @@ const PALETTE_OKLAB = new Map<string, [number, number, number]>(
   PLA_PALETTE.map((c) => [c.id, rgbToOklab(c.rgb[0], c.rgb[1], c.rgb[2])]),
 );
 
-const PALETTE_CHROMA = new Map<string, number>(
-  PLA_PALETTE.map((c) => {
-    const lab = PALETTE_OKLAB.get(c.id)!;
-    return [c.id, Math.hypot(lab[1], lab[2])];
-  }),
-);
-
 /**
  * Hue-preserving perceptual distance in Oklab space.
  * Emphasizes chromaticity (hue + saturation) over lightness for colored pixels so
@@ -170,9 +163,12 @@ export function findNearestColor(
   b: number,
   allowedIds?: Set<string> | string[],
 ): ColorDef {
-  const cr = Math.max(0, Math.min(255, Math.round(r)));
-  const cg = Math.max(0, Math.min(255, Math.round(g)));
-  const cb = Math.max(0, Math.min(255, Math.round(b)));
+  const safeR = Number.isFinite(r) ? r : 0;
+  const safeG = Number.isFinite(g) ? g : 0;
+  const safeB = Number.isFinite(b) ? b : 0;
+  const cr = Math.max(0, Math.min(255, Math.round(safeR)));
+  const cg = Math.max(0, Math.min(255, Math.round(safeG)));
+  const cb = Math.max(0, Math.min(255, Math.round(safeB)));
 
   if (!allowedIds) {
     const lutKey = ((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3);
@@ -191,13 +187,19 @@ export function findNearestColor(
         bestIdx = i;
       }
     }
-    FULL_PALETTE_LUT[lutKey] = bestIdx;
+    // Only cache strictly valid, finite lookups so FULL_PALETTE_LUT can never be poisoned
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      FULL_PALETTE_LUT[lutKey] = bestIdx;
+    }
     return PLA_PALETTE[bestIdx];
   }
 
   const allowedSet = allowedIds instanceof Set ? allowedIds : new Set(allowedIds);
+  if (allowedSet.size === 0) {
+    return findNearestColor(cr, cg, cb);
+  }
   const targetLab = rgbToOklab(cr, cg, cb);
-  let best = PLA_PALETTE[0];
+  let best: ColorDef | null = null;
   let bestDist = Infinity;
 
   for (const col of PLA_PALETTE) {
@@ -208,7 +210,7 @@ export function findNearestColor(
       best = col;
     }
   }
-  return best;
+  return best ?? findNearestColor(cr, cg, cb);
 }
 
 /**

@@ -176,10 +176,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
     if (exportMode !== 'mosaic2d') return null;
     if (model.stats.layerCount <= 1) return model;
     const flatGrid = project3DGridTo2DMosaicGrid(model.rawGrid, 16);
-    const title2d =
-      model.title.includes('(2B') || model.title.includes('(2D')
-        ? model.title
-        : `${model.title} (${tx('2B Mozaik', '2D Mosaic')})`;
+    const baseTitle = model.title.replace(/\s*\((?:2B Mozaik|2D Mosaic)\)\s*$/i, '').trim() || model.title;
+    const title2d = `${baseTitle} (${tx('2B Mozaik', '2D Mosaic')})`;
     return buildModelFromGrid(
       flatGrid,
       {
@@ -584,11 +582,12 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       setExternalStl(parsed);
       setSourceMode('external');
       previewCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
       setStlError(
         tx(
-          'STL dosyası okunamadı. Dosyanın geçerli bir binary veya ASCII STL olduğundan emin olun.',
-          'Could not read the STL file. Ensure it is a valid binary or ASCII STL mesh.',
+          `STL dosyası okunamadı${detail}. Dosyanın geçerli bir binary veya ASCII STL olduğundan emin olun.`,
+          `Could not read the STL file${detail}. Ensure it is a valid binary or ASCII STL mesh.`,
         ),
       );
     }
@@ -1428,6 +1427,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
                       </span>
                       {!plateFits && (
                         <span
+                          role="img"
                           aria-label={tx('Tabla taşıyor', 'Exceeds build plate')}
                           className="w-1.5 h-1.5 rounded-full bg-[#D9381E] shrink-0"
                         />

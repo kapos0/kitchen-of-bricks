@@ -1,24 +1,40 @@
 [build]
   command = "npm run build"
   publish = "dist"
+  functions = "netlify/functions"
 
 [build.environment]
   NODE_VERSION = "22"
   ELECTRON_SKIP_BINARY_DOWNLOAD = "1"
-  SECRETS_SCAN_OMIT_PATHS = ".env.example,README.md,README.tr.md,server.ts,electron/**"
+  SECRETS_SCAN_OMIT_PATHS = ".env.example,README.md,README.tr.md,server.ts,src/server/**,netlify/functions/**,electron/**"
+  # Set to "true" in Netlify UI to guarantee users always supply their own API key (zero host billing)
+  # REQUIRE_USER_API_KEY = "true"
 
-# Serve static /api/health cleanly as JSON so offline-first static deploys have zero 404 console noise
+# Route /api/* endpoints to Netlify Functions (supports both BYOK X-Gemini-Api-Key and optional host key)
+[[redirects]]
+  from = "/api/health"
+  to = "/.netlify/functions/health"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/generate-brick-model"
+  to = "/.netlify/functions/generate-brick-model"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/verify-ai-key"
+  to = "/.netlify/functions/verify-ai-key"
+  status = 200
+  force = true
+
+# Security headers for static assets & JSON fallback
 [[headers]]
   for = "/api/health"
   [headers.values]
     Content-Type = "application/json; charset=utf-8"
     Cache-Control = "no-store"
-
-# Ensure other /api/* endpoints return 404 instead of index.html on static Netlify deploys
-[[redirects]]
-  from = "/api/generate-brick-model"
-  to = "/404"
-  status = 404
 
 # SPA fallback for client routes
 [[redirects]]

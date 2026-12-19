@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useRef } from 'react';
 import { Coffee, ExternalLink, Heart, Scale, Star, X } from 'lucide-react';
 import { CREATOR_INFO } from '../config/creator';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { useI18n } from '../i18n/i18n';
 
 interface SupportModalProps {
@@ -10,15 +11,8 @@ interface SupportModalProps {
 
 export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => {
   const { tx } = useI18n();
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
@@ -32,7 +26,9 @@ export const SupportModal: React.FC<SupportModalProps> = ({ open, onClose }) => 
       data-testid="support-modal"
     >
       <div
-        className="w-full max-w-md rounded-xl bg-white border border-[#E4E4DF] shadow-xl overflow-hidden bk-step-enter"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-xl bg-white border border-[#E4E4DF] shadow-xl overflow-hidden bk-step-enter outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

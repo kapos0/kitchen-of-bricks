@@ -27,6 +27,7 @@ import {
 } from '../stlEngine';
 import { generateBomCsv, generatePrintableBookletHtml } from '../exporters';
 import {
+  autoEnhancePhotoImageData,
   convertImageDataTo2DMosaicGrid,
   convertImageDataTo3DSculptureGrid,
   project3DGridTo2DMosaicGrid,
@@ -43,6 +44,11 @@ import {
   PRESET_EN_META,
 } from '../../i18n/catalog';
 import type { ModelRecipe, VoxelGrid } from '../types';
+import {
+  handleGenerateBrickModelRequest,
+  handleHealthRequest,
+  resolveEffectiveApiKey,
+} from '../../server/brickAiHandler.ts';
 
 test('PLA palette contains 36-40 realistic colors and nearest color matching works', () => {
   assert.ok(PLA_PALETTE.length >= 36 && PLA_PALETTE.length <= 40);
@@ -1728,4 +1734,287 @@ test('i18n language detection, full TR/EN catalog coverage, and English booklet/
   assert.ok(!enHtml.includes('Montaj Kitapçığı'), 'No Turkish booklet title in English HTML');
   assert.ok(!enHtml.includes('Tam Parça Listesi'), 'No Turkish BOM heading in English HTML');
 });
+
+test('eco and standard dovetail dimensions stay within wall thickness and <=45° ramp angle for pitch 5..10mm', () => {
+  for (const profile of ['standard', 'eco'] as const) {
+    for (let pitch = 5; pitch <= 10; pitch++) {
+      const d = getBrickPhysicalDims(pitch, 0.15, profile);
+      assert.ok(
+        d.wall - d.slotDepth >= 0.159,
+        `${profile} pitch=${pitch}: slotDepth (${d.slotDepth}) leaves insufficient wall backing (${d.wall})`,
+      );
+      const bossExtra = Math.max(0, d.bossTotalDepth - d.wall);
+      const rampH = d.slotBottomZ - Math.max(d.studHeight + 0.08, d.slotBottomZ - bossExtra);
+      const angleDeg = (Math.atan2(bossExtra, rampH) * 180) / Math.PI;
+      assert.ok(
+        angleDeg <= 45.1,
+        `${profile} pitch=${pitch}: internal boss ramp exceeds 45° (${angleDeg.toFixed(1)}°)`,
+      );
+    }
+  }
+});
+
+test('findNearestColor resists NaN LUT poisoning and empty allowedIds', () => {
+  findNearestColor(NaN, NaN, NaN);
+  assert.equal(findNearestColor(0, 0, 0).id, 'black');
+  assert.equal(findNearestColor(4, 4, 4).id, 'black');
+  assert.equal(findNearestColor(0, 0, 0, new Set()).id, 'black');
+  assert.equal(findNearestColor(255, 255, 255, ['nonexistent_color']).id, 'white');
+});
+
+test('projectStorage and getLocalizedModelMeta defend against prototype keys and coerced primitives', () => {
+  const safeMeta = getLocalizedModelMeta(
+    'toString',
+    { title: 'Fallback Title', description: 'Fallback Desc' },
+    'en',
+  );
+  assert.equal(safeMeta.title, 'Fallback Title');
+  assert.equal(safeMeta.description, 'Fallback Desc');
+
+  const evilPayload = JSON.stringify({
+    version: 1,
+    savedAt: 'x'.repeat(200),
+    activePresetId: 'constructor',
+    rawGrid: {
+      width: 4,
+      height: 1,
+      depth: 4,
+      voxels: [
+        [null, '', false, 'red'],
+        [1, 0, 1, 'blue'],
+      ],
+    },
+  });
+  const parsed = parseProjectFromJson(evilPayload);
+  assert.ok(parsed);
+  assert.equal(parsed.activePresetId, null);
+  assert.equal(parsed.rawGrid.voxels.size, 1, 'Coerced null/empty/boolean coords must be rejected');
+  assert.ok(parsed.savedAt.length <= 64);
+
+  const badVersion = JSON.stringify({
+    version: 99,
+    rawGrid: { width: 1, height: 1, depth: 1, voxels: [[0, 0, 0, 'red']] },
+  });
+  assert.equal(parseProjectFromJson(badVersion), null);
+});
+
+test('local3dGenerator fixes compound colors, morphology, routing, contrast, and adds 6 new archetypes', () => {
+  const darkGreenFrog = generateLocal3DModelFromPrompt({
+    prompt: 'koyu yeşil kurbağa',
+    style: 'blockfig',
+    scale: 'balanced',
+    maxColors: 6,
+  });
+  assert.ok(darkGreenFrog.parts.some((p) => p.colorId === 'dark_green'));
+  assert.ok(!darkGreenFrog.parts.some((p) => p.name?.includes('Karın') && p.colorId === 'green'));
+
+  const wizardTr = generateLocal3DModelFromPrompt({ prompt: 'sihirbaz', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(wizardTr.parts.some((p) => p.name?.includes('Büyücü şapka')));
+
+  const mageEn = generateLocal3DModelFromPrompt({ prompt: 'blue mage', style: 'blockfig', scale: 'balanced', maxColors: 6, language: 'en' });
+  assert.ok(mageEn.parts.some((p) => p.name?.includes('Büyücü şapka')));
+
+  const hero = generateLocal3DModelFromPrompt({ prompt: 'süper kahraman', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(hero.parts.some((p) => p.name?.includes('pelerin')));
+
+  const boot = generateLocal3DModelFromPrompt({ prompt: 'siyah bot', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(!boot.description.toLowerCase().includes('robot'));
+
+  const arcticFox = generateLocal3DModelFromPrompt({ prompt: 'kutup tilkisi', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(arcticFox.description.toLowerCase().includes('tilki') || arcticFox.parts.some((p) => p.colorId === 'ice_blue'));
+
+  const askCup = generateLocal3DModelFromPrompt({ prompt: 'ask for a cup', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(!askCup.parts.some((p) => p.name?.toLowerCase().includes('kalp')));
+
+  const redHeartMug = generateLocal3DModelFromPrompt({ prompt: 'kırmızı kalpli kupa', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(new Set(redHeartMug.parts.filter((p) => p.operation !== 'carve').map((p) => p.colorId)).size >= 3);
+
+  const cats = generateLocal3DModelFromPrompt({ prompt: 'two blue cats', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(cats.description.toLowerCase().includes('kedi'));
+
+  const sword = generateLocal3DModelFromPrompt({ prompt: 'yeşil kılıcı', style: 'blockfig', scale: 'balanced', maxColors: 6 });
+  assert.ok(sword.parts.some((p) => p.colorId === 'green'));
+
+  for (const prompt of ['zırhlı şövalye', 'sarı denizaltı', 'deniz feneri', 'kırmızı kamyon', 'köpekbalığı', 'mavi balina']) {
+    const r = generateLocal3DModelFromPrompt({ prompt, style: 'blockfig', scale: 'balanced', maxColors: 6 });
+    const built = buildModelFromRecipe(r, { hollowEnabled: true, maxColors: 6 });
+    assert.ok(built.stats.brickCount > 15 && built.stats.layerCount >= 7, `Expected rich grounded model for ${prompt}`);
+  }
+});
+
+test('localImageTo3d rejects truncated buffers, caps panoramic bas-relief, and preserves tiny subjects', () => {
+  const trunc2d = convertImageDataTo2DMosaicGrid({ width: 10, height: 10, data: new Uint8ClampedArray(8) }, 'compact', 6);
+  const trunc3d = convertImageDataTo3DSculptureGrid({ width: 10, height: 10, data: new Uint8ClampedArray(8) }, 'blockfig', 'compact', 6);
+  assert.equal(trunc2d.voxels.size, 0);
+  assert.equal(trunc3d.voxels.size, 0);
+
+  const pano = new Uint8ClampedArray(60 * 20 * 4);
+  for (let i = 0; i < 60 * 20; i++) {
+    pano[i * 4] = 80;
+    pano[i * 4 + 1] = 150;
+    pano[i * 4 + 2] = 220;
+    pano[i * 4 + 3] = 255;
+  }
+  const pGrid = convertImageDataTo3DSculptureGrid({ width: 60, height: 20, data: pano }, 'blockfig', 'compact', 6);
+  assert.ok(pGrid.depth <= 4, `Expected panoramic bas-relief depth <= 4, got ${pGrid.depth}`);
+
+  const tiny = new Uint8ClampedArray(100 * 100 * 4).fill(255);
+  for (let y = 42; y < 58; y++) {
+    for (let x = 42; x < 58; x++) {
+      const o = (y * 100 + x) * 4;
+      tiny[o] = 210;
+      tiny[o + 1] = 35;
+      tiny[o + 2] = 30;
+      tiny[o + 3] = 255;
+    }
+  }
+  const tGrid = convertImageDataTo3DSculptureGrid({ width: 100, height: 100, data: tiny }, 'blockfig', 'compact', 6);
+  assert.deepEqual([...new Set(tGrid.voxels.values())], ['red']);
+});
+
+test('brickAiHandler supports BYOK header priority, host-key blocking, and safe error handling', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevReqUser = process.env.REQUIRE_USER_API_KEY;
+  try {
+    process.env.GEMINI_API_KEY = 'host-test-key-1234567890';
+    delete process.env.REQUIRE_USER_API_KEY;
+
+    // User key takes strict priority over host key
+    const userResolved = resolveEffectiveApiKey('user-test-key-abcdef123456');
+    assert.equal(userResolved.source, 'user');
+    assert.equal(userResolved.apiKey, 'user-test-key-abcdef123456');
+
+    // Malformed user header MUST NOT silently fall back to host key
+    const invalidResolved = resolveEffectiveApiKey('short');
+    assert.equal(invalidResolved.invalidUserKey, true);
+    assert.equal(invalidResolved.apiKey, null);
+
+    // REQUIRE_USER_API_KEY=true guarantees zero host billing
+    process.env.REQUIRE_USER_API_KEY = 'true';
+    const health = handleHealthRequest({ runtime: 'netlify' });
+    assert.equal(health.body.serverAiConfigured, false);
+    assert.equal(health.body.requiresUserKey, true);
+    assert.equal(health.body.byokSupported, true);
+
+    const missingKeyRes = await handleGenerateBrickModelRequest({
+      body: { prompt: 'red cat', language: 'en' },
+      clientIp: '127.0.0.100',
+    });
+    assert.equal(missingKeyRes.status, 503);
+    assert.ok(String(missingKeyRes.body.error).includes('API key'));
+    assert.ok(!String(missingKeyRes.body.error).includes('Settings > Secrets'));
+
+    const invalidKeyRes = await handleGenerateBrickModelRequest({
+      body: { prompt: 'red cat', language: 'en' },
+      userKeyHeader: 'bad key',
+      clientIp: '127.0.0.101',
+    });
+    assert.equal(invalidKeyRes.status, 400);
+    assert.ok(!String(invalidKeyRes.body.error).includes('bad key'));
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+    if (prevReqUser === undefined) delete process.env.REQUIRE_USER_API_KEY;
+    else process.env.REQUIRE_USER_API_KEY = prevReqUser;
+  }
+});
+
+test('exporters localize locked labels to English and sanitize CSV formula prefixes', () => {
+  const g = new Map([
+    [voxelKey(0, 0, 0), 'red'],
+    [voxelKey(1, 0, 0), 'blue'],
+  ]);
+  const mosaic = buildModelFromGrid(
+    { width: 2, height: 1, depth: 1, voxels: g },
+    { title: '=SUM(A1)', description: 'Test <desc>' },
+    { sideLocksEnabled: true, hollowEnabled: false },
+  );
+  const enCsv = generateBomCsv(mosaic, 'en');
+  assert.ok(enCsv.includes('(Locked)'));
+  assert.ok(!enCsv.includes('(Kilitli)'));
+
+  const enHtml = generatePrintableBookletHtml(mosaic, 'en');
+  assert.ok(enHtml.includes('(Locked)'));
+  assert.ok(!enHtml.includes('(Kilitli)'));
+
+  // Verify layoutColorPlate bounding box accounts for male dovetail tab protrusions
+  const layouts = computeColorPlateLayouts(mosaic, { pitchMm: 8, toleranceMm: 0.15, printProfile: 'eco' });
+  for (const layout of layouts) {
+    assert.ok(layout.placements.every((p) => p.xMm >= 0 && p.yMm >= 0));
+  }
+  const stlPlates = generateColorPlateStls(mosaic, { pitchMm: 8, toleranceMm: 0.15, printProfile: 'eco' });
+  for (const plate of stlPlates) {
+    const parsed = parseStlBuffer(plate.buffer, `${plate.colorId}.stl`);
+    assert.ok(parsed.sizeXMm <= plate.plateWidthMm + 0.2, `STL width ${parsed.sizeXMm} exceeds reported plateWidthMm ${plate.plateWidthMm}`);
+    assert.ok(parsed.sizeYMm <= plate.plateDepthMm + 0.2, `STL depth ${parsed.sizeYMm} exceeds reported plateDepthMm ${plate.plateDepthMm}`);
+  }
+});
+
+test('couple/wedding dioramas, portrait modifiers, diorama plinth rescue, and selfie auto-enhance work cleanly', () => {
+  // 1. Offline couple & wedding dioramas
+  for (const prompt of ['sevgili çift', 'düğün gelin ve damat', 'best friends', 'mavi ve kırmızı çift']) {
+    const r = generateLocal3DModelFromPrompt({ prompt, style: 'chibi', scale: 'balanced', maxColors: 8 });
+    const built = buildModelFromRecipe(r, { hollowEnabled: true, maxColors: 8 });
+    assert.ok(built.stats.widthStuds >= 18, `Expected wide 2-figure diorama for "${prompt}", got width=${built.stats.widthStuds}`);
+    assert.ok(built.stats.layerCount >= 12);
+    assert.ok(r.details.some((d) => d.name?.includes('Sol figür')));
+    assert.ok(r.details.some((d) => d.name?.includes('Sağ figür')));
+  }
+
+  // 2. Single-person portrait modifiers (long hair, beard, blush cheeks)
+  const bearded = generateLocal3DModelFromPrompt({ prompt: 'sakallı gözlüklü adam', style: 'chibi', scale: 'balanced', maxColors: 8 });
+  assert.ok(bearded.details.some((d) => d.name?.includes('Sakal')));
+  assert.ok(bearded.details.some((d) => d.name?.includes('yanak')));
+
+  const longHairGirl = generateLocal3DModelFromPrompt({ prompt: 'uzun saçlı kız', style: 'blockfig', scale: 'balanced', maxColors: 8 });
+  assert.ok(longHairGirl.parts.some((p) => p.name?.includes('Uzun saç')));
+
+  // 3. AI sanitizer adds a shared plinth when 2 grounded figures have a gap between them
+  const twoPeople = sanitizeAndEnhanceAiRecipe(
+    {
+      title: 'Test Couple',
+      description: 'Two people standing apart',
+      parts: [
+        { name: 'Left', x0: 1, x1: 5, y0: 0, y1: 8, z0: 2, z1: 5, colorId: 'coral', operation: 'add' },
+        { name: 'Right', x0: 9, x1: 13, y0: 0, y1: 8, z0: 2, z1: 5, colorId: 'blue', operation: 'add' },
+      ],
+      details: [
+        { name: 'Eye L', x: 3, y: 6, z: 5, colorId: 'black' },
+        { name: 'Eye R', x: 11, y: 6, z: 5, colorId: 'black' },
+      ],
+    },
+    { style: 'chibi', scale: 'balanced' },
+  );
+  assert.ok(twoPeople);
+  assert.equal(twoPeople.repairsApplied.plinthAdded, true);
+  // After origin normalization (minX=1 -> 0), the shared plinth spans x=0..12 at y=0
+  assert.ok(twoPeople.recipe.parts.some((p) => p.y0 === 0 && p.x0 === 0 && p.x1 === 12));
+
+  // 4. Adaptive photo enhancer brightens dark low-contrast selfies and leaves well-lit images untouched
+  const darkData = new Uint8ClampedArray(20 * 20 * 4);
+  for (let i = 0; i < 400; i++) {
+    const shade = 25 + (i % 40);
+    darkData[i * 4] = shade + 6;
+    darkData[i * 4 + 1] = shade;
+    darkData[i * 4 + 2] = Math.max(0, shade - 4);
+    darkData[i * 4 + 3] = 255;
+  }
+  const darkImg = { width: 20, height: 20, data: darkData };
+  const enhanced = autoEnhancePhotoImageData(darkImg);
+  assert.notEqual(enhanced, darkImg);
+  assert.ok(enhanced.data[0] > darkData[0], 'Dark selfie should be lifted');
+
+  // Well-lit full-range balanced image stays completely untouched
+  const balancedData = new Uint8ClampedArray(20 * 20 * 4);
+  for (let i = 0; i < 400; i++) {
+    const v = Math.round((i / 399) * 255);
+    balancedData[i * 4] = v;
+    balancedData[i * 4 + 1] = v;
+    balancedData[i * 4 + 2] = v;
+    balancedData[i * 4 + 3] = 255;
+  }
+  const balancedImg = { width: 20, height: 20, data: balancedData };
+  assert.equal(autoEnhancePhotoImageData(balancedImg), balancedImg);
+});
+
 

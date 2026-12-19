@@ -1,5 +1,8 @@
 {
   "status": "ok",
   "aiConfigured": false,
+  "serverAiConfigured": false,
+  "requiresUserKey": true,
+  "byokSupported": false,
   "mode": "static"
 }

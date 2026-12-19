@@ -1,21 +1,10 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
-import { detectInitialLanguage, LANG_STORAGE_KEY } from '../i18n/catalog';
+import { readInitialClientLang } from '../i18n/i18n';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
-}
-
-function readActiveLang(): 'tr' | 'en' {
-  if (typeof window === 'undefined') return 'tr';
-  let stored: string | null = null;
-  try {
-    stored = window.localStorage.getItem(LANG_STORAGE_KEY);
-  } catch {
-    stored = null;
-  }
-  return detectInitialLanguage(window.location.search, stored, window.navigator?.language);
 }
 
 export class ErrorBoundary extends React.Component<
@@ -47,7 +36,7 @@ export class ErrorBoundary extends React.Component<
       return this.props.children;
     }
 
-    const isEn = readActiveLang() === 'en';
+    const isEn = readInitialClientLang() === 'en';
 
     return (
       <div className="min-h-screen bg-[#FAF8F4] text-[#1C1917] flex items-center justify-center p-6">

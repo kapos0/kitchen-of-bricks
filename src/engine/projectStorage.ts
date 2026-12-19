@@ -1,4 +1,5 @@
 import { isValidColorId } from './palette';
+import { PRESET_TEMPLATES } from './presets';
 import { normalizeVoxelGrid, parseVoxelKey, voxelKey } from './voxelEngine';
 import type {
   DesignStyle,
@@ -67,6 +68,7 @@ export interface HydratedBrickProject {
   sourceUnquantizedGrid: VoxelGrid | null;
 }
 
+const VALID_PRESET_IDS = new Set<string>(PRESET_TEMPLATES.map((p) => p.id));
 const VALID_STYLES = new Set<DesignStyle>(['blockfig', 'voxel', 'chibi', 'mini']);
 const VALID_SCALES = new Set<ScalePreset>(['compact', 'balanced', 'detailed']);
 const VALID_PROFILES = new Set<PrintProfile>(['eco', 'standard']);
@@ -96,14 +98,23 @@ export function deserializeVoxelGrid(raw: unknown): VoxelGrid | null {
   const map = new Map<string, string>();
   for (const entry of obj.voxels) {
     if (!Array.isArray(entry) || entry.length < 4) continue;
-    const x = Number(entry[0]);
-    const y = Number(entry[1]);
-    const z = Number(entry[2]);
+    const rx = entry[0];
+    const ry = entry[1];
+    const rz = entry[2];
+    if (
+      typeof rx !== 'number' ||
+      typeof ry !== 'number' ||
+      typeof rz !== 'number' ||
+      !Number.isFinite(rx) ||
+      !Number.isFinite(ry) ||
+      !Number.isFinite(rz)
+    ) {
+      continue;
+    }
     const cid = typeof entry[3] === 'string' ? entry[3].trim() : '';
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-    const ix = Math.round(x);
-    const iy = Math.round(y);
-    const iz = Math.round(z);
+    const ix = Math.round(rx);
+    const iy = Math.round(ry);
+    const iz = Math.round(rz);
     if (ix < 0 || ix >= MAX_GRID_DIM || iy < 0 || iy >= MAX_GRID_DIM || iz < 0 || iz >= MAX_GRID_DIM) {
       continue;
     }
@@ -171,8 +182,14 @@ export function parseProjectFromJson(jsonText: string): HydratedBrickProject | n
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
+  if (
+    obj.version !== undefined &&
+    (typeof obj.version !== 'number' || !Number.isInteger(obj.version) || obj.version < 1 || obj.version > PROJECT_SCHEMA_VERSION)
+  ) {
+    return null;
+  }
 
   const rawGrid = deserializeVoxelGrid(obj.rawGrid);
   if (!rawGrid) return null;
@@ -182,9 +199,8 @@ export function parseProjectFromJson(jsonText: string): HydratedBrickProject | n
     : null;
 
   const clampNum = (val: unknown, min: number, max: number, fallback: number): number => {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.max(min, Math.min(max, n));
+    if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+    return Math.max(min, Math.min(max, val));
   };
 
   const title =
@@ -218,11 +234,18 @@ export function parseProjectFromJson(jsonText: string): HydratedBrickProject | n
       ? Math.max(rawGrid.width, rawGrid.depth)
       : Math.max(rawGrid.width, rawGrid.height, rawGrid.depth);
 
+  const rawPresetId = typeof obj.activePresetId === 'string' ? obj.activePresetId.trim() : '';
+  const safePresetId = VALID_PRESET_IDS.has(rawPresetId) ? rawPresetId : null;
+  const safeSavedAt =
+    typeof obj.savedAt === 'string' && obj.savedAt.trim().length > 0 && obj.savedAt.length <= 64
+      ? obj.savedAt.trim()
+      : new Date().toISOString();
+
   return {
-    savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
+    savedAt: safeSavedAt,
     title,
     description,
-    activePresetId: typeof obj.activePresetId === 'string' ? obj.activePresetId.slice(0, 80) : null,
+    activePresetId: safePresetId,
     promptText: typeof obj.promptText === 'string' ? obj.promptText.slice(0, 1000) : '',
     style,
     scale,

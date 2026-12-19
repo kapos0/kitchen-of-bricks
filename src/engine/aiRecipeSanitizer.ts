@@ -20,12 +20,21 @@ export interface SanitizedRecipeResult {
     originShifted: boolean;
     depthRescued: boolean;
     detailsSnapped: number;
+    plinthAdded: boolean;
   };
 }
 
 function toFiniteInt(val: unknown): number | null {
-  const n = typeof val === 'number' ? val : Number(val);
-  return Number.isFinite(n) ? Math.round(n) : null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.round(val) : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? Math.round(n) : null;
+  }
+  return null;
 }
 
 function clampCoord(n: number, maxCoord = 28): number {
@@ -39,6 +48,12 @@ function sanitizeColor(raw: unknown): string {
 
 function vKey(x: number, y: number, z: number): string {
   return `${x},${y},${z}`;
+}
+
+function parseVKey(key: string): [number, number, number] {
+  const c1 = key.indexOf(',');
+  const c2 = key.indexOf(',', c1 + 1);
+  return [Number(key.slice(0, c1)), Number(key.slice(c1 + 1, c2)), Number(key.slice(c2 + 1))];
 }
 
 /**
@@ -57,11 +72,11 @@ export function sanitizeAndEnhanceAiRecipe(
     maxCoord?: number;
   },
 ): SanitizedRecipeResult | null {
-  const maxCoord = options.maxCoord ?? 28;
+  const maxCoord = Math.max(8, Math.min(36, Math.round(options.maxCoord ?? 28)));
 
   const rawParts = Array.isArray(raw.parts)
     ? raw.parts
-        .slice(0, 140)
+        .slice(0, 180)
         .map((rawPart) => {
           if (!rawPart || typeof rawPart !== 'object') return null;
           const p = rawPart as Record<string, unknown>;
@@ -110,7 +125,7 @@ export function sanitizeAndEnhanceAiRecipe(
 
   const rawDetails: DetailPoint[] = Array.isArray(raw.details)
     ? raw.details
-        .slice(0, 140)
+        .slice(0, 180)
         .map((rawDetail) => {
           if (!rawDetail || typeof rawDetail !== 'object') return null;
           const d = rawDetail as Record<string, unknown>;
@@ -147,41 +162,76 @@ export function sanitizeAndEnhanceAiRecipe(
   }
 
   const originShifted = minX > 0 || minY > 0 || minZ > 0;
-  let parts: BrickPrimitive[] = rawParts.map((p) => ({
-    ...p,
-    x0: Math.max(0, p.x0 - minX),
-    x1: Math.max(0, p.x1 - minX),
-    y0: Math.max(0, p.y0 - minY),
-    y1: Math.max(0, p.y1 - minY),
-    z0: Math.max(0, p.z0 - minZ),
-    z1: Math.max(0, p.z1 - minZ),
-  }));
-  let details: DetailPoint[] = rawDetails.map((d) => ({
-    ...d,
-    x: Math.max(0, d.x - minX),
-    y: Math.max(0, d.y - minY),
-    z: Math.max(0, d.z - minZ),
-  }));
+  let parts: BrickPrimitive[] = rawParts
+    .map((p) => {
+      const sx0 = p.x0 - minX;
+      const sx1 = p.x1 - minX;
+      const sy0 = p.y0 - minY;
+      const sy1 = p.y1 - minY;
+      const sz0 = p.z0 - minZ;
+      const sz1 = p.z1 - minZ;
+      if (p.operation === 'carve' && (sx1 < 0 || sy1 < 0 || sz1 < 0)) {
+        return null;
+      }
+      return {
+        ...p,
+        x0: Math.max(0, sx0),
+        x1: Math.max(0, sx1),
+        y0: Math.max(0, sy0),
+        y1: Math.max(0, sy1),
+        z0: Math.max(0, sz0),
+        z1: Math.max(0, sz1),
+      };
+    })
+    .filter((p): p is BrickPrimitive => p !== null);
+
+  let details: DetailPoint[] = rawDetails
+    .map((d) => {
+      const sx = d.x - minX;
+      const sy = d.y - minY;
+      const sz = d.z - minZ;
+      if (sx < -1 || sy < -1 || sz < -1) return null;
+      return {
+        ...d,
+        x: Math.max(0, sx),
+        y: Math.max(0, sy),
+        z: Math.max(0, sz),
+      };
+    })
+    .filter((d): d is DetailPoint => d !== null);
 
   // 2. Depth Rescue: if AI accidentally returned a paper-thin 1-2 stud flat relief for a tall 3D subject,
   // expand structural Z backing cleanly while shifting front (+Z) face forward so details remain exposed.
   const spanX = maxX - minX + 1;
   const spanY = maxY - minY + 1;
   const spanZ = maxZ - minZ + 1;
+  const origFrontZ = maxZ - minZ;
   let depthRescued = false;
   if (spanZ <= 2 && Math.max(spanX, spanY) >= 6) {
     const targetDepth = Math.min(6, Math.max(4, Math.round(Math.min(spanX, spanY) * 0.55)));
     const extraDepth = Math.max(0, targetDepth - spanZ);
     if (extraDepth > 0) {
       depthRescued = true;
-      parts = parts.map((p) => ({
-        ...p,
-        z1: Math.min(maxCoord, p.z1 + extraDepth),
-      }));
-      details = details.map((d) => ({
-        ...d,
-        z: Math.min(maxCoord, d.z + extraDepth),
-      }));
+      parts = parts.map((p) => {
+        if (p.operation === 'carve') {
+          // Shift front-face carves forward without turning shallow notches into full-thickness cuts
+          const isFrontCarve = p.z1 >= origFrontZ;
+          return isFrontCarve
+            ? {
+                ...p,
+                z0: Math.min(maxCoord, p.z0 + extraDepth),
+                z1: Math.min(maxCoord, p.z1 + extraDepth),
+              }
+            : p;
+        }
+        return {
+          ...p,
+          z1: Math.min(maxCoord, p.z1 + extraDepth),
+        };
+      });
+      details = details.map((d) =>
+        d.z >= origFrontZ ? { ...d, z: Math.min(maxCoord, d.z + extraDepth) } : d,
+      );
     }
   }
 
@@ -205,13 +255,128 @@ export function sanitizeAndEnhanceAiRecipe(
     }
   }
 
+  if (solid.size === 0) {
+    return null;
+  }
+
   for (const key of solid) {
-    const [sx, sy, sz] = key.split(',').map(Number);
+    const [sx, sy, sz] = parseVKey(key);
     const xyKey = `${sx},${sy}`;
     const prevMax = maxZAtXY.get(xyKey);
     if (prevMax === undefined || sz > prevMax) maxZAtXY.set(xyKey, sz);
     const prevMin = minZAtXY.get(xyKey);
     if (prevMin === undefined || sz < prevMin) minZAtXY.set(xyKey, sz);
+  }
+
+  // 3b. Diorama Plinth Rescue: if the AI emitted 2+ separate grounded figures (e.g. a couple or group
+  // standing side-by-side with a gap between them), unify them cleanly on a sleek shared 1-layer
+  // display base instead of forcing an awkward floating connector bridge.
+  let plinthAdded = false;
+  const countGroundedClusters = (occ: Set<string>): number => {
+    const visited = new Set<string>();
+    let groundedClusters = 0;
+    const dirs: Array<[number, number, number]> = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const startKey of occ) {
+      if (visited.has(startKey)) continue;
+      let touchesGround = false;
+      visited.add(startKey);
+      const q: string[] = [startKey];
+      while (q.length > 0) {
+        const cur = q.pop()!;
+        const [cx, cy, cz] = parseVKey(cur);
+        if (cy <= 1) touchesGround = true;
+        for (const [dx, dy, dz] of dirs) {
+          const nk = vKey(cx + dx, cy + dy, cz + dz);
+          if (occ.has(nk) && !visited.has(nk)) {
+            visited.add(nk);
+            q.push(nk);
+          }
+        }
+      }
+      if (touchesGround) {
+        groundedClusters++;
+        if (groundedClusters >= 2) return groundedClusters;
+      }
+    }
+    return groundedClusters;
+  };
+
+  if (countGroundedClusters(solid) >= 2) {
+    let px0 = Infinity;
+    let px1 = -Infinity;
+    let py1 = -Infinity;
+    let pz0 = Infinity;
+    let pz1 = -Infinity;
+    for (const k of solid) {
+      const [sx, sy, sz] = parseVKey(k);
+      if (sx < px0) px0 = sx;
+      if (sx > px1) px1 = sx;
+      if (sy > py1) py1 = sy;
+      if (sz < pz0) pz0 = sz;
+      if (sz > pz1) pz1 = sz;
+    }
+    if (Number.isFinite(px0) && py1 + 1 <= maxCoord) {
+      const padX0 = Math.max(0, px0);
+      const padX1 = Math.min(maxCoord, px1);
+      const padZ0 = Math.max(0, pz0);
+      const padZ1 = Math.min(maxCoord, pz1);
+      const hasWarmAccent = parts.some(
+        (p) => p.operation !== 'carve' && (p.colorId === 'red' || p.colorId === 'pink' || p.colorId === 'coral'),
+      );
+      const plinthColor = hasWarmAccent ? 'cream' : 'anthracite';
+      const plinthPart: BrickPrimitive = {
+        name: 'Ortak sergi tabanı',
+        x0: padX0,
+        x1: padX1,
+        y0: 0,
+        y1: 0,
+        z0: padZ0,
+        z1: padZ1,
+        colorId: plinthColor,
+        operation: 'add',
+      };
+      parts = [
+        plinthPart,
+        ...parts.map((p) => ({
+          ...p,
+          y0: Math.min(maxCoord, p.y0 + 1),
+          y1: Math.min(maxCoord, p.y1 + 1),
+        })),
+      ];
+      details = details.map((d) => ({ ...d, y: Math.min(maxCoord, d.y + 1) }));
+      plinthAdded = true;
+
+      // Rebuild solid/Z maps after shifting upward onto the shared plinth
+      solid.clear();
+      maxZAtXY.clear();
+      minZAtXY.clear();
+      for (const p of parts) {
+        for (let x = p.x0; x <= p.x1; x++) {
+          for (let y = p.y0; y <= p.y1; y++) {
+            for (let z = p.z0; z <= p.z1; z++) {
+              const key = vKey(x, y, z);
+              if (p.operation === 'carve') solid.delete(key);
+              else solid.add(key);
+            }
+          }
+        }
+      }
+      for (const key of solid) {
+        const [sx, sy, sz] = parseVKey(key);
+        const xyKey = `${sx},${sy}`;
+        const prevMax = maxZAtXY.get(xyKey);
+        if (prevMax === undefined || sz > prevMax) maxZAtXY.set(xyKey, sz);
+        const prevMin = minZAtXY.get(xyKey);
+        if (prevMin === undefined || sz < prevMin) minZAtXY.set(xyKey, sz);
+      }
+    }
   }
 
   let detailsSnapped = 0;
@@ -230,7 +395,8 @@ export function sanitizeAndEnhanceAiRecipe(
         isOccupied &&
         (!solid.has(vKey(d.x + 1, d.y, d.z)) ||
           !solid.has(vKey(d.x - 1, d.y, d.z)) ||
-          !solid.has(vKey(d.x, d.y + 1, d.z)));
+          !solid.has(vKey(d.x, d.y + 1, d.z)) ||
+          !solid.has(vKey(d.x, d.y - 1, d.z)));
 
       if (isExposedFront || isExposedBack || isExposedSide) {
         // Already sits on a visible outer surface
@@ -239,9 +405,8 @@ export function sanitizeAndEnhanceAiRecipe(
         // Snap buried or floating detail onto the nearest exposed face along Z (preferring +Z front)
         const distFront = Math.abs(d.z - frontZ);
         const distBack = backZ !== undefined ? Math.abs(d.z - backZ) : Infinity;
-        const targetZ = d.z <= (backZ ?? frontZ) && distBack < distFront && backZ !== undefined && d.z > 0
-          ? backZ
-          : frontZ;
+        const targetZ =
+          backZ !== undefined && d.z <= backZ && distBack < distFront ? backZ : frontZ;
         detailsSnapped++;
         snappedDetails.push({ ...d, z: targetZ });
       }
@@ -301,6 +466,7 @@ export function sanitizeAndEnhanceAiRecipe(
       originShifted,
       depthRescued,
       detailsSnapped,
+      plinthAdded,
     },
   };
 }

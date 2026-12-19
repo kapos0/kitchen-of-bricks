@@ -527,13 +527,14 @@ class MeshBuilder {
     buildPerimeterWall('x-');
     buildPerimeterWall('x+');
 
-    // 2b. Protruding male vertical dovetail tenons ('tab') with 45-degree support-free bottom bevel
+    // 2b. Protruding male vertical dovetail tenons ('tab') with true 45-degree support-free bottom bevel
     if (tabs.length > 0) {
       const tabNeckHalf = Math.max(0.55, neckHalf - tol * 0.75);
       const tabHeadHalf = Math.max(tabNeckHalf + 0.3, headHalf - tol * 0.75);
       const tabZ0 = slotBottomZ + tol;
-      const tabBaseProtrusion = Math.min(slotDepth * 0.42, tol + 0.32);
-      const tabRampTopZ = Math.min(heightMm - 0.6, tabZ0 + Math.max(0.4, slotDepth - tabBaseProtrusion));
+      // Start nearly flush against the outer wall so there is zero unsupported horizontal ledge
+      const tabBaseProtrusion = 0.02;
+      const tabRampTopZ = Math.min(heightMm - 0.6, tabZ0 + Math.max(0.25, slotDepth - tabBaseProtrusion));
       const tabTopZ = heightMm - 0.08;
 
       for (const tab of tabs) {
@@ -671,7 +672,8 @@ function estimatePrintableBrickTriangles(
   sy: number,
   sideLocks: SideLockConnector[] = [],
 ): number {
-  let tris = 5 * 12; // 1 ceiling slab + 4 perimeter walls
+  // Base ceiling slab (12) + 4 perimeter walls (48), each slot splits walls/adds cheeks+boss frustum (~72-84 tris)
+  let tris = 5 * 12;
   if (sx >= 2 && sy >= 2) {
     tris += (sx - 1) * (sy - 1) * 96; // 12-segment hollow coupling rings (8 tris/seg)
   } else if (sx > 1 || sy > 1) {
@@ -679,9 +681,44 @@ function estimatePrintableBrickTriangles(
   }
   tris += sx * sy * 48; // 12-segment studs (4 tris/seg)
   for (const lock of sideLocks) {
-    tris += lock.kind === 'tab' ? 24 : 56;
+    tris += lock.kind === 'tab' ? 28 : 80;
   }
   return tris;
+}
+
+interface SupportPillarGeometrySpec {
+  zBottom: number;
+  zTop: number;
+  footTop: number | null;
+  shaftBottom: number;
+  shaftTop: number;
+  pillarRadius: number;
+  tipRadius: number;
+}
+
+function computeSupportPillarSpec(
+  oh: BuiltModel['overhangs'][number],
+  h: number,
+  studHeight: number,
+  pitch: number,
+  profile: PrintProfile,
+): SupportPillarGeometrySpec | null {
+  const pillarRadius = Math.max(0.8, pitch * (profile === 'eco' ? 0.13 : 0.16));
+  const tipRadius = Math.max(0.4, pitch * 0.08);
+  const tipHeight = Math.min(1.5, h * 0.22);
+  // Start above lower stud top when resting on a voxel so pillars never embed into lower studs
+  const zBottom = oh.supportBottomY > 0 ? oh.supportBottomY * h + studHeight : 0;
+  const zTop = oh.y * h;
+  if (zTop - zBottom <= 0.5) return null;
+
+  const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
+  let footTop: number | null = null;
+  let shaftBottom = zBottom;
+  if (oh.supportBottomY === 0) {
+    footTop = Math.min(0.8, shaftTop);
+    shaftBottom = footTop;
+  }
+  return { zBottom, zTop, footTop, shaftBottom, shaftTop, pillarRadius, tipRadius };
 }
 
 function layoutColorPlate(
@@ -699,6 +736,7 @@ function layoutColorPlate(
     return Math.max(b.sizeX, b.sizeZ) - Math.max(a.sizeX, a.sizeZ);
   });
 
+  const dims = getBrickPhysicalDims(pitchMm, toleranceMm, printProfile);
   const hasAnyTabs = sorted.some((b) => b.sideLocks.some((l) => l.kind === 'tab'));
   const effectiveGap = hasAnyTabs ? Math.max(gapMm, pitchMm * 0.5) : gapMm;
 
@@ -718,6 +756,7 @@ function layoutColorPlate(
   let cursorY = 0;
   let rowDepth = 0;
   let maxUsedX = 0;
+  let maxUsedY = 0;
   let totalStuds = 0;
   let totalVolumeMm3 = 0;
   let triangleCount = 0;
@@ -728,14 +767,20 @@ function layoutColorPlate(
     const sy = b.sideLocks.length > 0 ? b.sizeZ : Math.min(b.sizeX, b.sizeZ);
     const w = sx * pitchMm;
     const d = sy * pitchMm;
+    const extNegX = b.sideLocks.some((l) => l.kind === 'tab' && l.dir === 'x-') ? dims.slotDepth : 0;
+    const extPosX = b.sideLocks.some((l) => l.kind === 'tab' && l.dir === 'x+') ? dims.slotDepth : 0;
+    const extNegY = b.sideLocks.some((l) => l.kind === 'tab' && l.dir === 'z-') ? dims.slotDepth : 0;
+    const extPosY = b.sideLocks.some((l) => l.kind === 'tab' && l.dir === 'z+') ? dims.slotDepth : 0;
+    const footW = w + extNegX + extPosX;
+    const footD = d + extNegY + extPosY;
 
-    if (cursorX > 0 && cursorX + w > maxRowWidth) {
+    if (cursorX > 0 && cursorX + footW > maxRowWidth) {
       cursorX = 0;
       cursorY += rowDepth + effectiveGap;
       rowDepth = 0;
     }
 
-    placements.push({ brick: b, xMm: cursorX, yMm: cursorY, sx, sy });
+    placements.push({ brick: b, xMm: cursorX + extNegX, yMm: cursorY + extNegY, sx, sy });
 
     const studs = sx * sy;
     const volMm3 = computeBrickPlasticVolumeMm3(sx, sy, pitchMm, toleranceMm, b.sideLocks, printProfile);
@@ -757,12 +802,13 @@ function layoutColorPlate(
       });
     }
 
-    cursorX += w + effectiveGap;
+    cursorX += footW + effectiveGap;
     if (cursorX - effectiveGap > maxUsedX) maxUsedX = cursorX - effectiveGap;
-    if (d > rowDepth) rowDepth = d;
+    if (footD > rowDepth) rowDepth = footD;
+    if (cursorY + rowDepth > maxUsedY) maxUsedY = cursorY + rowDepth;
   }
 
-  const plateDepthMm = Number((cursorY + rowDepth).toFixed(1));
+  const plateDepthMm = Number(maxUsedY.toFixed(1));
   const plateWidthMm = Number(maxUsedX.toFixed(1));
   const rawVolCm3 = totalVolumeMm3 / 1000;
 
@@ -803,6 +849,7 @@ function buildPlateStlFromLayout(
   pitchMm: number,
   toleranceMm: number,
   printProfile: PrintProfile = 'standard',
+  isMosaic2D = false,
 ): ColorPlateResult {
   const builder = new MeshBuilder(layout.summary.triangleCount);
   for (const p of layout.placements) {
@@ -817,10 +864,11 @@ function buildPlateStlFromLayout(
       printProfile,
     );
   }
+  const modeTag = isMosaic2D ? 'Mode C' : 'Mode A';
   return {
     ...layout.summary,
     triangleCount: builder.triangleCount,
-    buffer: builder.toBinaryStl(`Brick'kitchen Mode A - ${layout.summary.colorId}`),
+    buffer: builder.toBinaryStl(`Brick'kitchen ${modeTag} - ${layout.summary.colorId}`),
   };
 }
 
@@ -904,30 +952,24 @@ export function computeMonolithicPrintMetrics(
   let supportPillarCount = 0;
   let supportVolMm3 = 0;
   if (options.includeAutoSupports && model.overhangs.length > 0) {
-    const pillarRadius = Math.max(0.8, pitch * (profile === 'eco' ? 0.13 : 0.16));
-    const tipRadius = Math.max(0.4, pitch * 0.08);
-    const tipHeight = Math.min(1.5, h * 0.22);
-
     for (const oh of model.overhangs) {
-      const zBottom = oh.supportBottomY * h;
-      const zTop = oh.y * h;
-      if (zTop - zBottom <= 0.5) continue;
+      const spec = computeSupportPillarSpec(oh, h, studHeight, pitch, profile);
+      if (!spec) continue;
 
-      const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
-      let shaftBottom = zBottom;
-      if (oh.supportBottomY === 0) {
-        const footTop = Math.min(0.8, shaftTop);
-        const r1 = pillarRadius * 1.6;
-        const r2 = pillarRadius;
-        supportVolMm3 += ((Math.PI * footTop) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
-        shaftBottom = footTop;
+      if (spec.footTop !== null) {
+        const r1 = spec.pillarRadius * 1.6;
+        const r2 = spec.pillarRadius;
+        supportVolMm3 += ((Math.PI * spec.footTop) / 3) * (r1 * r1 + r1 * r2 + r2 * r2);
       }
-      if (shaftTop > shaftBottom + 0.05) {
-        supportVolMm3 += Math.PI * pillarRadius * pillarRadius * (shaftTop - shaftBottom);
+      if (spec.shaftTop > spec.shaftBottom + 0.05) {
+        supportVolMm3 += Math.PI * spec.pillarRadius * spec.pillarRadius * (spec.shaftTop - spec.shaftBottom);
       }
-      const th = zTop - shaftTop;
+      const th = spec.zTop - spec.shaftTop;
       supportVolMm3 +=
-        ((Math.PI * th) / 3) * (pillarRadius * pillarRadius + pillarRadius * tipRadius + tipRadius * tipRadius);
+        ((Math.PI * th) / 3) *
+        (spec.pillarRadius * spec.pillarRadius +
+          spec.pillarRadius * spec.tipRadius +
+          spec.tipRadius * spec.tipRadius);
       supportPillarCount++;
     }
   }
@@ -943,7 +985,7 @@ export function computeMonolithicPrintMetrics(
     widthMm,
     depthMm,
     heightMm,
-    volumeCm3: Number(solidBodyCm3.toFixed(1)),
+    volumeCm3: Number((solidBodyCm3 + supportVolMm3 / 1000).toFixed(1)),
     estimatedGramsPla,
     estimatedPrintMinutes,
     supportPillarCount,
@@ -952,7 +994,7 @@ export function computeMonolithicPrintMetrics(
 }
 
 /**
- * Generates binary STL for a single color plate on demand (Mode A — zero auto-supports).
+ * Generates binary STL for a single color plate on demand (Mode A / Mode C — zero auto-supports).
  */
 export function generateSingleColorPlateStl(
   model: BuiltModel,
@@ -963,12 +1005,13 @@ export function generateSingleColorPlateStl(
   const profile = options.printProfile ?? model.printProfile ?? 'standard';
   const bricks = model.bricks.filter((b) => b.colorId === colorId);
   if (bricks.length === 0) return null;
+  const isMosaic2D = model.finalGrid.height <= 1 && model.stats.needsSideLocks;
   const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm, profile);
-  return buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile);
+  return buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile, isMosaic2D);
 }
 
 /**
- * MODE A — Parçalı 3B Brick Baskı:
+ * MODE A — Parçalı 3B Brick Baskı / MODE C — 2B Mozaik:
  * Groups bricks by color and packs each color onto a flat build plate (Z=0),
  * with real studs, underside hollow coupling tubes, and configurable tolerance & filament profile.
  * NEVER adds auto-support pillars (all bricks rest flat on the print bed).
@@ -979,12 +1022,13 @@ export function generateColorPlateStls(
 ): ColorPlateResult[] {
   const gapMm = options.bedGapMm ?? 3.0;
   const profile = options.printProfile ?? model.printProfile ?? 'standard';
+  const isMosaic2D = model.finalGrid.height <= 1 && model.stats.needsSideLocks;
   const byColor = groupBricksByColor(model);
   const results: ColorPlateResult[] = [];
 
   for (const [colorId, bricks] of byColor.entries()) {
     const layout = layoutColorPlate(colorId, bricks, options.pitchMm, options.toleranceMm, gapMm, profile);
-    results.push(buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile));
+    results.push(buildPlateStlFromLayout(layout, options.pitchMm, options.toleranceMm, profile, isMosaic2D));
   }
 
   return results.sort((a, b) =>
@@ -1093,31 +1137,22 @@ export function generateMonolithicStl(
 
   let supportPillarCount = 0;
   if (options.includeAutoSupports && model.overhangs.length > 0) {
-    const pillarRadius = Math.max(0.8, pitch * (profile === 'eco' ? 0.13 : 0.16));
-    const tipRadius = Math.max(0.4, pitch * 0.08);
-    const tipHeight = Math.min(1.5, h * 0.22);
-
     for (const oh of model.overhangs) {
+      const spec = computeSupportPillarSpec(oh, h, studHeight, pitch, profile);
+      if (!spec) continue;
       const cx = (oh.x + 0.5) * pitch;
       const cy = (oh.z + 0.5) * pitch;
-      const zBottom = oh.supportBottomY * h;
-      const zTop = oh.y * h;
-      if (zTop - zBottom <= 0.5) continue;
 
-      const shaftTop = Math.max(zBottom + 0.4, zTop - tipHeight);
-      let shaftBottom = zBottom;
       // Base foot pad for bed adhesion (no overlapping shaft inside foot pad)
-      if (oh.supportBottomY === 0) {
-        const footTop = Math.min(0.8, shaftTop);
-        builder.addCylinder(cx, cy, 0, footTop, pillarRadius * 1.6, pillarRadius, 10);
-        shaftBottom = footTop;
+      if (spec.footTop !== null) {
+        builder.addCylinder(cx, cy, 0, spec.footTop, spec.pillarRadius * 1.6, spec.pillarRadius, 10);
       }
-      // Main support column
-      if (shaftTop > shaftBottom + 0.05) {
-        builder.addCylinder(cx, cy, shaftBottom, shaftTop, pillarRadius, pillarRadius, 8);
+      // Main support column (starts above lower stud when resting on a voxel)
+      if (spec.shaftTop > spec.shaftBottom + 0.05) {
+        builder.addCylinder(cx, cy, spec.shaftBottom, spec.shaftTop, spec.pillarRadius, spec.pillarRadius, 8);
       }
       // Breakaway tapered contact tip
-      builder.addCylinder(cx, cy, shaftTop, zTop, pillarRadius, tipRadius, 8);
+      builder.addCylinder(cx, cy, spec.shaftTop, spec.zTop, spec.pillarRadius, spec.tipRadius, 8);
       supportPillarCount += 1;
     }
   }
@@ -1145,11 +1180,16 @@ export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalS
     }
   }
 
+  const MAX_TRIANGLES = 1_500_000;
+  const MAX_ASCII_BYTES = 64 * 1024 * 1024;
   let positions: Float32Array;
   let triangleCount = 0;
 
   if (isBinary) {
     triangleCount = view.getUint32(80, true);
+    if (triangleCount === 0 || triangleCount > MAX_TRIANGLES) {
+      throw new Error('STL dosyası çok fazla üçgen içeriyor veya geçersiz.');
+    }
     positions = new Float32Array(triangleCount * 9);
     let offset = 84;
     for (let i = 0; i < triangleCount; i++) {
@@ -1167,29 +1207,42 @@ export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalS
       offset += 50;
     }
   } else {
-    // Reject obvious binary/corrupt files containing NUL bytes before running regex over huge text
-    const probeLen = Math.min(bytes.byteLength, 2048);
+    if (bytes.byteLength > MAX_ASCII_BYTES) {
+      throw new Error('ASCII STL dosyası çok büyük (maksimum 64 MB).');
+    }
+    // Reject obvious binary/corrupt files containing NUL bytes before decoding text
+    const probeLen = Math.min(bytes.byteLength, 65_536);
     for (let i = 0; i < probeLen; i++) {
       if (bytes[i] === 0) {
         throw new Error('Geçersiz veya bozuk ikili (binary) STL dosyası.');
       }
     }
     const text = new TextDecoder().decode(bytes);
-    const vertexRegex = /vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
-    const coords: number[] = [];
+    const vertexRegex =
+      /^[ \t]*vertex[ \t]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)[ \t]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)[ \t]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/gm;
+    let cap = 4096 * 9;
+    let buf = new Float32Array(cap);
+    let len = 0;
     let match: RegExpExecArray | null;
     while ((match = vertexRegex.exec(text)) !== null) {
-      coords.push(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
-      if (coords.length > 9 * 1_500_000) {
+      if (len + 3 > 9 * MAX_TRIANGLES) {
         throw new Error('STL dosyası çok fazla üçgen içeriyor.');
       }
+      if (len + 3 > cap) {
+        cap = Math.min(9 * MAX_TRIANGLES, cap * 2);
+        const grown = new Float32Array(cap);
+        grown.set(buf.subarray(0, len));
+        buf = grown;
+      }
+      buf[len++] = parseFloat(match[1]);
+      buf[len++] = parseFloat(match[2]);
+      buf[len++] = parseFloat(match[3]);
     }
-    triangleCount = Math.floor(coords.length / 9);
-    coords.length = triangleCount * 9;
-    positions = new Float32Array(coords);
+    triangleCount = Math.floor(len / 9);
+    positions = buf.subarray(0, triangleCount * 9);
   }
 
-  if (triangleCount === 0 || triangleCount > 1_500_000) {
+  if (triangleCount === 0) {
     throw new Error('Geçerli bir STL üçgen verisi bulunamadı.');
   }
 
@@ -1259,6 +1312,7 @@ export function parseStlBuffer(buffer: ArrayBuffer, fileName: string): ExternalS
     : '';
   const isThinWalledBrickPlate =
     headerPrefix.includes("Brick'kitchen Mode A") ||
+    headerPrefix.includes("Brick'kitchen Mode C") ||
     (bboxVolumeCm3 > 1 && effectiveVolumeCm3 / bboxVolumeCm3 < 0.45 && sizeZMm <= 16);
   const printSolidFactor = isThinWalledBrickPlate ? 1.0 : 0.45;
 

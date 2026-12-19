@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, Sparkles } from 'lucide-react';
 import { PRESET_TEMPLATES } from './engine/presets';
 import { quantizeGridColors } from './engine/palette';
@@ -10,6 +10,7 @@ import {
   resampleVoxelGrid,
 } from './engine/voxelEngine';
 import {
+  autoEnhancePhotoImageData,
   convertImageDataTo2DMosaicGrid,
   convertImageDataTo3DSculptureGrid,
   project3DGridTo2DMosaicGrid,
@@ -34,6 +35,7 @@ import { StudioTab } from './components/StudioTab';
 import { DesktopAiModal } from './components/DesktopAiModal';
 import { useI18n } from './i18n/i18n';
 import { getLocalizedColorName, getLocalizedModelMeta } from './i18n/catalog';
+import { buildAiRequestHeaders, loadUserGeminiApiKey } from './utils/userApiKey';
 
 const AssemblyTab = lazy(() =>
   import('./components/AssemblyTab').then((m) => ({ default: m.AssemblyTab })),
@@ -74,7 +76,7 @@ function getGridMaxDimension(grid: VoxelGrid): number {
     : Math.max(grid.width, grid.height, grid.depth);
 }
 
-function formatImageFileTitle(fileName?: string | null): string | null {
+function formatImageFileTitle(fileName?: string | null, lang: 'tr' | 'en' = 'tr'): string | null {
   if (!fileName) return null;
   const stem = fileName
     .replace(/\.[^.]+$/, '')
@@ -85,7 +87,14 @@ function formatImageFileTitle(fileName?: string | null): string | null {
     return null;
   }
   const clipped = stem.length > 44 ? stem.slice(0, 44).trim() : stem;
-  return clipped.charAt(0).toLocaleUpperCase('tr-TR') + clipped.slice(1);
+  return clipped.charAt(0).toLocaleUpperCase(lang === 'en' ? 'en-US' : 'tr-TR') + clipped.slice(1);
+}
+
+interface HistoryEntry {
+  grid: VoxelGrid;
+  meta: { title: string; description: string };
+  unquantizedSource: VoxelGrid | null;
+  localMode: 'image-3d' | 'image-2d' | null;
 }
 
 export default function App() {
@@ -125,11 +134,11 @@ export default function App() {
   const [rawGrid, setRawGrid] = useState<VoxelGrid>(() =>
     initialBoot.saved ? initialBoot.saved.rawGrid : initialBoot.defaultRaw!,
   );
-  const [undoStack, setUndoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
-  const [redoStack, setRedoStack] = useState<Array<{ grid: VoxelGrid; meta: { title: string; description: string } }>>([]);
+  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
 
   // Studio controls
-  const [promptText, setPromptText] = useState('');
+  const [promptText, setPromptText] = useState(() => initialBoot.saved?.promptText ?? '');
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [uploadedImageName, setUploadedImageName] = useState<string | null>(null);
   const [style, setStyle] = useState<DesignStyle>(() => initialBoot.saved?.style ?? 'blockfig');
@@ -152,19 +161,23 @@ export default function App() {
   const [buildAnimNonce, setBuildAnimNonce] = useState<number>(0);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(() =>
     initialBoot.saved?.savedAt
-      ? new Date(initialBoot.saved.savedAt).toLocaleTimeString('tr-TR', {
+      ? new Date(initialBoot.saved.savedAt).toLocaleTimeString(lang === 'en' ? 'en-US' : 'tr-TR', {
           hour: '2-digit',
           minute: '2-digit',
         })
       : null,
   );
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [serverAiConfigured, setServerAiConfigured] = useState<boolean>(false);
+  const [byokBackendSupported, setByokBackendSupported] = useState<boolean>(true);
+  const [userApiKey, setUserApiKey] = useState<string>(() => loadUserGeminiApiKey().key);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
   const [desktopAiModalOpen, setDesktopAiModalOpen] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<number>(0);
+  const imageTaskSeqRef = useRef<number>(0);
   // Tracks the last prompt that produced a model so uploading a fresh image never inherits a stale title
   const lastCommittedPromptRef = useRef<string>('');
 
@@ -193,30 +206,39 @@ export default function App() {
   const refreshAiHealth = useCallback(async () => {
     try {
       const r = await fetch('/api/health', { cache: 'no-store' });
-      const d = r.ok ? ((await r.json()) as { aiConfigured?: boolean }) : null;
-      setAiAvailable(Boolean(d && d.aiConfigured === true));
+      const d = r.ok
+        ? ((await r.json()) as {
+            aiConfigured?: boolean;
+            serverAiConfigured?: boolean;
+            byokSupported?: boolean;
+            mode?: string;
+          })
+        : null;
+      const hostKey = Boolean(d && (d.serverAiConfigured === true || d.aiConfigured === true));
+      const supportsByok = Boolean(d && d.mode !== 'static' && d.byokSupported !== false);
+      setServerAiConfigured(hostKey);
+      setByokBackendSupported(supportsByok);
+      setAiAvailable(hostKey);
     } catch {
+      setServerAiConfigured(false);
+      setByokBackendSupported(false);
       setAiAvailable(false);
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/health', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { aiConfigured?: boolean } | null) => {
-        if (active) {
-          setAiAvailable(Boolean(d && d.aiConfigured === true));
-        }
-      })
-      .catch(() => {
-        if (active) setAiAvailable(false);
-      });
+    void refreshAiHealth();
     return () => {
-      active = false;
+      activeRequestIdRef.current += 1;
+      imageTaskSeqRef.current += 1;
       abortControllerRef.current?.abort();
     };
-  }, []);
+  }, [refreshAiHealth]);
+
+  const effectiveAiAvailable: boolean | null =
+    aiAvailable === null
+      ? null
+      : serverAiConfigured || (Boolean(userApiKey) && byokBackendSupported);
 
   // Debounced autosave of current project & settings to localStorage
   useEffect(() => {
@@ -243,12 +265,16 @@ export default function App() {
       });
       if (saveAutosavedProject(json)) {
         setLastSavedAt(
-          new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+          new Date().toLocaleTimeString(lang === 'en' ? 'en-US' : 'tr-TR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
         );
       }
     }, 550);
     return () => window.clearTimeout(timer);
   }, [
+    lang,
     modelMeta,
     activePresetId,
     promptText,
@@ -278,12 +304,14 @@ export default function App() {
     [activePresetId, modelMeta, lang],
   );
 
+  const deferredPitchMm = useDeferredValue(pitchMm);
+  const deferredToleranceMm = useDeferredValue(toleranceMm);
   const builtModel = useMemo(() => {
     const base = buildModelFromGrid(connectedRawGrid, localizedMeta, {
       hollowEnabled,
       sideLocksEnabled,
-      pitchMm,
-      toleranceMm,
+      pitchMm: deferredPitchMm,
+      toleranceMm: deferredToleranceMm,
       printProfile,
       skipConnectivity: true,
     });
@@ -293,9 +321,10 @@ export default function App() {
       bom: base.bom.map((row) => ({
         ...row,
         colorName: getLocalizedColorName(row.colorId, row.colorName, lang),
+        typeLabel: row.typeLabel.replace(/ \(Kilitli\)$/, ' (Locked)'),
       })),
     };
-  }, [connectedRawGrid, localizedMeta, hollowEnabled, sideLocksEnabled, pitchMm, toleranceMm, printProfile, lang]);
+  }, [connectedRawGrid, localizedMeta, hollowEnabled, sideLocksEnabled, deferredPitchMm, deferredToleranceMm, printProfile, lang]);
 
   const commitNewGrid = useCallback(
     (
@@ -306,7 +335,12 @@ export default function App() {
       if (!options?.skipUndoPush) {
         setUndoStack((prev) => [
           ...prev.slice(-24),
-          { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } },
+          {
+            grid: cloneVoxelGrid(rawGrid),
+            meta: { ...modelMeta },
+            unquantizedSource: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
+            localMode: localImageModeRef.current,
+          },
         ]);
         setRedoStack([]);
       }
@@ -316,11 +350,12 @@ export default function App() {
       setRawGrid(nextGrid);
       if (nextMeta) setModelMeta(nextMeta);
     },
-    [rawGrid, modelMeta],
+    [rawGrid, modelMeta, sourceUnquantizedGrid],
   );
 
   const abortInFlightAi = () => {
     activeRequestIdRef.current += 1;
+    imageTaskSeqRef.current += 1;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -331,10 +366,19 @@ export default function App() {
   const handleUndo = () => {
     if (undoStack.length === 0) return;
     const previous = undoStack[undoStack.length - 1];
-    localImageModeRef.current = null;
-    setRedoStack((r) => [...r, { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } }]);
+    imageTaskSeqRef.current += 1;
+    localImageModeRef.current = previous.localMode;
+    setRedoStack((r) => [
+      ...r,
+      {
+        grid: cloneVoxelGrid(rawGrid),
+        meta: { ...modelMeta },
+        unquantizedSource: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
+        localMode: localImageModeRef.current,
+      },
+    ]);
     setUndoStack((u) => u.slice(0, -1));
-    setSourceUnquantizedGrid(null);
+    setSourceUnquantizedGrid(previous.unquantizedSource);
     setRawGrid(previous.grid);
     setModelMeta(previous.meta);
     setTargetStuds(getGridMaxDimension(previous.grid));
@@ -343,10 +387,19 @@ export default function App() {
   const handleRedo = () => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
-    localImageModeRef.current = null;
-    setUndoStack((u) => [...u, { grid: cloneVoxelGrid(rawGrid), meta: { ...modelMeta } }]);
+    imageTaskSeqRef.current += 1;
+    localImageModeRef.current = next.localMode;
+    setUndoStack((u) => [
+      ...u,
+      {
+        grid: cloneVoxelGrid(rawGrid),
+        meta: { ...modelMeta },
+        unquantizedSource: sourceUnquantizedGrid ? cloneVoxelGrid(sourceUnquantizedGrid) : null,
+        localMode: localImageModeRef.current,
+      },
+    ]);
     setRedoStack((r) => r.slice(0, -1));
-    setSourceUnquantizedGrid(null);
+    setSourceUnquantizedGrid(next.unquantizedSource);
     setRawGrid(next.grid);
     setModelMeta(next.meta);
     setTargetStuds(getGridMaxDimension(next.grid));
@@ -356,6 +409,7 @@ export default function App() {
     if (isGenerating) return;
     const found = PRESET_TEMPLATES.find((p) => p.id === presetId);
     if (!found) return;
+    imageTaskSeqRef.current += 1;
     saved3DStateRef.current = null;
     localImageModeRef.current = null;
     setActivePresetId(found.id);
@@ -410,8 +464,8 @@ export default function App() {
 
   const handleImportProjectJson = async (file: File) => {
     if (isGenerating) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage(tx('Proje dosyası 5 MB sınırını aşıyor.', 'Project file exceeds the 5 MB limit.'));
+    if (file.size > 8 * 1024 * 1024) {
+      setErrorMessage(tx('Proje dosyası 8 MB sınırını aşıyor.', 'Project file exceeds the 8 MB limit.'));
       return;
     }
     try {
@@ -427,8 +481,10 @@ export default function App() {
         return;
       }
       saved3DStateRef.current = null;
+      imageTaskSeqRef.current += 1;
       localImageModeRef.current = null;
       setActivePresetId(loaded.activePresetId);
+      setPromptText(loaded.promptText);
       setStyle(loaded.style);
       setScale(loaded.scale);
       setTargetStuds(loaded.targetStuds);
@@ -470,22 +526,25 @@ export default function App() {
         getGridMaxDimension(sourceUnquantizedGrid) === targetStuds
           ? sourceUnquantizedGrid
           : resampleVoxelGrid(sourceUnquantizedGrid, targetStuds);
-      setRawGrid(quantizeGridColors(base, nextLimit));
+      commitNewGrid(quantizeGridColors(base, nextLimit), undefined, { skipUndoPush: true });
     } else if (activePresetId) {
       const found = PRESET_TEMPLATES.find((p) => p.id === activePresetId);
       if (found) {
         const fullSource = rasterizeRecipe(found.recipe, 16);
-        setSourceUnquantizedGrid(fullSource);
         const base =
           getGridMaxDimension(fullSource) === targetStuds
             ? fullSource
             : resampleVoxelGrid(fullSource, targetStuds);
-        setRawGrid(quantizeGridColors(base, nextLimit));
+        commitNewGrid(quantizeGridColors(base, nextLimit), undefined, {
+          skipUndoPush: true,
+          unquantizedSource: fullSource,
+        });
       }
     } else {
       const snapshot = cloneVoxelGrid(rawGrid);
-      setSourceUnquantizedGrid(snapshot);
-      setRawGrid(quantizeGridColors(snapshot, nextLimit));
+      commitNewGrid(quantizeGridColors(snapshot, nextLimit), undefined, {
+        unquantizedSource: snapshot,
+      });
     }
   };
 
@@ -527,6 +586,7 @@ export default function App() {
       }, 8000);
 
       const processLoadedImage = (img: HTMLImageElement) => {
+        if (settled) return;
         try {
           const canvas = document.createElement('canvas');
           const maxDim = 640;
@@ -572,8 +632,9 @@ export default function App() {
     fallbackNotice?: string,
     overrides?: { scale?: ScalePreset; targetStuds?: number; skipUndoPush?: boolean },
   ): Promise<boolean> => {
+    const taskSeq = ++imageTaskSeqRef.current;
     const imageData = await loadImageDataFromUrl(dataUrl);
-    if (!imageData) return false;
+    if (!imageData || imageTaskSeqRef.current !== taskSeq) return false;
     try {
       const targetScale = overrides?.scale ?? scale;
       const resolvedStuds = overrides?.targetStuds ?? DEFAULT_STUDS_2D[targetScale];
@@ -650,8 +711,9 @@ export default function App() {
       skipUndoPush?: boolean;
     },
   ): Promise<boolean> => {
+    const taskSeq = ++imageTaskSeqRef.current;
     const imageData = await loadImageDataFromUrl(dataUrl);
-    if (!imageData) return false;
+    if (!imageData || imageTaskSeqRef.current !== taskSeq) return false;
     try {
       const targetStyle = overrides?.style ?? style;
       const targetScale = overrides?.scale ?? scale;
@@ -824,11 +886,12 @@ export default function App() {
     if (isGenerating) return;
     setUploadedImage(nextUrl);
     if (!nextUrl) {
+      imageTaskSeqRef.current += 1;
       setUploadedImageName(null);
       decodedImageCacheRef.current = null;
       localImageModeRef.current = null;
     } else {
-      const formatted = formatImageFileTitle(fileName);
+      const formatted = formatImageFileTitle(fileName, lang);
       if (fileName !== undefined) {
         setUploadedImageName(formatted);
       }
@@ -855,6 +918,7 @@ export default function App() {
       scale,
       maxColors,
       variationSeed,
+      language: lang,
     });
     const fullSource = rasterizeRecipe(recipe, 16);
     const desiredStuds = Math.max(
@@ -866,6 +930,7 @@ export default function App() {
         ? fullSource
         : resampleVoxelGrid(fullSource, desiredStuds);
     const nextGrid = quantizeGridColors(sized, maxColors);
+    imageTaskSeqRef.current += 1;
     saved3DStateRef.current = null;
     localImageModeRef.current = null;
     setActivePresetId(null);
@@ -916,8 +981,8 @@ export default function App() {
       return;
     }
 
-    // In static/offline deployments without a backend AI proxy, run local 3D directly with zero 404s
-    if (aiAvailable === false) {
+    // In static/offline deployments without a backend AI proxy or key, run local 3D directly with zero 404s
+    if (!effectiveAiAvailable) {
       const nextSeed = variation ? variationCount + 1 : undefined;
       if (variation) setVariationCount((v) => v + 1);
       if (uploadedImage) {
@@ -949,10 +1014,36 @@ export default function App() {
     if (variation) setVariationCount((v) => v + 1);
 
     try {
+      let imageForAi = uploadedImage ?? undefined;
       let imageMimeType = 'image/png';
       if (uploadedImage && uploadedImage.startsWith('data:')) {
         const mimeMatch = uploadedImage.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
         if (mimeMatch) imageMimeType = mimeMatch[1];
+        // Gently brighten dark / low-contrast / hazy selfies for Gemini vision (keeps original thumbnail intact)
+        const imgData = await loadImageDataFromUrl(uploadedImage);
+        if (activeRequestIdRef.current !== reqId) return;
+        if (imgData) {
+          const enhanced = autoEnhancePhotoImageData(imgData);
+          if (enhanced !== imgData) {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = enhanced.width;
+              canvas.height = enhanced.height;
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                const pixels =
+                  enhanced.data instanceof Uint8ClampedArray
+                    ? new Uint8ClampedArray(enhanced.data)
+                    : new Uint8ClampedArray(enhanced.data);
+                ctx.putImageData(new ImageData(pixels, enhanced.width, enhanced.height), 0, 0);
+                imageForAi = canvas.toDataURL('image/jpeg', 0.9);
+                imageMimeType = 'image/jpeg';
+              }
+            } catch {
+              // fallback silently to original image
+            }
+          }
+        }
       }
 
       const refineFromModel =
@@ -967,11 +1058,11 @@ export default function App() {
 
       const response = await fetch('/api/generate-brick-model', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAiRequestHeaders(userApiKey),
         signal: controller.signal,
         body: JSON.stringify({
           prompt: effectivePrompt,
-          imageBase64: uploadedImage ?? undefined,
+          imageBase64: imageForAi,
           imageMimeType,
           style,
           scale,
@@ -1234,6 +1325,16 @@ export default function App() {
           <div
             role="tablist"
             aria-label={tx('Çalışma sekmeleri', 'Workspace tabs')}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+              e.preventDefault();
+              const idx = NAV_TABS.findIndex((t) => t.key === activeTab);
+              const nextIdx =
+                e.key === 'ArrowRight'
+                  ? (idx + 1) % NAV_TABS.length
+                  : (idx - 1 + NAV_TABS.length) % NAV_TABS.length;
+              setActiveTab(NAV_TABS[nextIdx].key);
+            }}
             className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-5 h-full"
           >
             {NAV_TABS.map((tab) => {
@@ -1241,9 +1342,12 @@ export default function App() {
               return (
                 <button
                   key={tab.key}
+                  id={`bk-tab-${tab.key}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls={`bk-panel-${tab.key}`}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setActiveTab(tab.key)}
                   className={`relative h-full inline-flex items-center px-1.5 sm:px-2 text-[11.5px] sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
@@ -1270,19 +1374,27 @@ export default function App() {
             {printProfile === 'eco' ? tx('Ekonomik', 'Eco') : tx('Standart', 'Standard')} · ~
             {builtModel.stats.estimatedGramsPla} g
           </span>
-          {aiAvailable !== true && (
+          {aiAvailable !== null && !serverAiConfigured && (
             <button
               type="button"
               onClick={() => setDesktopAiModalOpen(true)}
               data-testid="header-ai-mode-btn"
               title={tx(
-                'AI Modu & Masaüstü Uygulama Kurulumu',
-                'AI Mode & Desktop App Setup',
+                'Kendi Gemini API Anahtarını Gir / AI Modu Ayarları',
+                'Enter Your Own Gemini API Key / AI Mode Settings',
               )}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E]/50 hover:bg-[#FFF8F6] text-[#1E2022] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                effectiveAiAvailable
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#14532D]'
+                  : 'border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E]/50 hover:bg-[#FFF8F6] text-[#1E2022]'
+              }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#D9381E]" />
-              {tx('AI Modu', 'AI Mode')}
+              <Sparkles
+                className={`w-3.5 h-3.5 ${effectiveAiAvailable ? 'text-[#15803D]' : 'text-[#D9381E]'}`}
+              />
+              {effectiveAiAvailable
+                ? tx('API Anahtarı ✓', 'API Key ✓')
+                : tx('AI / API Anahtarı', 'AI / API Key')}
             </button>
           )}
           <div
@@ -1332,7 +1444,13 @@ export default function App() {
       {/* Active Workspace Tab */}
       <div className="flex-1 min-h-0 overflow-hidden">
         {activeTab === 'studio' && (
-          <div key="tab-studio" className="h-full w-full bk-tab-enter">
+          <div
+            key="tab-studio"
+            id="bk-panel-studio"
+            role="tabpanel"
+            aria-labelledby="bk-tab-studio"
+            className="h-full w-full bk-tab-enter"
+          >
             <StudioTab
               model={builtModel}
               activePresetId={activePresetId}
@@ -1356,8 +1474,7 @@ export default function App() {
               printProfile={printProfile}
               onPrintProfileChange={handlePrintProfileChange}
               isGenerating={isGenerating}
-              aiAvailable={aiAvailable}
-              onOpenDesktopAiModal={() => setDesktopAiModalOpen(true)}
+              aiAvailable={effectiveAiAvailable}
               errorMessage={errorMessage}
               infoMessage={infoMessage}
               onClearError={() => {
@@ -1389,15 +1506,28 @@ export default function App() {
             }
           >
             {activeTab === 'assembly' && (
-              <div key="tab-assembly" className="h-full w-full bk-tab-enter">
+              <div
+                key="tab-assembly"
+                id="bk-panel-assembly"
+                role="tabpanel"
+                aria-labelledby="bk-tab-assembly"
+                className="h-full w-full bk-tab-enter"
+              >
                 <AssemblyTab model={builtModel} />
               </div>
             )}
 
             {activeTab === 'editor' && (
-              <div key="tab-editor" className="h-full w-full bk-tab-enter">
+              <div
+                key="tab-editor"
+                id="bk-panel-editor"
+                role="tabpanel"
+                aria-labelledby="bk-tab-editor"
+                className="h-full w-full bk-tab-enter"
+              >
                 <EditorTab
                   model={builtModel}
+                  editableGrid={rawGrid}
                   onGridCommit={(next, isStrokeContinuation) => {
                     localImageModeRef.current = null;
                     setActivePresetId(null);
@@ -1417,7 +1547,13 @@ export default function App() {
             )}
 
             {activeTab === 'print' && (
-              <div key="tab-print" className="h-full w-full bk-tab-enter">
+              <div
+                key="tab-print"
+                id="bk-panel-print"
+                role="tabpanel"
+                aria-labelledby="bk-tab-print"
+                className="h-full w-full bk-tab-enter"
+              >
                 <PrintExportTab
                   model={builtModel}
                   exportMode={exportMode}
@@ -1448,6 +1584,13 @@ export default function App() {
       <DesktopAiModal
         open={desktopAiModalOpen}
         onClose={() => setDesktopAiModalOpen(false)}
+        userApiKey={userApiKey}
+        onUserApiKeyChange={(nextKey) => {
+          setUserApiKey(nextKey);
+          void refreshAiHealth();
+        }}
+        serverAiConfigured={serverAiConfigured}
+        byokBackendSupported={byokBackendSupported}
         onAiActivated={() => {
           void refreshAiHealth();
           setInfoMessage(
