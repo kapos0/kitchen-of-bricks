@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Sparkles } from 'lucide-react';
+import { Download, Loader2, MonitorDown, Sparkles } from 'lucide-react';
+import { CREATOR_INFO } from './config/creator';
 import { PRESET_TEMPLATES } from './engine/presets';
 import { quantizeGridColors } from './engine/palette';
 import {
@@ -1293,10 +1294,13 @@ export default function App() {
     }
   };
 
+  const isElectron =
+    typeof window !== 'undefined' && Boolean(window.brickKitchenDesktop?.isElectron);
+
   return (
     <div className="flex flex-col min-h-dvh lg:h-dvh w-full overflow-x-clip lg:overflow-hidden bg-[#F7F7F5] text-[#1E2022]">
       {/* Top Bar Contract: Single Row on Desktop (Brand | 4 Nav Tabs | 1 Primary Action), sticky 2-row wrap on mobile */}
-      <header className="sticky top-0 z-30 lg:static shrink-0 bg-white border-b border-[#E4E4DF] px-3 sm:px-4 lg:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-2 sm:gap-x-4 md:gap-x-6 md:h-14">
+      <header className="sticky top-0 z-30 lg:static shrink-0 bg-white border-b border-[#E4E4DF] px-3 sm:px-4 xl:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-2 sm:gap-x-3 xl:gap-x-5 md:h-14">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
@@ -1335,7 +1339,7 @@ export default function App() {
                   : (idx - 1 + NAV_TABS.length) % NAV_TABS.length;
               setActiveTab(NAV_TABS[nextIdx].key);
             }}
-            className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-5 h-full"
+            className="flex items-center justify-between md:justify-start w-full md:w-auto gap-1 sm:gap-2 xl:gap-5 h-full"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.key;
@@ -1349,7 +1353,7 @@ export default function App() {
                   aria-controls={`bk-panel-${tab.key}`}
                   tabIndex={active ? 0 : -1}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`relative h-full inline-flex items-center px-1.5 sm:px-2 text-[11.5px] sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative h-full inline-flex items-center px-1.5 xl:px-2 text-[11.5px] sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'text-[#1E2022] font-semibold'
                       : 'text-[#5C6166] hover:text-[#1E2022]'
@@ -1368,12 +1372,32 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Zone 3: AI Mode Status (hidden once active) + Language Switcher + Primary Action */}
-        <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-2">
+        {/* Zone 3: Desktop App Download (web only) + AI Mode Status (hidden when server key active) + Language Switcher + Primary Action */}
+        <div className="order-2 md:order-3 h-12 md:h-full shrink-0 flex items-center gap-1.5 sm:gap-2">
           <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F4F4F0] text-[11px] font-mono tabular-nums text-[#5C6166]">
             {printProfile === 'eco' ? tx('Ekonomik', 'Eco') : tx('Standart', 'Standard')} · ~
             {builtModel.stats.estimatedGramsPla} g
           </span>
+          {!isElectron && (
+            <a
+              href={CREATOR_INFO.releasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="header-desktop-download-link"
+              aria-label={tx(
+                'Masaüstü Sürümünü İndir (Windows / Linux)',
+                'Download Desktop App (Windows / Linux)',
+              )}
+              title={tx(
+                'Masaüstü Sürümünü İndir (Windows / Linux)',
+                'Download Desktop App (Windows / Linux)',
+              )}
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#1E2022]/30 hover:bg-[#F2F2EC] text-[#1E2022] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <MonitorDown className="w-3.5 h-3.5 text-[#5C6166]" />
+              <span className="hidden xl:inline">{tx('Masaüstü', 'Desktop')}</span>
+            </a>
+          )}
           {aiAvailable !== null && !serverAiConfigured && (
             <button
               type="button"
