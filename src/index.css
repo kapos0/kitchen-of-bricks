@@ -10,10 +10,18 @@
   html,
   body,
   #root {
-    height: 100%;
+    min-height: 100%;
     font-family: var(--font-sans);
     background-color: #f7f7f5;
     color: #1e2022;
+  }
+
+  @media (min-width: 1024px) {
+    html,
+    body,
+    #root {
+      height: 100%;
+    }
   }
 
   h1,
@@ -22,6 +30,15 @@
   .font-display {
     font-family: var(--font-display);
   }
+}
+
+/* Hide scrollbars cleanly on horizontal chip/tab strips while keeping touch scrolling */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Custom subtle scrollbars for side panels */

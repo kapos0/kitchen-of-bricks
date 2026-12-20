@@ -1989,7 +1989,7 @@ export const BrickViewport3D: React.FC<BrickViewport3DProps> = ({
 
   return (
     <div
-      className="relative w-full h-full min-h-[340px] bg-[#EFEFEA] select-none overflow-hidden"
+      className="relative w-full h-full min-h-[240px] lg:min-h-[340px] bg-[#EFEFEA] select-none overflow-hidden"
       data-testid={testId}
       data-model-title={model.title}
       data-brick-count={model.stats.brickCount}

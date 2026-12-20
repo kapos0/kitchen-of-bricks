@@ -15,7 +15,7 @@ export const LazyBrickViewport3D: React.FC<BrickViewport3DProps> = (props) => {
     <Suspense
       fallback={
         <div
-          className="w-full h-full min-h-[340px] bg-[#EFEFEA] flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#5C6166]"
+          className="w-full h-full min-h-[240px] lg:min-h-[340px] bg-[#EFEFEA] flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#5C6166]"
           data-testid={props.testId ?? 'brick-viewport-3d'}
         >
           <Loader2 className="w-5 h-5 animate-spin text-[#D9381E]" />

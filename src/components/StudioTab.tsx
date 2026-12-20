@@ -341,10 +341,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       : 0;
 
   return (
-    <div className="flex flex-col lg:flex-row h-full min-h-0 overflow-hidden">
-      {/* Left Design Workbench Sidebar */}
-      <aside className="w-full lg:w-[364px] xl:w-[384px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto">
-        <div className="p-5 space-y-5">
+    <div className="flex flex-col lg:flex-row lg:h-full lg:min-h-0 lg:overflow-hidden">
+      {/* Left Design Workbench Sidebar (below 3D stage on mobile for instant visual feedback) */}
+      <aside className="order-2 lg:order-1 w-full lg:w-[364px] xl:w-[384px] lg:shrink-0 bg-white border-t lg:border-t-0 lg:border-r border-[#E4E4DF] lg:overflow-y-auto">
+        <div className="p-4 sm:p-5 space-y-5">
           {/* Prompt & Image Input */}
           <section className="space-y-3">
             <div>
@@ -1127,10 +1127,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
       </aside>
 
       {/* Main 3D Stage */}
-      <main className="flex-1 flex flex-col min-w-0 min-h-[420px] bg-[#EFEFEA] relative">
+      <main className="order-1 lg:order-2 flex-1 flex flex-col min-w-0 lg:min-h-[420px] bg-[#EFEFEA] relative">
         {/* Top Clean Unboxed Summary Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3 bg-white border-b border-[#E4E4DF]">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 sm:px-5 py-2.5 sm:py-3 bg-white border-b border-[#E4E4DF]">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
             <h1 className="font-display text-base font-semibold text-[#1E2022] truncate">
               {model.title}
             </h1>
@@ -1228,7 +1228,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
         </div>
 
         {/* 3D Canvas Container */}
-        <div className="flex-1 relative min-h-0">
+        <div className="relative h-[300px] sm:h-[360px] lg:h-auto lg:flex-1 lg:min-h-0 overflow-hidden">
           {isGenerating && (
             <div
               role="status"
@@ -1256,10 +1256,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({
         </div>
 
         {/* Bottom Docked Camera + Animation + Layer Cutaway Controls (Solid surface, no backdrop-blur over WebGL) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-white border-t border-[#E4E4DF]">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-5 py-2.5 sm:py-3 bg-white border-t border-[#E4E4DF]">
           {/* Camera Shortcuts */}
           <div
-            className="flex items-center gap-1 flex-wrap"
+            className="flex items-center gap-1 flex-wrap max-w-full"
             role="group"
             aria-label={tx('Kamera açıları', 'Camera views')}
           >
@@ -1331,7 +1331,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({
           </div>
 
           {/* Layer Cutaway Slider */}
-          <div className="flex items-center gap-3 flex-1 min-w-[200px] max-w-xs">
+          <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[#5C6166] whitespace-nowrap">
               <Layers className="w-3.5 h-3.5 text-[#D9381E]" />
               <label htmlFor="studio-layer-slider">{tx('Katman Kesiti', 'Layer Slice')}</label>

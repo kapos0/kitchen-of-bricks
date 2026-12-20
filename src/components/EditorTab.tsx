@@ -337,14 +337,14 @@ export const EditorTab: React.FC<EditorTabProps> = ({
 
   return (
     <div
-      className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]"
+      className="flex flex-col lg:h-full lg:min-h-0 lg:overflow-hidden bg-[#F7F7F5]"
       onPointerUp={() => {
         isPaintingRef.current = false;
         strokeCommittedRef.current = false;
       }}
     >
       {/* Editor Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 bg-white border-b border-[#E4E4DF]">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2 sm:py-2.5 bg-white border-b border-[#E4E4DF]">
         <div className="flex flex-wrap items-center gap-2">
           {/* Tools */}
           <div
@@ -462,9 +462,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       </div>
 
       {/* Main Split: Left 2D Voxel Grid + Palette | Right Live 3D Preview */}
-      <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      <main className="flex-1 flex flex-col lg:flex-row lg:min-h-0 lg:overflow-hidden">
         {/* Left: 2D Grid & Palette */}
-        <div className="w-full lg:w-[54%] flex flex-col min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto p-5 space-y-5">
+        <div className="w-full lg:w-[54%] flex flex-col lg:min-h-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] lg:overflow-y-auto p-3 sm:p-5 space-y-4 sm:space-y-5">
           {/* Interactive 2D Grid */}
           <div>
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
@@ -659,7 +659,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               <span className="text-[11px] font-medium text-[#5C6166]">
                 {tx('Tüm Filament Paleti', 'Full Filament Palette')}
               </span>
-              <div className="grid grid-cols-10 sm:grid-cols-13 gap-1.5">
+              <div className="grid grid-cols-8 sm:grid-cols-10 md:grid-cols-13 gap-1.5">
                 {PLA_PALETTE.map((c) => {
                   const cLabel = getLocalizedColorName(c.id, c.name, lang);
                   return (
@@ -688,8 +688,8 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         </div>
 
         {/* Right: Live 3D Preview with Active Layer Highlight */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-[300px] bg-[#EFEFEA]">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
+        <div className="flex-1 flex flex-col min-w-0 bg-[#EFEFEA]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-2.5 bg-white border-b border-[#E4E4DF] text-xs">
             <div className="flex items-center gap-2">
               <span className="font-display font-semibold text-[#1E2022]">
                 {tx('Canlı 3B Önizleme', 'Live 3D Preview')}
@@ -715,7 +715,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               {tx('renk', 'colors')} · ~{model.stats.estimatedGramsPla} g PLA
             </span>
           </div>
-          <div className="flex-1 min-h-0">
+          <div className="relative h-[280px] sm:h-[340px] lg:h-auto lg:flex-1 lg:min-h-0 overflow-hidden">
             <LazyBrickViewport3D
               model={model}
               mode="studio"

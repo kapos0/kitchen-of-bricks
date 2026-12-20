@@ -601,10 +601,10 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
-      {/* Left Unified Print, Calibration, Printer Bed & Cost Sidebar */}
-      <aside className="w-full lg:w-[400px] xl:w-[424px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E4E4DF] overflow-y-auto">
-        <div className="p-5 space-y-5">
+    <div className="flex flex-col lg:flex-row lg:h-full lg:min-h-0 lg:overflow-hidden bg-[#F7F7F5]">
+      {/* Left Unified Print, Calibration, Printer Bed & Cost Sidebar (below preview on mobile) */}
+      <aside className="order-2 lg:order-1 w-full lg:w-[400px] xl:w-[424px] lg:shrink-0 bg-white border-t lg:border-t-0 lg:border-r border-[#E4E4DF] lg:overflow-y-auto">
+        <div className="p-4 sm:p-5 space-y-5">
           {/* 1. Export Mode Switcher (Mod A: 3B Parçalı | Mod B: Monolitik | Mod C: 2B Mozaik) */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1329,8 +1329,8 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
       </aside>
 
       {/* Right Main Workspace: Live 3D Printer Bed Preview + STL Downloads & BOM */}
-      <main className="flex-1 min-w-0 overflow-y-auto">
-        <div className="max-w-5xl mx-auto p-5 space-y-5">
+      <main className="order-1 lg:order-2 flex-1 min-w-0 lg:overflow-y-auto">
+        <div className="max-w-5xl mx-auto p-3 sm:p-5 space-y-4 sm:space-y-5">
           {/* Live 3D Printer Bed Preview Card (Merged Printer Preview!) */}
           <section
             ref={previewCardRef}
@@ -1439,7 +1439,7 @@ export const PrintExportTab: React.FC<PrintExportTabProps> = ({
             )}
 
             {/* 3D WebGL Printer Bed Viewport */}
-            <div className="h-[340px] sm:h-[400px] bg-[#EFEFEA] relative">
+            <div className="h-[280px] sm:h-[360px] lg:h-[400px] bg-[#EFEFEA] relative overflow-hidden">
               <LazyBrickViewport3D
                 model={activeModel}
                 mode="printer"

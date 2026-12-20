@@ -1294,9 +1294,9 @@ export default function App() {
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#F7F7F5] text-[#1E2022]">
-      {/* Top Bar Contract: Single Row on Desktop (Brand | 4 Nav Tabs | 1 Primary Action), clean 2-row wrap on mobile */}
-      <header className="shrink-0 bg-white border-b border-[#E4E4DF] px-4 lg:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 md:gap-x-6 md:h-14">
+    <div className="flex flex-col min-h-dvh lg:h-dvh w-full overflow-x-clip lg:overflow-hidden bg-[#F7F7F5] text-[#1E2022]">
+      {/* Top Bar Contract: Single Row on Desktop (Brand | 4 Nav Tabs | 1 Primary Action), sticky 2-row wrap on mobile */}
+      <header className="sticky top-0 z-30 lg:static shrink-0 bg-white border-b border-[#E4E4DF] px-3 sm:px-4 lg:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-2 sm:gap-x-4 md:gap-x-6 md:h-14">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
@@ -1320,7 +1320,7 @@ export default function App() {
         {/* Zone 2: 4 Clean Single-Line Navigation Tabs */}
         <nav
           aria-label={tx('Ana sekmeler', 'Main tabs')}
-          className="order-3 md:order-2 w-full md:w-auto flex items-center overflow-x-auto no-scrollbar h-10 md:h-full border-t border-[#EFEFEA] md:border-t-0 -mx-4 px-4 md:mx-0 md:px-0"
+          className="order-3 md:order-2 w-full md:w-auto flex items-center overflow-x-auto no-scrollbar h-10 md:h-full border-t border-[#EFEFEA] md:border-t-0 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0"
         >
           <div
             role="tablist"
@@ -1379,11 +1379,15 @@ export default function App() {
               type="button"
               onClick={() => setDesktopAiModalOpen(true)}
               data-testid="header-ai-mode-btn"
+              aria-label={tx(
+                'Kendi Gemini API Anahtarını Gir / AI Modu Ayarları',
+                'Enter Your Own Gemini API Key / AI Mode Settings',
+              )}
               title={tx(
                 'Kendi Gemini API Anahtarını Gir / AI Modu Ayarları',
                 'Enter Your Own Gemini API Key / AI Mode Settings',
               )}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 effectiveAiAvailable
                   ? 'border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#14532D]'
                   : 'border-[#E4E4DF] bg-[#FAFAF8] hover:border-[#D9381E]/50 hover:bg-[#FFF8F6] text-[#1E2022]'
@@ -1392,9 +1396,11 @@ export default function App() {
               <Sparkles
                 className={`w-3.5 h-3.5 ${effectiveAiAvailable ? 'text-[#15803D]' : 'text-[#D9381E]'}`}
               />
-              {effectiveAiAvailable
-                ? tx('API Anahtarı ✓', 'API Key ✓')
-                : tx('AI / API Anahtarı', 'AI / API Key')}
+              <span className="hidden sm:inline">
+                {effectiveAiAvailable
+                  ? tx('API Anahtarı ✓', 'API Key ✓')
+                  : tx('AI / API Anahtarı', 'AI / API Key')}
+              </span>
             </button>
           )}
           <div
@@ -1433,23 +1439,25 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('print')}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label={tx('STL Dışa Aktar', 'Export STL')}
+            className="inline-flex items-center gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#1E2022] hover:bg-[#34383C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            {tx('STL Dışa Aktar', 'Export STL')}
+            <span>{tx('STL', 'STL')}</span>
+            <span className="hidden sm:inline">{tx('Dışa Aktar', 'Export')}</span>
           </button>
         </div>
       </header>
 
-      {/* Active Workspace Tab */}
-      <div className="flex-1 min-h-0 overflow-hidden">
+      {/* Active Workspace Tab (full-document scroll on mobile, independent split panes on desktop lg+) */}
+      <div className="flex-1 min-h-0 lg:overflow-hidden">
         {activeTab === 'studio' && (
           <div
             key="tab-studio"
             id="bk-panel-studio"
             role="tabpanel"
             aria-labelledby="bk-tab-studio"
-            className="h-full w-full bk-tab-enter"
+            className="w-full lg:h-full bk-tab-enter"
           >
             <StudioTab
               model={builtModel}
@@ -1511,7 +1519,7 @@ export default function App() {
                 id="bk-panel-assembly"
                 role="tabpanel"
                 aria-labelledby="bk-tab-assembly"
-                className="h-full w-full bk-tab-enter"
+                className="w-full lg:h-full bk-tab-enter"
               >
                 <AssemblyTab model={builtModel} />
               </div>
@@ -1523,7 +1531,7 @@ export default function App() {
                 id="bk-panel-editor"
                 role="tabpanel"
                 aria-labelledby="bk-tab-editor"
-                className="h-full w-full bk-tab-enter"
+                className="w-full lg:h-full bk-tab-enter"
               >
                 <EditorTab
                   model={builtModel}
@@ -1552,7 +1560,7 @@ export default function App() {
                 id="bk-panel-print"
                 role="tabpanel"
                 aria-labelledby="bk-tab-print"
-                className="h-full w-full bk-tab-enter"
+                className="w-full lg:h-full bk-tab-enter"
               >
                 <PrintExportTab
                   model={builtModel}

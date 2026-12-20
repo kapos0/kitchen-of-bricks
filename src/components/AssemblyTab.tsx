@@ -281,10 +281,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
   }, [activeBrick, layerBrickIndexById, tx]);
 
   return (
-    <div className="flex flex-col h-full min-h-0 overflow-hidden bg-[#F7F7F5]">
+    <div className="flex flex-col lg:h-full lg:min-h-0 lg:overflow-hidden bg-[#F7F7F5]">
       {/* Two-Stage Assembly Step Bar */}
       <div className="relative bg-white border-b border-[#E4E4DF]">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-5 py-2.5 sm:py-3">
           <div className="flex flex-wrap items-center gap-3">
             {/* Layer Controls */}
             <div className="flex items-center gap-1" role="group" aria-label={tx('Katman adımları', 'Layer controls')}>
@@ -450,10 +450,10 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
       </div>
 
       {/* Main Split Workspace: Left 3D Highlighted View + Right 2D Layer Plan & Parts Box */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col lg:flex-row lg:min-h-0 lg:overflow-hidden">
         {/* 3D Highlighted Assembly Viewport */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-[320px] relative">
-          <div className="flex-1 min-h-0 relative">
+        <main className="flex-1 flex flex-col min-w-0 relative">
+          <div className="relative h-[300px] sm:h-[360px] lg:h-auto lg:flex-1 lg:min-h-0 overflow-hidden">
             <LazyBrickViewport3D
               model={model}
               mode="assembly"
@@ -467,8 +467,8 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-white border-t border-[#E4E4DF] text-xs text-[#5C6166]">
-            <span>
+          <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-2.5 bg-white border-t border-[#E4E4DF] text-xs text-[#5C6166]">
+            <span className="hidden sm:inline">
               {tx(
                 'Klavye kısayolları: ←/→ tuğla · ↑/↓ katman · Boşluk oynat',
                 'Shortcuts: ←/→ brick · ↑/↓ layer · Space play',
@@ -496,9 +496,9 @@ export const AssemblyTab: React.FC<AssemblyTabProps> = ({ model }) => {
         </main>
 
         {/* Right Panel: 2D Top-Down Plan + Active Step Parts Box */}
-        <aside className="w-full lg:w-[420px] xl:w-[460px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E4E4DF] flex flex-col min-h-0 overflow-y-auto">
+        <aside className="w-full lg:w-[420px] xl:w-[460px] lg:shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E4E4DF] flex flex-col lg:min-h-0 lg:overflow-y-auto">
           {/* 2D Top-Down Layer Blueprint */}
-          <div className="p-5 border-b border-[#E4E4DF]">
+          <div className="p-4 sm:p-5 border-b border-[#E4E4DF]">
             <div className="flex items-baseline justify-between gap-2 mb-3">
               <div>
                 <h2 className="font-display text-sm font-semibold text-[#1E2022]">
